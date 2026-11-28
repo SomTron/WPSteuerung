@@ -33,7 +33,7 @@ def test_wirksame_schwelle_ist_die_notfallschutz_config():
 
 def test_api_liefert_die_wirksame_schwelle():
     """Quelltext-Guard: die Statusanzeige darf nicht den toten Wert senden."""
-    pfad = os.path.join(os.path.dirname(__file__), "..", "api.py")
+    pfad = os.path.join(os.path.dirname(__file__), "..", "api_status.py")
     with open(pfad, encoding="utf-8") as fh:
         quelle = fh.read()
     assert '"sicherheit_notfall": pc.notfallschutz.einschalten_bei_c' in quelle

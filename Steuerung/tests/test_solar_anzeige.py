@@ -22,7 +22,7 @@ import re
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 WEBAPP = os.path.join(ROOT, 'webapp', 'index.html')
-API = os.path.join(ROOT, 'Steuerung', 'api.py')
+API = os.path.join(ROOT, 'Steuerung', 'api_status.py')
 
 
 def _webapp():
