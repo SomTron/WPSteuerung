@@ -593,3 +593,32 @@ def test_history_request_hat_timeout_und_abbruch():
     )
 
 
+def test_app_template_div_balance_und_energie_karte():
+    """Regression: Die Energiekarte muss unter der Temperaturkarte stehen.
+
+    Ein zusätzliches `</div>` im setAppHtml-Template schloss den Container
+    zu früh. Die Energiekarte rutschte dadurch aus dem Grid und wurde nicht
+    mehr unter der Temperaturkarte angezeigt. Der Test prüft deshalb sowohl
+    die Div-Bilanz des Templates als auch die Reihenfolge der Karten.
+    """
+    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    start = html.index("setAppHtml(`") + len("setAppHtml(`")
+    end = html.index("`);", start)
+    template = html[start:end]
+
+    oeffnet = len(re.findall(r"<div\b", template))
+    schliesst = len(re.findall(r"</div>", template))
+    assert oeffnet == schliesst, (
+        f"setAppHtml-Template hat {oeffnet} <div> und {schliesst} </div> - "
+        "die Energiekarte kann dadurch aus dem Grid rutschen"
+    )
+
+    temperatur = template.index('<div class="card-title">Temperaturen</div>')
+    energie = template.index('<div class="card-title">Energie & Solar</div>')
+    aktive_regel = template.index("<!-- Aktive Regel (Pareto) -->")
+    assert temperatur < energie < aktive_regel, (
+        "Die Energiekarte muss direkt nach der Temperaturkarte und vor der "
+        "Aktiven Regel stehen"
+    )
+
+
