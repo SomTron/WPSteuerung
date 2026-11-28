@@ -26,7 +26,7 @@ def _ist_pv_unterbrechung(grund) -> bool:
     """Prüft den stabilen Regelcode; Text-Fallback bleibt für Alt-Tests."""
     reason_code = getattr(grund, "reason_code", None)
     if reason_code:
-        return reason_code == "pv_unterbrechung"
+        return bool(reason_code == "pv_unterbrechung")
     if not isinstance(grund, str) or not grund:
         text = getattr(grund, "grund", "")
         if not text:
@@ -100,7 +100,7 @@ def _aktuelle_quellenbezeichnung(state) -> str:
     """Trennt PV-Erzeugung, Batterieentladung und Netzbezug im Status."""
     source = getattr(getattr(state, "solar", None), "energy_source", None)
     if source in {"PV", "Batterie", "Netz", "Daten stale", "keine Quelle"}:
-        return source
+        return str(source)
     return "Netz"
 
 

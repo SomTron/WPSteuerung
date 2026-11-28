@@ -46,7 +46,11 @@ object RetrofitClient {
         .addInterceptor(apiKeyInterceptor)
         .addInterceptor(loggingInterceptor)
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        // Read-Timeout spiegelt die WebApp-/Server-Grenze (STATUS_TIMEOUT_MS =
+        // 12 s, WEBAPP_STATUS_TIMEOUT_SEC). Bei langsamen /status-Antworten auf
+        // dem Pi wuerde ein zu kurzer Client-Timeout abbrechen, waehrend die
+        // WebApp noch auf 12 s wartet - deshalb hier >= 12 s.
+        .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
     

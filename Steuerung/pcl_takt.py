@@ -97,7 +97,7 @@ def _gewinner_haltezeit_blockiert(state, modus) -> bool:
         vergangen_min = (pcl._now_for_state(state) - seit).total_seconds() / 60.0
     except (TypeError, ValueError, OverflowError):
         return False
-    return 0.0 <= vergangen_min < pcl.GEWINNER_MINDESTHALTE_MIN
+    return bool(0.0 <= vergangen_min < pcl.GEWINNER_MINDESTHALTE_MIN)
 
 
 def _taktschutz_blockiert(state, cfg) -> float:
@@ -151,7 +151,7 @@ def _taktschutz_blockiert(state, cfg) -> float:
                 f"{ts_cfg.zusatz_pause_minuten} min (Meldung 1x pro Episode)"
             )
             _merker(True)
-        return ts_cfg.zusatz_pause_minuten * 60.0
+        return float(ts_cfg.zusatz_pause_minuten * 60.0)
     _episode_beenden()
     return 0.0
 
@@ -164,7 +164,7 @@ def _taktschutz_blockiert(state, cfg) -> float:
 # "Startplan (WP laeuft): kein Start geplant - Nachtsperre aktiv").
 def _fmt_uhrzeit(dt) -> str:
     try:
-        return dt.strftime("%H:%M")
+        return str(dt.strftime("%H:%M"))
     except (AttributeError, TypeError, ValueError):
         return "?"
 

@@ -106,7 +106,7 @@ def _legionellen_abkuehlphase_aktiv(state, cfg) -> bool:
     vergangen = _vergangen_seit(state, getattr(state, "legionellen_end_time", None))
     if vergangen is None:
         return False
-    return pcl.timedelta() <= vergangen <= pcl.timedelta(hours=pcl.LEGIONELLEN_ABKUEHL_MAX_H)
+    return bool(pcl.timedelta() <= vergangen <= pcl.timedelta(hours=pcl.LEGIONELLEN_ABKUEHL_MAX_H))
 
 
 def _legionellen_nachlauf_aktiv(state, cfg) -> bool:
@@ -132,7 +132,7 @@ def _legionellen_nachlauf_aktiv(state, cfg) -> bool:
     vergangen = _vergangen_seit(state, getattr(state, "legionellen_end_time", None))
     if vergangen is None:
         return False
-    return vergangen <= pcl.timedelta(minutes=float(nachlauf))
+    return bool(vergangen <= pcl.timedelta(minutes=float(nachlauf)))
 
 
 def _erhoehtes_legionellen_limit(state, sicher_cfg):

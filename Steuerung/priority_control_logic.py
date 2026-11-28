@@ -303,6 +303,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
 
     Statt fester Modus-Logik wird die Prioritaeten-Engine befragt.
     """
+    # === 1. Eingaben (Sensoren, PV-Leistung) ===
     temp_dict = {
         "oben": state.sensors.t_oben,
         "unten": t_unten,
@@ -312,6 +313,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
 
     pv_leistung = state.solar.feedinpower if state.solar.feedinpower else 0.0
 
+    # === 2. Effektive Config + Forecast-Daten ===
     # --- Bademodus/Urlaubsmodus/Sommer-Kopplung ---
     # Wir arbeiten mit einer Kopie der Config, um die original-Config nicht zu
     # aendern. Die Offset-Logik ist in `_baue_effektive_config` ausgelagert.
@@ -356,6 +358,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         _invalidate_legionellen_plan(state, "Geplanter Legionellen-Termin ist verstrichen")
         planned_date = None
 
+    # === 3. Gelernte Werte (Raten, Zapfung, Prognose-Kalibrierung) ===
     # Learning Engine aktualisieren (Heizzyklen + Zapfprofil + Solar-Tracking)
     # Die Abfrage ist in `_hole_gelernte_werte` ausgelagert.
     (
@@ -376,6 +379,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     # ENDE LERNWERTE-AUSLAGERUNG
 
 
+    # === 4. Konfigurations-Guard (CalcStart vs. Nachtsperre) ===
     # Konfigurations-Guard: CalcStart-Zielzeit vs. Nachtsperre.
     # Eine Zielzeit innerhalb/hinter der Sperre macht die Regel stumm -
     # einmal pro Konfigurations-/Lernstand-Aenderung warnen, damit der
@@ -403,6 +407,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     except (TypeError, ValueError):
         pass  # ungueltige Lernwerte: Regel-Engine faengt das selbst ab
 
+    # === 5. PV-Fenster + Quellen-Gate ===
     # PV-Fenster (Nutzerfrage 18.10.2026): "Sollte nicht nach dem
     # Sonnenuntergang geregelt werden, sondern nach dem PV-Forecast?" - Ja,
     # und die stuendliche Prognose liegt hier bereits vor. Darin steckt der
@@ -423,6 +428,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     )
     # ENDE PV-FENSTER-AUSLAGERUNG
 
+    # === 6. Regelbewertung (Engine befragen) ===
     gewinner, alle_ergebnisse = bewerte_alle_regeln(
         config=effektive_config,
         temp_dict=temp_dict,
@@ -482,6 +488,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         notfall_aktiv=bool(getattr(state.control, "notfall_aktiv", False)),
     )
 
+    # === 7. Bewertung loggen (kompakt, nur bei Aenderung) ===
     # Ergebnisse loggen - KOMPAKT-MODUS (Empfehlung "Logvolumen reduzieren"):
     # Volle Bewertung nur bei Aenderung einer EIN/AUS-Entscheidung oder als
     # staendlicher Snapshot (alle 60 min). Details: entscheidungs_log.jsonl.
@@ -491,6 +498,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
             f"Regel-Bewertung {stale_marker}({len(alle_ergebnisse)} Regeln):\n{formatiere_ergebnisse(alle_ergebnisse)}"
         )
 
+    # === 8. Gewinner + Setpoints in State schreiben ===
     # Gewinner-Regel in State speichern fuer Anzeige
     if not state.control.kompressor_ein:
         state.control.active_rule_sensor = None
@@ -571,6 +579,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         for e in alle_ergebnisse
     )
 
+    # === 9. Notfall-Lauf (Prio 110) nachziehen ===
     # Notfall-Lauf nachziehen (Prio 110): Der Notfallschutz darf seine
     # Abschalt-Hysterese nur auf den Lauf anwenden, den er selbst gestartet
     # hat. Sonst wuerde er bei warmem `oben` jeden Lauf einer anderen Regel
@@ -599,6 +608,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     # Alle Ergebnisse im State speichern fuer API/HTML-Anzeige
     state.control.alle_ergebnisse = alle_ergebnisse
 
+    # === 10. Schichtungs-Beobachtung + Soll-EIN + PV-Weiterlauf ===
     # V7-Beobachtung: laeuft ein Schichtungs-Warmstart ohne PV/Batterie-Quelle?
     # Nur zaehlen/melden - das Verhalten bleibt unveraendert.
     netz_warmstart = _beobachte_schichtung_netz(state, gewinner)
@@ -610,6 +620,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     # einen laufenden PV-Zyklus nicht sofort (verhindert 10-Minuten-Takte).
     should_on = _pv_weiterlauf_block(state, gewinner, should_on)
 
+    # === 11. Regelfuehler + Heiz-/Startplan (15 min) ===
     # Regelfuehler dynamisch aus der aktiven Regel ermitteln, nicht hartcodiert t_unten
     regelfuehler = t_unten  # Fallback
     if gewinner is not None:
@@ -653,6 +664,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         # Diagnosemeldung darf die Regelung nie beeinflussen.
         logging.debug("Heizplan-Log nicht moeglich", exc_info=True)
 
+    # === 12. Schichtungsdeckel spiegeln + Solarueberschuss ===
     # Schichtungs-Warmstart: Der Gewinner (Abweichung) kann eine dynamische
     # Obergrenze fuer die obere Schicht mitgeben (nach Legionellenmodus etc.).
     # Sie wird an state.control gespiegelt, damit handle_compressor_off() den
@@ -678,6 +690,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     else:
         solar_ueberschuss_aktiv = False
 
+    # === 13. Ergebnis-Objekt bauen ===
     res = {
         "modus": gewinner.name if gewinner else "Keine Regel aktiv",
         "einschaltpunkt": state.control.aktueller_einschaltpunkt,
@@ -689,6 +702,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         "alle_ergebnisse": alle_ergebnisse,
     }
 
+    # === 14. Debounce + Mindesthaltezeit + Bestaetigung ===
     # Moduswechsel-Logging + Taktschutz-Tracking - erst nach Bestaetigung
     # durch das Debouncing (siehe _gewinner_debounce): Ein-Sensor-Ticks an
     # Regel-Grenzen erzeugen weder Log-Zeilen noch Taktschutz-Zaehler.
@@ -758,6 +772,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
 
     res["soll_einschalten"] = soll_an_hardware
 
+    # === 15. Entscheidungslog (JSONL) ===
     # Entscheidungs-Historie (JSONL) fuer Webapp/KPIs - darf nie blockieren
     if entscheidungs_log is not None:
         try:
@@ -858,6 +873,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
             # Regelentscheidungen - hier darf der Fehler nicht untergehen.
             logging.warning(f"Entscheidungslog-Fehler: {e}")
 
+    # === 16. Rueckgabe ===
     return res
 
 

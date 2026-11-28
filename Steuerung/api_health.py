@@ -31,7 +31,7 @@ def _sd_karten_status() -> dict:
     jetzt = time.time()
     if _SD_HEALTH_CACHE["zeit"] is not None:
         if jetzt - _SD_HEALTH_CACHE["zeit"] < _SD_HEALTH_TTL_SEC:
-            return _SD_HEALTH_CACHE["status"]
+            return dict(_SD_HEALTH_CACHE["status"])
     status = {"sd_ok": True, "hinweise": [], "unbekannt": True}
     try:
         import sd_health

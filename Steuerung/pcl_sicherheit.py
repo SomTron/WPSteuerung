@@ -391,7 +391,7 @@ def _effektive_ueberhitzung_schwelle(state) -> float:
         legionellen_limit is not None
         and legionellen_limit > float(base)
     ):
-        return legionellen_limit
+        return float(legionellen_limit)
     return float(base)
 
 
