@@ -27,10 +27,9 @@ try:
     import entscheidungs_log
 except ImportError:
     entscheidungs_log = None
-from fastapi import FastAPI, Header, HTTPException, Query, Request, Depends
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -38,7 +37,7 @@ from starlette.responses import JSONResponse
 import time
 from typing import Optional, Dict, Any
 import os
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import datetime, timedelta
 import re
 
@@ -50,7 +49,6 @@ from slowapi.errors import RateLimitExceeded
 from utils import HEIZUNGSDATEN_CSV, monatsarchive, to_naive
 import csv_tail
 from constants import RAM_KRITISCH_VERFUEGBAR_KB
-from log_files import generationen, tail_bytes_ueber_alle
 from clock import now_for
 from logic_utils import forecast_kwh_m2_to_wh_m2
 from status_snapshot import build_status_snapshot
@@ -475,107 +473,11 @@ _webapp_dir = os.path.normpath(_webapp_dir)
 if os.path.isdir(_webapp_dir):
     app.mount("/static", StaticFiles(directory=_webapp_dir), name="static")
 
-@app.get("/", response_class=HTMLResponse)
-def serve_index():
-    """Serve the main dashboard HTML page."""
-    index_path = os.path.join(_webapp_dir, "index.html")
-    if os.path.isfile(index_path):
-        return FileResponse(index_path, media_type="text/html")
-    raise HTTPException(status_code=404, detail="Webapp not found")
+# Die Routen der App-Huelle (/, /index.html, /service-worker.js,
+# /manifest.json, /icon-*.png) und der vendorten Bibliotheken (/vendor/...)
+# liegen in `api_shell.py` (Router-Split). Sie werden am Ende dieser Datei
+# eingebunden und hier re-exportiert (siehe unten).
 
-@app.get("/index.html", response_class=HTMLResponse)
-def serve_index_html():
-    """Serve the main dashboard HTML page (direct URL)."""
-    return serve_index()
-
-# PWA-Huelle an der WURZEL ausliefern.
-# Der Service Worker muss dort liegen, wo er steuern soll: index.html
-# registriert ihn relativ ('service-worker.js'), bei der Seiten-URL '/' ist das
-# also /service-worker.js. Vorher lag die Huelle nur unter /static - Firefox
-# brach die Registrierung mit "ServiceWorker script at .../service-worker.js
-# for scope .../ encountered an error during installation" ab (404,
-# application/json). Gleiches galt fuer manifest.json und die Icons.
-_APP_SHELL_FILES = {
-    "service-worker.js": "application/javascript",
-    "manifest.json": "application/manifest+json",
-    "icon-192.png": "image/png",
-    "icon-512.png": "image/png",
-}
-
-
-def _serve_app_shell(filename: str):
-    """Liefert eine Datei der App-Huelle aus webapp/ mit korrektem MIME-Typ."""
-    path = os.path.join(_webapp_dir, filename)
-    if os.path.isfile(path):
-        return FileResponse(path, media_type=_APP_SHELL_FILES[filename])
-    raise HTTPException(status_code=404, detail=f"{filename} not found")
-
-# HEAD fuer die Huelle freigeben: In dieser FastAPI-Version (0.140) schaltet
-# @app.get HEAD nicht mit frei - /status und / antworten deshalb auf HEAD mit
-# "405 Method Not Allowed (allow: GET)". Fuer die Huelle ist HEAD aber
-# praktisch, weil curl -I und Uptime-Monitoring damit pruefen; /docs und
-# /openapi.json koennen es ebenfalls (GET, HEAD).
-@app.api_route("/service-worker.js", methods=["GET", "HEAD"])
-def serve_service_worker():
-    """Service Worker unter '/' - sonst hat er keinen Scope fuer die App."""
-    return _serve_app_shell("service-worker.js")
-
-@app.api_route("/manifest.json", methods=["GET", "HEAD"])
-def serve_manifest():
-    """PWA-Manifest (Name, Icons, display=standalone)."""
-    return _serve_app_shell("manifest.json")
-
-@app.api_route("/icon-192.png", methods=["GET", "HEAD"])
-def serve_icon_192():
-    """PWA-Icon 192x192."""
-    return _serve_app_shell("icon-192.png")
-
-@app.api_route("/icon-512.png", methods=["GET", "HEAD"])
-def serve_icon_512():
-    """PWA-Icon 512x512."""
-    return _serve_app_shell("icon-512.png")
-
-
-# --- Lokale Fremd-Bibliotheken (Chart.js + Zoom-Plugin) --------------------
-#
-# index.html laedt Chart.js und das Zoom-Plugin ueber "vendor/..." aus dem
-# eigenen Repo statt vom CDN. Grund: ein blockierendes <script src="https://
-# cdn..."> im <head> haelt den HTML-Parser an, bis die Antwort da ist. Ist das
-# CDN langsam oder gar nicht erreichbar (Pi im WLAN ohne Internet, gesperrtes
-# Netz, captive portal), bleibt die Seite komplett LEER - kein <div id="app">,
-# kein Skeleton, kein JavaScript. Beim zweiten Versuch liegt die Datei im
-# HTTP-Cache und es funktioniert: genau das Symptom "laedt erst beim 2. Anlauf".
-#
-# Die Dateien liegen daher im Repo und werden direkt ausgeliefert. Beide
-# Endpunkte sind bewusst GET/HEAD (wie die restliche Huelle) und werden
-# NICHT ins Rate-Limit gezaehlt - ein 429 wuerde den Chart erneut killen.
-_VENDOR_FILES = {
-    "chart.umd.min.js": "application/javascript",
-    "chartjs-plugin-zoom.min.js": "application/javascript",
-}
-_vendor_dir = os.path.join(_webapp_dir, "vendor")
-
-
-def _serve_vendor(filename: str):
-    """Liefert eine vendorte Bibliothek aus webapp/vendor/ aus."""
-    if filename not in _VENDOR_FILES:
-        raise HTTPException(status_code=404, detail=f"{filename} not found")
-    path = os.path.join(_vendor_dir, filename)
-    if os.path.isfile(path):
-        return FileResponse(path, media_type=_VENDOR_FILES[filename])
-    raise HTTPException(status_code=404, detail=f"{filename} not found")
-
-
-@app.api_route("/vendor/chart.umd.min.js", methods=["GET", "HEAD"])
-def serve_chart_js():
-    """Chart.js lokal - ohne CDN-Abhaengigkeit."""
-    return _serve_vendor("chart.umd.min.js")
-
-
-@app.api_route("/vendor/chartjs-plugin-zoom.min.js", methods=["GET", "HEAD"])
-def serve_chart_zoom_js():
-    """chartjs-plugin-zoom lokal - ohne CDN-Abhaengigkeit."""
-    return _serve_vendor("chartjs-plugin-zoom.min.js")
 
 # Global state references. /status liest nur aus dem Snapshot; Schreib-/Config-
 # Routen behalten den echten Main-Loop-State fuer die Queue.
@@ -602,319 +504,9 @@ def _control_state():
         return control_state
     return shared_state
 
-# --- SD-Karten-Health ---------------------------------------------------
-#
-# Die SD-Karte des Pi traegt Heizungsdaten-CSV, Entscheidungslog und
-# last_state.txt. Faellt sie aus, ist die Historie weg. Die Karte meldet
-# das vorher - der Check wertet Kernel-Meldungen, den Dateisystem-
-# Fehlerzaehler, einen Schreibtest und die CSV-Konsistenz aus.
-#
-# Gecacht: /health wird alle 5 s abgerufen. dmesg zu lesen und einen
-# Schreibtest zu machen, ist dafuer zu teuer. Der Cache ist 5 Minuten
-# alt - ein sterbender Datentraeger meldet sich ueber Tage, nicht
-# Sekunden, vorher.
-
-_SD_HEALTH_CACHE: dict = {"zeit": None, "status": None}
-_SD_HEALTH_TTL_SEC = 300.0
-
-
-def _sd_karten_status() -> dict:
-    """Liefert den SD-Karten-Status (gecacht)."""
-    jetzt = time.time()
-    if _SD_HEALTH_CACHE["zeit"] is not None:
-        if jetzt - _SD_HEALTH_CACHE["zeit"] < _SD_HEALTH_TTL_SEC:
-            return _SD_HEALTH_CACHE["status"]
-    status = {"sd_ok": True, "hinweise": [], "unbekannt": True}
-    try:
-        import sd_health
-        status = sd_health.pruefe(
-            os.path.dirname(HEIZUNGSDATEN_CSV) or ".",
-            HEIZUNGSDATEN_CSV,
-        )
-    except Exception as exc:
-        # Die Pruefung darf den Healthcheck nie ausfallen lassen.
-        status = {"sd_ok": True, "hinweise": [], "unbekannt": True,
-                  "fehler": f"{type(exc).__name__}: {exc}"}
-    _SD_HEALTH_CACHE["zeit"] = jetzt
-    _SD_HEALTH_CACHE["status"] = status
-    return status
-
-
-@app.get("/debug/lernstand")
-def debug_lernstand(
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-):
-    """Lernstand der Engine - fuer die Beobachtung des Auto-Lernens.
-
-    BUGFIX (21.10.2026): Die gelernten Daten waren nur ueber die
-    WebApp sichtbar. Fuer die Kontrolle "lernt die Steuerung
-    wirklich?" ist ein kompakter Endpunkt praktisch - er zeigt, ob
-    die Profile wachsen, ob die Korrekturfaktoren plausibel sind und
-    ab wann die Tagesbilanz je Wochentag/Saison vorliegt.
-
-    Kein Schreibzugriff, keine sensiblen Daten (nur Aggregate).
-    """
-    _check_api_key(x_api_key)
-    le = getattr(shared_state, "learning_engine", None)
-    if le is None:
-        return {"verfuegbar": False, "grund": "keine Lernengine im State"}
-    try:
-        info = le.get_info()
-        daten = getattr(le, "data", None)
-        return {
-            "verfuegbar": True,
-            "eintraege": {
-                "surplus_by_hour": len(getattr(daten, "surplus_by_hour", {}) or {}),
-                "tages_haushalt": len(getattr(daten, "tages_haushalt", []) or []),
-                "forecast_hourly_deviations": len(
-                    getattr(daten, "forecast_hourly_deviations", {}) or {}),
-                "usage_events": len(getattr(daten, "usage_events", []) or []),
-            },
-            "kennzahlen": {
-                "forecast_ratio": info.get("forecast_ratio"),
-                "forecast_ratio_samples": info.get("forecast_ratio_samples"),
-                "heat_rates": info.get("heat_rates"),
-                "saison": info.get("saison"),
-                "haushalt_tage_erfasst": info.get("haushalt_tage_erfasst"),
-            },
-            "stunden_korrekturfaktor": info.get("stunden_korrekturfaktor"),
-            "haushalt_je_wochentag": info.get("haushalt_je_wochentag"),
-            "surplus_profil": info.get("surplus_profil"),
-        }
-    except Exception as e:
-        return {"verfuegbar": False, "grund": f"{type(e).__name__}: {e}"}
-
-
-@app.get("/health")
-def health_status():
-    """Schneller, nicht-sensibler Healthcheck fuer Monitoring/Uptime."""
-    if not shared_state:
-        raise HTTPException(status_code=503, detail="System not initialized")
-    state = shared_state
-    try:
-        now = _api_now(state)
-        heartbeat = getattr(state, "loop_heartbeat", None)
-        age_s = None if not isinstance(heartbeat, datetime) else max(
-            0.0, (now - heartbeat).total_seconds()
-        )
-    except (TypeError, ValueError):
-        age_s = None
-    raw_errors = getattr(getattr(state, "control", None), "consecutive_control_errors", 0)
-    errors = int(raw_errors) if isinstance(raw_errors, (int, float)) else 0
-    data_ok = getattr(state, "last_data_update_ok", None)
-    snapshot_ok = getattr(state, "last_state_write_ok", None)
-    # Der Not-Aus ist kein Fehler, sondern ein Sperrzustand - bisher pruefte
-    # ihn nichts. Am 03./04.10.2026 stand die Anlage 12,5 Stunden gesperrt,
-    # waehrend /health "ok" meldete: keine Fehler, Heartbeat frisch. Eine
-    # Sperre heisst aber, dass das Regelwerk gar nicht laeuft.
-    control = getattr(state, "control", None)
-    notaus_aktiv = getattr(control, "notaus_aktiv", False) is True
-    healthy = (
-        age_s is not None and age_s <= 30 and errors == 0
-        and data_ok is not False and snapshot_ok is not False
-        and not notaus_aktiv
-    )
-    return {
-        "status": "ok" if healthy else "degraded",
-        "loop_heartbeat_age_s": age_s,
-        "last_control_success": getattr(state, "last_control_success", None),
-        "last_sensor_success": getattr(state, "last_sensor_success", None),
-        "last_status_snapshot_at": getattr(state, "last_status_snapshot_at", None),
-        "consecutive_control_errors": errors,
-        "data_update_ok": data_ok,
-        "notaus_aktiv": notaus_aktiv,
-        "notaus_grund": getattr(control, "notaus_grund", None),
-        "notaus_ts": getattr(control, "notaus_ts", None),
-        "last_state_write_ok": snapshot_ok,
-        "last_state_write_error": getattr(state, "last_state_write_error", None),
-        "sd_karte": _sd_karten_status(),
-        "version": _versions_kennung(),
-        "hardware": _hardware_status(state),
-    }
-
-
-def _versions_kennung() -> str:
-    """Kennung des laufenden Code-Stands (Git-Hash, '+' bei lokalen Aenderungen).
-
-    Gecacht (code_revision), also kostet der Aufruf nichts. Der Manager
-    zeigt die Kennung an - nur so laesst sich nach einem Deploy auch
-    wirklich pruefen, ob der neue Code laeuft.
-    """
-    try:
-        import code_revision
-        return code_revision.kennung()
-    except (ImportError, AttributeError, OSError) as exc:
-        logging.debug("Versions-Kennung nicht ermittelbar: %s", exc)
-        return "unbekannt"
-
-
-def _hardware_status(state) -> dict:
-    """Kurzstatus der Hardware fuer den Healthcheck.
-
-    Der Kompressor-Verifizierungsfehler zaehlt, wie oft das Relais nicht
-    bestaetigt werden konnte - das ist das wichtigste Hardware-Signal
-    und lag bisher nirgends sichtbar.
-    """
-    status = {}
-    control = getattr(state, "control", None)
-    if control is not None:
-        status["kompressor_ein"] = bool(getattr(control, "kompressor_ein", False))
-    verifizierung = getattr(state, "kompressor_verification_error_count", None)
-    if isinstance(verifizierung, int):
-        status["verifizierungsfehler"] = verifizierung
-    sensor_fehler = getattr(state, "last_sensor_error_time", None)
-    if isinstance(sensor_fehler, datetime):
-        status["sensor_fehler_seit"] = sensor_fehler.isoformat()
-    druck_fehler = getattr(state, "last_pressure_error_time", None)
-    if isinstance(druck_fehler, datetime):
-        status["druck_fehler_seit"] = druck_fehler.isoformat()
-    return status
-
-
-# --- Fehlerhistorie ---------------------------------------------------------
-#
-# `error.log` enthaelt alle WARNING+-Ereignisse (rotierend, siehe
-# logging_config). Die WebApp zeigt daraus das letzte Ereignis mit
-# Zeitstempel und ueber einen Button die vollstaendige Historie.
-#
-# Es wird bewusst nur der TAIL gelesen: /status laeuft alle 5 s, ein
-# vollstaendiges Lesen wuerde auf dem Pi RAM und CPU kosten. Die
-# Cache-TTL ist kurz, damit ein neuer Fehler schnell sichtbar wird.
-
-ERROR_LOG_DATEI = os.environ.get(
-    "WPS_ERROR_LOG_FILE", "/var/log/wps/error.log"
-)
-ERROR_TAIL_BYTES = int(os.environ.get("WPS_ERROR_TAIL_BYTES", 512 * 1024))
-ERROR_CACHE_TTL_SEC = 15
-_ERROR_CACHE: dict = {"zeit": None, "eintraege": None}
-
-# Format: "2026-09-25 14:03:22 +0200 ERROR - Nachricht"
-_RE_FEHLERZEILE = re.compile(
-    r"^(?P<ts>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\s*[+-]\d{4})?)\s+"
-    r"(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s*-\s*(?P<msg>.*)$"
-)
-_STUFEN_RANG = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
-
-
-def _fehler_einstufung(level: str) -> str:
-    """Faehrt Log-Level zu einer kompakten, fuer die UI brauchbaren Stufe."""
-    if level == "CRITICAL":
-        return "kritisch"
-    if level == "ERROR":
-        return "fehler"
-    if level == "WARNING":
-        return "warnung"
-    return "info"
-
-
-def _parse_fehlerzeilen(text: str) -> list:
-    """Wandelt error.log-Zeilen in strukturierte Eintraege (neueste zuerst)."""
-    eintraege = []
-    for zeile in text.splitlines():
-        treffer = _RE_FEHLERZEILE.match(zeile.strip())
-        if not treffer:
-            continue
-        roh_ts = treffer.group("ts").replace("T", " ")
-        ts = None
-        for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
-            try:
-                ts = datetime.strptime(roh_ts, fmt)
-                break
-            except ValueError:
-                continue
-        level = treffer.group("level")
-        nachricht = treffer.group("msg").strip()
-        if not nachricht:
-            continue
-        eintraege.append(
-            {
-                "timestamp": ts.isoformat() if ts else roh_ts,
-                "level": level,
-                "stufe": _fehler_einstufung(level),
-                "message": nachricht[:500],
-            }
-        )
-    eintraege.reverse()
-    return eintraege
-
-
-def _read_error_tail(max_bytes: int = ERROR_TAIL_BYTES) -> list:
-    """Liest den Tail des Fehlerlogs robust - auch waehrend des Schreibens.
-
-    Liest ueber ALLE rotierten Generationen hinweg (error.log.2026-10-19,
-    .2026-10-20, ...). Bisher wurde nur die aktive Datei gelesen - nach
-    einer Rotation verschwanden die aelteren Fehler aus der Anzeige, obwohl
-    sie auf der Platte lagen.
-
-    Wichtig: Es wird NICHT nur die Existenz der aktiven Datei geprueft.
-    Die aktive Datei entsteht erst beim ersten Fehler des Tages - fehlt
-    sie, weil heute noch nichts passiert ist, liegen die Fehler von
-    gestern aber trotzdem in der Generation. Mit der alten Pruefung waren
-    die dann unsichtbar.
-    """
-    try:
-        dateien = generationen(ERROR_LOG_DATEI)
-    except OSError:
-        return []
-    if not dateien:
-        return []
-    text = tail_bytes_ueber_alle(ERROR_LOG_DATEI, max_bytes)
-    return _parse_fehlerzeilen(text)
-
-
-def fehler_historie(limit: int = 100, nur_ab_warnung: bool = True):
-    """Strukturierte Fehlerhistorie fuer die WebApp (neueste zuerst)."""
-    jetzt = datetime.now()
-    eintraege = _ERROR_CACHE.get("eintraege")
-    geholt = _ERROR_CACHE.get("zeit")
-    if (
-        eintraege is None
-        or geholt is None
-        or (jetzt - geholt).total_seconds() > ERROR_CACHE_TTL_SEC
-    ):
-        try:
-            eintraege = _read_error_tail()
-        except Exception as exc:  # Diagnose darf die API nie ausfallen lassen
-            logging.warning("Fehlerlog nicht lesbar: %s", exc)
-            eintraege = []
-        _ERROR_CACHE["eintraege"] = eintraege
-        _ERROR_CACHE["zeit"] = jetzt
-
-    if nur_ab_warnung:
-        eintraege = [e for e in eintraege if _STUFEN_RANG.get(e["level"], 0) >= 30]
-    begrenzt = eintraege[: max(1, min(int(limit), 500))]
-    # Es wird bewusst nur ein Tail gelesen (RAM-Schutz auf dem Pi). Deshalb
-    # wird der tatsaechlich abgedeckte Zeitraum mitgeliefert, damit die WebApp
-    # keine vollstaendige Historie vortaeuschen muss.
-    zeiten = [e["timestamp"] for e in begrenzt]
-    return {
-        "eintraege": begrenzt,
-        "anzahl": len(begrenzt),
-        "gesamt_geprueft": len(eintraege),
-        "quelle": os.path.basename(ERROR_LOG_DATEI),
-        "abgerufen": jetzt.isoformat(timespec="seconds"),
-        "letzter_fehler": begrenzt[0] if begrenzt else None,
-        "zeitraum_von": zeiten[-1] if zeiten else None,
-        "zeitraum_bis": zeiten[0] if zeiten else None,
-        "vollstaendig": False,
-        "tail_bytes": ERROR_TAIL_BYTES,
-    }
-
-
-@app.get("/errors")
-def errors_endpoint(
-    limit: int = 100,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-):
-    """Fehlerhistorie mit Zeitstempel.
-
-    Nur Fehler ab Stufe WARNING - die WebApp blendet reine
-    Steuerungs-Informationen ohnehin aus.
-    """
-    _check_api_key(x_api_key)
-    limit = max(1, min(int(limit or 100), 500))
-    return fehler_historie(limit=limit, nur_ab_warnung=True)
-
+# Die Routen /debug/lernstand, /health, /errors sowie die Helfer fuer
+# SD-Karten-Status, Versions-/Hardware-Kennung und die Fehlerhistorie liegen
+# in pi_health.py (Router-Split). Einbindung/Re-Export am Ende dieser Datei.
 
 def _solar_stale_status() -> bool:
     """True, wenn Solax-Daten aelter als der Stale-Schwellwert sind."""
@@ -1086,10 +678,17 @@ def _melde_langsame_antwort(route: str, dauer_ms: float) -> None:
     (STATUS_TIMEOUT_MS in index.html) - eine Route, die laenger braucht,
     liefert dem Nutzer also NIE Daten. Ohne diese Meldung sieht das im Log
     wie ein gesunder Dienst aus.
+
+    Zusaetzlich wird jede echte Antwortzeit im Ringspeicher erfasst
+    (``_erfasse_antwortzeit``), damit die Diagnose eine P95-Kennzahl liefern
+    kann - "langsam" wird so sichtbar, BEVOR die Warnschwelle reisst
+    (Backlog-Punkt 2, OFFENE_BEFUNDE.md).
     """
     if _WAERMT_VOR:
-        # Beim Vorwaermen ist eine lange Dauer gewollt - keine Warnung.
+        # Beim Vorwaermen ist eine lange Dauer gewollt - keine Warnung und
+        # kein Messwert (der 10-s-Startwert wuerde die P95 verzerren).
         return
+    _erfasse_antwortzeit(route, dauer_ms)
     if dauer_ms < _SLOW_RESPONSE_SCHWELLE_MS:
         return
     if not _darf_melden(f"langsam:{route}"):
@@ -1100,6 +699,55 @@ def _melde_langsame_antwort(route: str, dauer_ms: float) -> None:
         route, dauer_ms / 1000.0, _SLOW_RESPONSE_SCHWELLE_MS / 1000.0,
         WEBAPP_STATUS_TIMEOUT_SEC,
     )
+
+
+# --- Antwortzeit-Diagnose (P95) --------------------------------------------
+#
+# Backlog-Punkt 2 (OFFENE_BEFUNDE.md): Die /status-Antwortzeit soll als eigene
+# Kennzahl in die Diagnose, damit "langsam" vor dem Timeout sichtbar wird -
+# nicht erst als Einzelwarnung, wenn die Schwelle schon gerissen ist.
+#
+# Der Ringspeicher haelt die letzten `_STATUS_DAUER_MAX` Messwerte (bei 5-s-Poll
+# ~5 Minuten). P95 ist robust gegen einzelne Ausreisser (z. B. ein Cache-Miss
+# direkt nach dem Deploy).
+_STATUS_DAUER_MAX: int = 60
+_STATUS_DAUER_BUFFER: "deque" = deque(maxlen=_STATUS_DAUER_MAX)
+_status_dauer_lock = threading.Lock()
+
+
+def _erfasse_antwortzeit(route: str, dauer_ms: float) -> None:
+    """Speichert eine Antwortzeit-Messung im Ringspeicher (thread-safe)."""
+    with _status_dauer_lock:
+        _STATUS_DAUER_BUFFER.append((time.monotonic(), route, float(dauer_ms)))
+
+
+def _percentile_95(werte) -> "Optional[float]":
+    """P95 einer bereits sortierten Liste (Nearest-Rank, robust bei Ausreissern)."""
+    if not werte:
+        return None
+    idx = int(round(0.95 * (len(werte) - 1)))
+    idx = max(0, min(len(werte) - 1, idx))
+    return werte[idx]
+
+
+def _status_antwortzeit_kennzahl() -> dict:
+    """Diagnose-Kennzahl der /status-Antwortzeit (P95, Max, letzte Messung)."""
+    with _status_dauer_lock:
+        werte = sorted(d for (_t, _r, d) in _STATUS_DAUER_BUFFER)
+        letzte = _STATUS_DAUER_BUFFER[-1][2] if _STATUS_DAUER_BUFFER else None
+        messungen = len(_STATUS_DAUER_BUFFER)
+    return {
+        "messungen": messungen,
+        "fenster": _STATUS_DAUER_MAX,
+        "p95_ms": (round(_percentile_95(werte), 1) if werte else None),
+        "max_ms": (round(werte[-1], 1) if werte else None),
+        "min_ms": (round(werte[0], 1) if werte else None),
+        "letzte_ms": (round(letzte, 1) if letzte is not None else None),
+        # Schwellen mitliefern, damit die WebApp/Diagnose "gruen/gelb/rot"
+        # selbst einordnen kann, ohne die Server-Konstanten zu kennen.
+        "warnschwelle_ms": _SLOW_RESPONSE_SCHWELLE_MS,
+        "timeout_ms": WEBAPP_STATUS_TIMEOUT_SEC * 1000.0,
+    }
 
 
 def _ram_knapp(
@@ -2310,150 +1958,8 @@ def get_history_regeln(
     }
 
 
-@app.post("/config", dependencies=[Depends(limiter.limit("10/minute"))])
-def update_config(
-    config: ConfigUpdate,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-):
-    _check_api_key(x_api_key)
-    state = _control_state()
-    if not state:
-        raise HTTPException(status_code=503, detail="System not initialized")
-    
-    # Access Pydantic model sections
-    section_obj = getattr(state.config, config.section, None)
-    if not section_obj:
-        raise HTTPException(status_code=404, detail=f"Section {config.section} not found")
-    
-    if not hasattr(section_obj, config.key):
-        raise HTTPException(status_code=404, detail=f"Key {config.key} not found in section {config.section}")
-
-    try:
-        # Simple type casting based on current value type if possible, otherwise string
-        current_value = getattr(section_obj, config.key)
-        new_value = config.value
-        
-        if isinstance(current_value, bool):
-            if config.value.strip().lower() not in {"true", "false", "1", "0"}:
-                raise ValueError("Boolean muss true/false oder 1/0 sein")
-            new_value = config.value.strip().lower() in {"true", "1"}
-        elif isinstance(current_value, int):
-             new_value = int(config.value)
-        elif isinstance(current_value, float):
-            new_value = float(config.value)
-            if not math.isfinite(new_value):
-                raise ValueError("Wert muss endlich sein")
-             
-        setattr(section_obj, config.key, new_value)
-    except ValueError as e:
-        # BUGFIX: `str(e)` aus der Cast-/Validierungs-Ausnahme enthaelt
-        # interne Details (Wertebereiche, Feldnamen, teils Teile der Config).
-        # Der Client bekommt eine klare Meldung, die Ursache geht ins Log -
-        # dort steht sie mit exc_info fuer die Fehlersuche.
-        logging.warning(
-            "Ungültiger Wert für %s.%s: %s",
-            config.section, config.key, e, exc_info=True,
-        )
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid value for {config.key}",
-        ) from e
-
-    # Änderungen bleiben bewusst Runtime-only; ein Neustart lädt die Datei.
-    return {
-        "status": "success",
-        "persisted": False,
-        "message": f"Updated {config.section}.{config.key} to {new_value} (nur für diese Laufzeit)",
-    }
-
-@app.post("/control", dependencies=[Depends(limiter.limit("10/minute"))])
-async def control_system(
-    cmd: ControlCommand,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-):
-    _check_api_key(x_api_key)
-    state = _control_state()
-    if not state:
-        raise HTTPException(status_code=503, detail="System not initialized")
-
-    if cmd.command == "set_mode":
-        enqueue = (control_funcs or {}).get("enqueue_control")
-        if enqueue is not None:
-            try:
-                enqueue(cmd.command, cmd.params or {})
-            except RuntimeError as exc:
-                raise HTTPException(status_code=429, detail=str(exc)) from exc
-            return {"status": "queued", "message": f"{cmd.params['mode']} queued"}
-        mode = cmd.params["mode"]
-        active = cmd.params["active"]
-        if mode == "bademodus":
-            state.bademodus_aktiv = active
-        else:
-            state.urlaubsmodus_aktiv = active
-        return {"status": "success", "message": f"{mode} set to {active}"}
-
-    if not control_funcs:
-        raise HTTPException(status_code=503, detail="System not initialized")
-
-    enqueue = control_funcs.get("enqueue_control")
-    if enqueue is not None:
-        try:
-            enqueue(cmd.command, cmd.params or {})
-        except RuntimeError as exc:
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
-        return {"status": "queued", "message": f"{cmd.command} queued for main loop"}
-
-    # Kompatibilitäts-Fallback für API-Tests/Entwicklung ohne Main-Loop-Queue.
-    if "set_kompressor" not in control_funcs:
-        raise HTTPException(status_code=503, detail="Control function not available")
-    await control_funcs["set_kompressor"](
-        state, cmd.command == "force_on", force=True,
-        end_grund="api_manuell" if cmd.command == "force_off" else None,
-    )
-    return {"status": "success", "message": f"{cmd.command} accepted"}
-
-
-@app.get("/config/export", dependencies=[Depends(limiter.limit("30/minute"))])
-def export_config(
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-):
-    """Exportkonfiguration ohne Secrets."""
-    _check_api_key(x_api_key)
-    state = _control_state()
-    if not state:
-        raise HTTPException(status_code=503, detail="System not initialized")
-
-    try:
-        return {
-            "config_ini": _redact_config(
-                state.config.model_dump()
-                if hasattr(state.config, "model_dump") else {}
-            ),
-            "priority_config": _redact_config(
-                state.priority_config.model_dump()
-                if hasattr(state.priority_config, "model_dump") else {}
-            ),
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail="Konfiguration konnte nicht exportiert werden") from exc
-
-
-@app.post("/command", dependencies=[Depends(limiter.limit("10/minute"))])
-async def handle_command(
-    cmd: ControlCommand,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-):
-    """Legacy-Kommandoroute; für set_mode bleibt /control kanonisch."""
-    _check_api_key(x_api_key)
-    if not _control_state():
-        raise HTTPException(status_code=503, detail="System not initialized")
-
-    if cmd.command == "set_mode":
-        return await control_system(cmd, x_api_key)
-
-    raise HTTPException(status_code=400, detail="Unknown command")
-
-
+# Die Routen /config, /control, /config/export, /command liegen in
+# `api_control.py` (Router-Split). Einbindung/Re-Export am Ende dieser Datei.
 
 def _csv_spaltentypen(kopf, daten):
     """Einfache Typ-Heuristik fuer /debug/csv (ersetzt die pandas-dtype-Ausgabe)."""
@@ -2741,7 +2247,61 @@ def get_history(hours: int = Query(default=24, ge=1, le=168)):
     except Exception as e:
         logging.error(f"Error reading history: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error reading history: {str(e)}") from e
+# --- Router einbinden (Router-Split) ---------------------------------------
+# Die Routen der App-Huelle (/, /index.html, /service-worker.js, /manifest.json,
+# /icon-*.png) und der vendorten Bibliotheken (/vendor/...) liegen in
+# `api_shell.py`. Sie werden hier eingebunden; die Handler werden re-exportiert,
+# damit `api.serve_*` (Tests, api_server.py) unveraendert funktioniert.
+# api_shell greift zur Laufzeit ueber `api.<name>` auf den gemeinsamen Zustand
+# zu - deshalb steht der Import bewusst hier am Ende (nach `app`, `_webapp_dir`).
+from api_shell import (  # noqa: E402, F401
+    router as _shell_router,
+    serve_chart_js,
+    serve_chart_zoom_js,
+    serve_icon_192,
+    serve_icon_512,
+    serve_index,
+    serve_index_html,
+    serve_manifest,
+    serve_service_worker,
+)
+
+# Hinweis: FastAPI 0.140 verpackt include_router-Routen in ein
+# `_IncludedRouter`-Objekt (ohne `.path`), statt sie flach in `app.routes` zu
+# legen. Die Tests (und die Routen-Inspektion) erwarten flache Eintraege - daher
+# werden die Routen des Shell-Routers direkt an app.routes angehaengt. Das
+# entspricht dem include_router-Verhaeltnis aelterer FastAPI-Versionen.
+app.routes.extend(_shell_router.routes)
 
 
 
 
+
+# --- Health-Router einbinden (Router-Split) ---
+from api_health import (  # noqa: E402, F401
+    router as _health_router,
+    debug_lernstand,
+    health_status,
+    errors_endpoint,
+    fehler_historie,
+    _parse_fehlerzeilen,
+    _fehler_einstufung,
+    _read_error_tail,
+    _sd_karten_status,
+    _versions_kennung,
+    _hardware_status,
+    ERROR_LOG_DATEI,
+    ERROR_TAIL_BYTES,
+    _ERROR_CACHE,
+)
+app.routes.extend(_health_router.routes)
+
+# --- Control-Router einbinden (Router-Split) ---
+from api_control import (  # noqa: E402, F401
+    router as _control_router,
+    update_config,
+    control_system,
+    export_config,
+    handle_command,
+)
+app.routes.extend(_control_router.routes)

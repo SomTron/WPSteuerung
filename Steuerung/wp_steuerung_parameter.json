@@ -7,7 +7,7 @@
   "zyklus": {
     "interval_minuten": 15,
     "mindestlaufzeit_minuten": 60,
-    "mindestpausenzeit_minuten": 30,
+    "mindestpausenzeit_minuten": 15,
     "pv_min_laufzeit_minuten": 10,
     "pv_weiterlauf_abschalt_delay_min": 3.0
   },

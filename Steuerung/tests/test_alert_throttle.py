@@ -299,7 +299,7 @@ def test_sauberer_start_setzt_historie_zurueck(tmp_path, monkeypatch):
 
 def test_absturzmeldung_ist_abgestuft():
     """Ohne diese Abstufung wuerde ein Crash-Loop jede 10 s melden."""
-    main_text = (STEUERUNG / "main.py").read_text(encoding="utf-8")
+    main_text = (STEUERUNG / "main_diagnose.py").read_text(encoding="utf-8")
     assert "absturze_stunde" in main_text
     assert "tg_absturz_sturm" in main_text
     assert "ABSTURZ_STUFE_1" in main_text

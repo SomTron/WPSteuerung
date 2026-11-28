@@ -251,7 +251,7 @@ class TestVerdrahtung:
         unter der Woche ausgehebelt.
         """
         import pathlib
-        quelle = pathlib.Path(__file__).resolve().parent.parent / "priority_control_logic.py"
+        quelle = pathlib.Path(__file__).resolve().parent.parent / "pcl_pv.py"
         text = quelle.read_text(encoding="utf-8")
         assert "get_learned_zapfmenge_je_wochentag" in text, (
             "Der wochentagsspezifische Wert wird nicht verwendet")

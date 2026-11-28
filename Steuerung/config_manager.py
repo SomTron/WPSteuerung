@@ -13,7 +13,7 @@ from constants import API_SERVER_HOST, API_SERVER_PORT
 
 class HeizungssteuerungConfig(BaseModel):
     MIN_LAUFZEIT: int = Field(default=60, description="Minimale Laufzeit in Minuten")
-    MIN_PAUSE: int = Field(default=30, description="Minimale Pause in Minuten")
+    MIN_PAUSE: int = Field(default=15, description="Minimale Pause in Minuten")
     NACHTABSENKUNG_START: str = Field(default="19:30")
     NACHTABSENKUNG_END: str = Field(default="08:00")
     VERDAMPFERTEMPERATUR: float = Field(default=6.0)

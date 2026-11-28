@@ -132,7 +132,13 @@ von CalcStart oder die Schichtungsgrenze – nicht die Antizipation selbst.
 1. **B3 (Beobachtung)** – Nach dem Deploy die tatsächliche `/status`-Dauer
    im Log prüfen (Ziel < 500 ms). Falls die KPIs weiterhin auffallen: TTL
    auf 60 s.
-2. Optional: `/status`-Antwortzeit als eigene Kennzahl in der Diagnose
-   (P95 statt Einzelwarnung), damit „langsam" vor dem Timeout sichtbar wird.
+2. **erledigt (11/2026):** `/status`-Antwortzeit als eigene Kennzahl in der
+   Diagnose. `_erfasse_antwortzeit` schreibt jede echte `/status`-Dauer in
+   einen bounded Ringspeicher (60 Werte, ~5 min bei 5-s-Poll);
+   `_status_antwortzeit_kennzahl()` liefert P95/Max/Min/letzte plus Schwellen
+   (`warnschwelle_ms`, `timeout_ms`). `/health` enthaelt das Feld
+   `status_antwortzeit` - "langsam" ist damit vor dem Timeout sichtbar.
+   Vorwaerm-Werte werden ausgelassen (verzerren die P95 nicht). Tests:
+   `tests/test_status_antwortzeit.py`.
 3. Optional: WebApp-Poll nach sehr langer Inaktivität (z. B. > 1 h
    versteckt) ganz aussetzen und erst beim Sichtbarwerden neu starten.

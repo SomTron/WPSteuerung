@@ -1,0 +1,275 @@
+"""Router fuer Health, Fehlerhistorie und Lernstand (Router-Split aus api.py).
+
+Die Funktionen greifen zur Laufzeit ueber ``api.<name>`` auf gemeinsamen
+Zustand zu (shared_state, ERROR_LOG_DATEI, _ERROR_CACHE, HEIZUNGSDATEN_CSV,
+_check_api_key, _api_now). Grund: die Tests patchen diese Namen per
+``monkeypatch.setattr(api, ...)`` - ein ``from api import ...`` wuerde den
+gepatchten Wert nicht sehen.
+"""
+import logging
+import os
+import re
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, Header, HTTPException
+
+import api
+from log_files import generationen, tail_bytes_ueber_alle
+
+router = APIRouter()
+
+# --- SD-Karten-Health -------------------------------------------------------
+_SD_HEALTH_CACHE: dict = {"zeit": None, "status": None}
+_SD_HEALTH_TTL_SEC = 300.0
+
+
+def _sd_karten_status() -> dict:
+    """Liefert den SD-Karten-Status (gecacht)."""
+    import time
+
+    jetzt = time.time()
+    if _SD_HEALTH_CACHE["zeit"] is not None:
+        if jetzt - _SD_HEALTH_CACHE["zeit"] < _SD_HEALTH_TTL_SEC:
+            return _SD_HEALTH_CACHE["status"]
+    status = {"sd_ok": True, "hinweise": [], "unbekannt": True}
+    try:
+        import sd_health
+        status = sd_health.pruefe(
+            os.path.dirname(api.HEIZUNGSDATEN_CSV) or ".",
+            api.HEIZUNGSDATEN_CSV,
+        )
+    except Exception as exc:
+        status = {"sd_ok": True, "hinweise": [], "unbekannt": True,
+                  "fehler": f"{type(exc).__name__}: {exc}"}
+    _SD_HEALTH_CACHE["zeit"] = jetzt
+    _SD_HEALTH_CACHE["status"] = status
+    return status
+
+
+def _versions_kennung() -> str:
+    """Kennung des laufenden Code-Stands (Git-Hash, '+' bei lokalen Aenderungen)."""
+    try:
+        import code_revision
+        return code_revision.kennung()
+    except (ImportError, AttributeError, OSError) as exc:
+        logging.debug("Versions-Kennung nicht ermittelbar: %s", exc)
+        return "unbekannt"
+
+
+def _hardware_status(state) -> dict:
+    """Kurzstatus der Hardware fuer den Healthcheck."""
+    status = {}
+    control = getattr(state, "control", None)
+    if control is not None:
+        status["kompressor_ein"] = bool(getattr(control, "kompressor_ein", False))
+    verifizierung = getattr(state, "kompressor_verification_error_count", None)
+    if isinstance(verifizierung, int):
+        status["verifizierungsfehler"] = verifizierung
+    sensor_fehler = getattr(state, "last_sensor_error_time", None)
+    if isinstance(sensor_fehler, datetime):
+        status["sensor_fehler_seit"] = sensor_fehler.isoformat()
+    druck_fehler = getattr(state, "last_pressure_error_time", None)
+    if isinstance(druck_fehler, datetime):
+        status["druck_fehler_seit"] = druck_fehler.isoformat()
+    return status
+@router.get("/debug/lernstand")
+def debug_lernstand(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    """Lernstand der Engine - fuer die Beobachtung des Auto-Lernens.
+
+    Kein Schreibzugriff, keine sensiblen Daten (nur Aggregate).
+    """
+    api._check_api_key(x_api_key)
+    le = getattr(api.shared_state, "learning_engine", None)
+    if le is None:
+        return {"verfuegbar": False, "grund": "keine Lernengine im State"}
+    try:
+        info = le.get_info()
+        daten = getattr(le, "data", None)
+        return {
+            "verfuegbar": True,
+            "eintraege": {
+                "surplus_by_hour": len(getattr(daten, "surplus_by_hour", {}) or {}),
+                "tages_haushalt": len(getattr(daten, "tages_haushalt", []) or []),
+                "forecast_hourly_deviations": len(
+                    getattr(daten, "forecast_hourly_deviations", {}) or {}),
+                "usage_events": len(getattr(daten, "usage_events", []) or []),
+            },
+            "kennzahlen": {
+                "forecast_ratio": info.get("forecast_ratio"),
+                "forecast_ratio_samples": info.get("forecast_ratio_samples"),
+                "heat_rates": info.get("heat_rates"),
+                "saison": info.get("saison"),
+                "haushalt_tage_erfasst": info.get("haushalt_tage_erfasst"),
+            },
+            "stunden_korrekturfaktor": info.get("stunden_korrekturfaktor"),
+            "haushalt_je_wochentag": info.get("haushalt_je_wochentag"),
+            "surplus_profil": info.get("surplus_profil"),
+        }
+    except Exception as e:
+        return {"verfuegbar": False, "grund": f"{type(e).__name__}: {e}"}
+
+
+@router.get("/health")
+def health_status():
+    """Schneller, nicht-sensibler Healthcheck fuer Monitoring/Uptime."""
+    if not api.shared_state:
+        raise HTTPException(status_code=503, detail="System not initialized")
+    state = api.shared_state
+    try:
+        now = api._api_now(state)
+        heartbeat = getattr(state, "loop_heartbeat", None)
+        age_s = None if not isinstance(heartbeat, datetime) else max(
+            0.0, (now - heartbeat).total_seconds()
+        )
+    except (TypeError, ValueError):
+        age_s = None
+    raw_errors = getattr(getattr(state, "control", None), "consecutive_control_errors", 0)
+    errors = int(raw_errors) if isinstance(raw_errors, (int, float)) else 0
+    data_ok = getattr(state, "last_data_update_ok", None)
+    snapshot_ok = getattr(state, "last_state_write_ok", None)
+    control = getattr(state, "control", None)
+    notaus_aktiv = getattr(control, "notaus_aktiv", False) is True
+    healthy = (
+        age_s is not None and age_s <= 30 and errors == 0
+        and data_ok is not False and snapshot_ok is not False
+        and not notaus_aktiv
+    )
+    return {
+        "status": "ok" if healthy else "degraded",
+        "loop_heartbeat_age_s": age_s,
+        "last_control_success": getattr(state, "last_control_success", None),
+        "last_sensor_success": getattr(state, "last_sensor_success", None),
+        "last_status_snapshot_at": getattr(state, "last_status_snapshot_at", None),
+        "consecutive_control_errors": errors,
+        "data_update_ok": data_ok,
+        "notaus_aktiv": notaus_aktiv,
+        "notaus_grund": getattr(control, "notaus_grund", None),
+        "notaus_ts": getattr(control, "notaus_ts", None),
+        "last_state_write_ok": snapshot_ok,
+        "last_state_write_error": getattr(state, "last_state_write_error", None),
+        "sd_karte": _sd_karten_status(),
+        "version": _versions_kennung(),
+        "hardware": _hardware_status(state),
+        # Antwortzeit-Diagnose (Backlog-Punkt 2): P95 der /status-Dauer, damit
+        # "langsam" vor dem Timeout sichtbar wird.
+        "status_antwortzeit": api._status_antwortzeit_kennzahl(),
+    }
+# --- Fehlerhistorie ----------------------------------------------------------
+ERROR_LOG_DATEI = os.environ.get(
+    "WPS_ERROR_LOG_FILE", "/var/log/wps/error.log"
+)
+ERROR_TAIL_BYTES = int(os.environ.get("WPS_ERROR_TAIL_BYTES", 512 * 1024))
+ERROR_CACHE_TTL_SEC = 15
+_ERROR_CACHE: dict = {"zeit": None, "eintraege": None}
+
+# Format: "2026-09-25 14:03:22 +0200 ERROR - Nachricht"
+_RE_FEHLERZEILE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\s*[+-]\d{4})?)\s+"
+    r"(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s*-\s*(?P<msg>.*)$"
+)
+_STUFEN_RANG = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
+
+
+def _fehler_einstufung(level: str) -> str:
+    """Faehrt Log-Level zu einer kompakten, fuer die UI brauchbaren Stufe."""
+    if level == "CRITICAL":
+        return "kritisch"
+    if level == "ERROR":
+        return "fehler"
+    if level == "WARNING":
+        return "warnung"
+    return "info"
+
+
+def _parse_fehlerzeilen(text: str) -> list:
+    """Wandelt error.log-Zeilen in strukturierte Eintraege (neueste zuerst)."""
+    eintraege = []
+    for zeile in text.splitlines():
+        treffer = _RE_FEHLERZEILE.match(zeile.strip())
+        if not treffer:
+            continue
+        roh_ts = treffer.group("ts").replace("T", " ")
+        ts = None
+        for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
+            try:
+                ts = datetime.strptime(roh_ts, fmt)
+                break
+            except ValueError:
+                continue
+        level = treffer.group("level")
+        nachricht = treffer.group("msg").strip()
+        if not nachricht:
+            continue
+        eintraege.append(
+            {
+                "timestamp": ts.isoformat() if ts else roh_ts,
+                "level": level,
+                "stufe": _fehler_einstufung(level),
+                "message": nachricht[:500],
+            }
+        )
+    eintraege.reverse()
+    return eintraege
+
+
+def _read_error_tail(max_bytes: int = ERROR_TAIL_BYTES) -> list:
+    """Liest den Tail des Fehlerlogs robust - ueber alle Generationen hinweg."""
+    try:
+        dateien = generationen(api.ERROR_LOG_DATEI)
+    except OSError:
+        return []
+    if not dateien:
+        return []
+    text = tail_bytes_ueber_alle(api.ERROR_LOG_DATEI, max_bytes)
+    return _parse_fehlerzeilen(text)
+
+
+def fehler_historie(limit: int = 100, nur_ab_warnung: bool = True):
+    """Strukturierte Fehlerhistorie fuer die WebApp (neueste zuerst)."""
+    jetzt = datetime.now()
+    cache = api._ERROR_CACHE
+    eintraege = cache.get("eintraege")
+    geholt = cache.get("zeit")
+    if (
+        eintraege is None
+        or geholt is None
+        or (jetzt - geholt).total_seconds() > ERROR_CACHE_TTL_SEC
+    ):
+        try:
+            eintraege = _read_error_tail()
+        except Exception as exc:  # Diagnose darf die API nie ausfallen lassen
+            logging.warning("Fehlerlog nicht lesbar: %s", exc)
+            eintraege = []
+        cache["eintraege"] = eintraege
+        cache["zeit"] = jetzt
+
+    if nur_ab_warnung:
+        eintraege = [e for e in eintraege if _STUFEN_RANG.get(e["level"], 0) >= 30]
+    begrenzt = eintraege[: max(1, min(int(limit), 500))]
+    zeiten = [e["timestamp"] for e in begrenzt]
+    return {
+        "eintraege": begrenzt,
+        "anzahl": len(begrenzt),
+        "gesamt_geprueft": len(eintraege),
+        "quelle": os.path.basename(api.ERROR_LOG_DATEI),
+        "abgerufen": jetzt.isoformat(timespec="seconds"),
+        "letzter_fehler": begrenzt[0] if begrenzt else None,
+        "zeitraum_von": zeiten[-1] if zeiten else None,
+        "zeitraum_bis": zeiten[0] if zeiten else None,
+        "vollstaendig": False,
+        "tail_bytes": ERROR_TAIL_BYTES,
+    }
+
+
+@router.get("/errors")
+def errors_endpoint(
+    limit: int = 100,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    """Fehlerhistorie mit Zeitstempel. Nur Fehler ab Stufe WARNING."""
+    api._check_api_key(x_api_key)
+    limit = max(1, min(int(limit or 100), 500))
+    return fehler_historie(limit=limit, nur_ab_warnung=True)

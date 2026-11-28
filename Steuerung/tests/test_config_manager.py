@@ -25,7 +25,7 @@ class TestDefaults:
         cm = ConfigManager(config_path=str(tmp_path / "gibts_nicht.ini"))
         c = cm.get()
         assert c.Heizungssteuerung.MIN_LAUFZEIT == 60
-        assert c.Heizungssteuerung.MIN_PAUSE == 30
+        assert c.Heizungssteuerung.MIN_PAUSE == 15
         assert c.Heizungssteuerung.API_PORT == 8000
         assert c.Telegram.BOT_TOKEN == ""
         assert c.Solarueberschuss.BATPOWER_THRESHOLD == 600.0

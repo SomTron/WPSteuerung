@@ -28,7 +28,7 @@ import hardware as hardware_mod
 from hardware import HardwareManager
 from hardware_mock import MockHardwareManager
 from hardware_actuator import CompressorActuator
-from atomic_io import atomic_write_text
+from atomic_io import atomic_write_text  # noqa: F401  (von main_state_io ueber main.atomic_write_text genutzt; Tests patchen ihn hier)
 from clock import Clock, now_for
 from logging_config import setup_logging
 from solax import get_solax_data
@@ -45,7 +45,7 @@ from legionellen_lifecycle import (  # noqa: F401  (Re-Export fuer Aufrufer/Test
     _legionellen_bedarf_wh,
 )
 import priority_control_logic as pcl
-import code_revision
+import code_revision  # noqa: F401  (von main_diagnose ueber main.code_revision genutzt)
 from runtime_validation import (
     RuntimeContractError,
     validate_runtime_contract,
@@ -56,7 +56,7 @@ from telegram_handler import TelegramContext, telegram_task
 from telegram_ui import send_welcome_message, escape_markdown
 from telegram_api import start_healthcheck_task, create_robust_aiohttp_session
 from vpn_manager import check_vpn_status
-from api import app, erwaerme_auswertungen, init_api, update_status_snapshot
+from api import app, erwaerme_auswertungen, init_api, update_status_snapshot  # noqa: F401  (update_status_snapshot von main_phases ueber main. genutzt)
 from blocking_codes import (  # noqa: F401  (Re-Export fuer Aufrufer/Tests)
     INFO_BLOCKING_CODES,
     INFO_BLOCKING_MELDUNGEN as _INFO_MELDUNGEN,
@@ -64,7 +64,7 @@ from blocking_codes import (  # noqa: F401  (Re-Export fuer Aufrufer/Tests)
     blocking_code as _blocking_code,
     normalisiere_sperrtext as _normalisiere_sperrtext,
 )
-import alert_throttle
+import alert_throttle  # noqa: F401  (von main_diagnose ueber main.alert_throttle genutzt)
 from utils import safe_timedelta, HEIZUNGSDATEN_CSV, EXPECTED_CSV_HEADER, check_and_fix_csv_header, rotiere_csv_monatlich
 from learning_engine import LearningEngine
 from weather_forecast import get_solar_forecast
@@ -97,8 +97,8 @@ from constants import (
     SOLAR_REFRESH_INTERVAL_SEC,
     API_FEHLER_SCHWELLE,
     API_FEHLER_SCHWELLE_DEFAULT,
-    MEMORY_LOG_INTERVAL_SEC,
-    RAM_KRITISCH_VERFUEGBAR_KB,
+    MEMORY_LOG_INTERVAL_SEC,  # noqa: F401  (von main_diagnose ueber main. genutzt)
+    RAM_KRITISCH_VERFUEGBAR_KB,  # noqa: F401  (von main_diagnose ueber main. genutzt)
     AUSWERTUNG_CACHE_REFRESH_SEC,
 )
 
@@ -1775,173 +1775,9 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
             state.legionellen_temp_override = None
 
 
-def build_heizungsdaten_zeile(state):
-    """Baut die CSV-Datenzeile fuer heizungsdaten.csv (20 Spalten).
-
-    Muss mit utils.EXPECTED_CSV_HEADER uebereinstimmen -- abgesichert
-    durch tests/test_csv_konsistenz.py."""
-    def fmt_csv(val):
-        return str(val) if val is not None else "N/A"
-
-    solax = getattr(state.solar, "last_api_data", None) or {}
-
-    # Power Source aus der zentralen, validierten Klassifikation übernehmen.
-    # Keine erneute lokale Heuristik aus einzelnen Rohwerten.
-    power_source = getattr(state.solar, "energy_source", None) or getattr(
-        state, "energy_source", None
-    )
-    if not power_source:
-        source_status = classify_energy_source(
-            pv_acpower=getattr(state.solar, "acpower", None),
-            feedin_watt=getattr(state.solar, "feedinpower", None),
-            # Rohwert uebergeben: classify_energy_source normalisiert genau
-            # einmal. Der bereits normalisierte battery_discharge_watt wurde
-            # hier frueher ein zweites Mal normalisiert und hob das
-            # Vorzeichen dadurch auf.
-            batpower_raw=getattr(state.solar, "batpower", None),
-            soc=getattr(state.solar, "soc", None),
-            solar_stale=bool(getattr(state, "solar_stale", False)),
-            # Wie im regulaeren Pfad: die Erzeugung (DC) statt des AC-Ausgangs,
-            # damit der Diagnose-Fallback dieselbe Quelle wie die Anlage nennt.
-            pv_erzeugung_watt=getattr(state.solar, "pv_erzeugung", None),
-            # BUGFIX (21.10.2026): Auch der Diagnose-Fallback muss das
-            # PV-Fenster beachten. `state.pv_fenster_ausserhalb` wird
-            # von der Regel-Engine gesetzt, wenn das PV-Fenster
-            # geschlossen ist. Ohne diesen Parameter wuerde das CSV
-            # nachts "PV" melden, obwohl die Anlage aus dem Netz
-            # geheizt hat - die Auswertung wuerde das falsche Bild
-            # zeigen.
-            pv_erlaubt=not bool(getattr(state, "pv_fenster_ausserhalb", False)),
-        )
-        power_source = source_status.quelle.value
-        # Rueckwaertskompatibilitaet fuer historische/teilweise befuellte States:
-        # Die Produktionsklassifikation verlangt fuer Batterie zusaetzlich SOC.
-        # Im Diagnose-CSV darf ein eindeutig negatives BatPower-Signal bei
-        # fehlendem SOC dennoch als historische Batteriequelle markiert werden.
-        # Vorzeichen: negativ = Entladung (siehe energy_source.py).
-        if (
-            power_source == "Netz"
-            and not bool(getattr(state, "solar_stale", False))
-            and batterie_entladung_watt(getattr(state.solar, "batpower", None)) is not None
-            and float(getattr(state.solar, "batpower", 0.0)) <= -50.0
-            and getattr(state.solar, "feedinpower", None) is not None
-            and float(state.solar.feedinpower) >= -50.0
-        ):
-            power_source = "Batterie"
-
-    if power_source == "Daten stale":
-        # Nicht als Netzstrom interpretieren: Dann wuerde spaeterer CSV-Export
-        # behaupten, die WP habe mit Netz geheizt, obwohl die Messung stale war.
-        power_source = "unbekannt"
-    elif power_source == "PV":
-        # Historischer CSV-Vertrag: "Solar" statt der internen Bezeichnung "PV".
-        power_source = "Solar"
-
-    return [
-        _state_now(state).strftime("%Y-%m-%d %H:%M:%S"),
-        fmt_csv(state.sensors.t_oben), fmt_csv(state.sensors.t_unten), fmt_csv(state.sensors.t_mittig),
-        fmt_csv(state.sensors.t_boiler), fmt_csv(state.sensors.t_verd),
-        "1" if state.control.kompressor_ein else "0",
-        fmt_csv(getattr(state.solar, "acpower", None)),
-        fmt_csv(getattr(state.solar, "feedinpower", None)),
-        fmt_csv(state.solar.batpower), fmt_csv(state.solar.soc),
-        fmt_csv(solax.get("powerdc1", 0)), fmt_csv(solax.get("powerdc2", 0)),
-        fmt_csv(solax.get("consumeenergy", 0)),
-        fmt_csv(state.control.aktueller_einschaltpunkt), fmt_csv(state.control.aktueller_ausschaltpunkt),
-        "1" if state.control.solar_ueberschuss_aktiv else "0",
-        "1" if getattr(state, "urlaubsmodus_aktiv", False) else "0",
-        power_source, fmt_csv(state.solar.forecast_tomorrow)
-    ]
-
-
-# Haltbarer Zustands-Schnappschuss direkt auf der SD (kein tmpfs/log2ram!).
-# Ueberlebt einen harten Watchdog-/Strom-Reset und zeigt nach einem Hänger
-# den letzten guten Systemzustand samt exakter Loop-Zeit, auch wenn bis zu
-# 1 h RAM-Logs (log2ram) verloren gingen.
-LAST_STATE_FILE = os.path.join(os.getcwd(), "last_state.txt")
-
-
-def restore_persisted_compressor_pause(state):
-    """Uebernimmt den letzten bekannten AUS-Zeitpunkt aus ``last_state.txt``.
-
-    Der Snapshot wird bei jedem Loop geschrieben. Nach einem systemctl-
-    Neustart ist der RAM-State otherwise leer und die Mindestpause beginnt
-    erneut bei null. Ein alter Snapshot wird bewusst nur bis zu 24h genutzt;
-    danach ist eine Pause ohnehin nicht mehr wirksam.
-    """
-    try:
-        if not os.path.exists(LAST_STATE_FILE):
-            return False
-        with open(LAST_STATE_FILE, "r", encoding="utf-8") as f:
-            line = f.readline().strip()
-        if not line:
-            return False
-        zeit_text, _, rest = line.partition(" | ")
-        zeit = datetime.strptime(zeit_text, "%Y-%m-%d %H:%M:%S")
-        if state.local_tz is not None:
-            zeit = state.local_tz.localize(zeit)
-        if zeit.tzinfo is None:
-            zeit = zeit.replace(tzinfo=state.local_tz)
-        aus_seit_marker = ""
-        for feld in rest.split(" | "):
-            if feld.startswith("AUS_seit="):
-                aus_seit_marker = feld.split("=", 1)[1].strip()
-                break
-        if "Komp=EIN" in rest:
-            # Der Snapshot lief waehrend eines aktiven Laufs. Der sichere
-            # Fallback ist der Startzeitpunkt des neuen Prozesses; ein alter
-            # AUS_seit-Marker darf hier nicht die Pause wieder veralten lassen.
-            zeit = _state_now(state)
-        elif aus_seit_marker not in ("", "-"):
-            zeit = datetime.strptime(aus_seit_marker, "%Y-%m-%d %H:%M:%S")
-            if state.local_tz is not None:
-                zeit = state.local_tz.localize(zeit)
-        now = _state_now(state)
-        if (now - zeit).total_seconds() > 24 * 3600:
-            return False
-        state.stats.last_compressor_off_time = zeit
-        logging.info(
-            "Letzte AUS-Zeit aus last_state.txt uebernommen: %s (%s)",
-            zeit.isoformat(timespec="seconds"),
-            "Snapshot AUS" if "Komp=AUS" in rest else "Snapshot EIN, Neustart-Fallback",
-        )
-        return True
-    except (OSError, ValueError, TypeError) as exc:
-        logging.debug("Letzte Kompressorpause konnte nicht gelesen werden: %s", exc)
-        return False
-
-
-def _fmt_temp(v):
-    return f"{v:.1f}" if isinstance(v, (int, float)) else "-"
-
-
-def write_last_state_snapshot(state):
-    """Schreibt atomar; Persistenzfehler werden im Health-Status sichtbar."""
-    try:
-        now = _state_now(state)
-        komp = "EIN" if state.control.kompressor_ein else "AUS"
-        rule = getattr(state.control, "active_rule_name", "") or "-"
-        blocking = getattr(state.control, "blocking_reason", "") or "-"
-        off_at = getattr(state.stats, "last_compressor_off_time", None)
-        line = (
-            f"{now:%Y-%m-%d %H:%M:%S} | Komp={komp} | Regel={rule} | "
-            f"Blocking={blocking} | "
-            f"AUS_seit={off_at.strftime('%Y-%m-%d %H:%M:%S') if off_at is not None else '-'} | "
-            f"T_oben={_fmt_temp(getattr(state.sensors, 't_oben', None))} | "
-            f"T_mittig={_fmt_temp(getattr(state.sensors, 't_mittig', None))} | "
-            f"T_unten={_fmt_temp(getattr(state.sensors, 't_unten', None))} | "
-            f"T_verd={_fmt_temp(getattr(state.sensors, 't_verd', None))} | "
-            f"PV={getattr(state.solar, 'pv_erzeugung', None) or 0.0:.0f}W | "
-            f"SOC={getattr(state.solar, 'soc', None) or 0.0:.0f}%\n"
-        )
-        atomic_write_text(LAST_STATE_FILE, line)
-        state.last_state_write_ok = True
-        state.last_state_write_error = None
-    except Exception as exc:
-        state.last_state_write_ok = False
-        state.last_state_write_error = f"{type(exc).__name__}: {exc}"
-        if check_log_throttle(state, "_last_state_write_log", interval_minutes=5.0):
-            logging.error("last_state.txt konnte nicht geschrieben werden: %s", exc)
+# Die CSV-/last_state-Helfer (build_heizungsdaten_zeile,
+# restore_persisted_compressor_pause, write_last_state_snapshot, _fmt_temp,
+# LAST_STATE_FILE) liegen in `main_state_io.py`. Re-Export vor dem __main__-Block.
 
 
 async def log_system_state(state):
@@ -2078,275 +1914,13 @@ async def log_system_state(state):
     # 5. Haltbarer Zustands-Schnappschuss auf der SD (ueberlebt harten Reset)
     write_last_state_snapshot(state)
 
-def _git_revision() -> str:
-    """Git-Identitaet des laufenden Standes (fuer das Startup-Log).
-
-    Liefert 'kurzer-Hash [Branch] Betreff' oder 'unbekannt', falls kein
-    Git-Repo verfuegbar ist. So ist spaeter jedem Log eindeutig zuzuordnen,
-    mit welcher GitHub-Version die Steuerung gelaufen ist.
-
-    Die Ermittlung liegt in ``code_revision`` (gemeinsame Quelle fuer Journal,
-    Entscheidungslog und Zyklus-CSV); hier bleibt der Name erhalten, weil der
-    Start-Up-Test und das Log-Format daran haengen.
-    """
-    return code_revision.startup_text()
+# Die Diagnose-/RAM-/Startup-Helfer (_git_revision, _melde_unsauberen_lauf,
+# _logge_speicher, _pruefe_ram_schwelle, _markiere_sensor_update_fehler)
+# liegen in `main_diagnose.py`. Re-Export vor dem __main__-Block.
 
 
-async def _melde_unsauberen_lauf(session, state):
-    """Meldet einen nicht sauber beendeten Vorlauf (OOM-Kill, Crash, Reset).
-
-    Ohne diese Meldung sieht ein OOM-Kill im Steuerungs-Log wie ein voellig
-    normaler Neustart aus (Incident 15.09.: der Kernel killte den Prozess mit
-    SIGKILL, sichtbar nur im Kernel-Journal).
-    """
-    info = getattr(state, "letzter_lauf", None) or {}
-    if not info.get("unsauber"):
-        return
-
-    start = info.get("vorheriger_start") or "unbekannt"
-    ende = info.get("vorheriges_ende") or "kein sauberes Ende verzeichnet"
-    logging.warning(
-        f"Letzter Lauf wurde NICHT sauber beendet (Start: {start}, Ende: {ende})."
-    )
-
-    oom = info.get("oom_hinweis")
-    if oom:
-        logging.warning(f"Kernel-Log: {oom} -> Verdacht: OOM-Kill.")
-        grund = "OOM-Kill (Speicher)"
-    else:
-        logging.warning(
-            "Kein OOM-Hinweis im Kernel-Log lesbar -> Ursache unklar "
-            "(Crash, harter Reset oder Stromausfall)."
-        )
-        grund = "unklar (Crash/Reset/Strom?)"
-
-    if not (state.bot_token and state.chat_id):
-        return
-
-    # Absturz-Sturm: `Restart=always` mit `RestartSec=10` laesst den Dienst im
-    # Zehn-Sekunden-Takt neu starten. Jede Instanz wuerde hier erneut melden
-    # und Telegram flatten. Deshalb stufen:
-    #   1-2 Absturze  -> normale Einzelmeldung (die wichtige erste)
-    #   ab 3          -> Sturm-Meldung, danach nur Log
-    #   ab 10         -> Sturm-Meldung mit Maximal-Hinweis
-    abstuerze = int(info.get("absturze_stunde") or 0)
-    stufe_1 = startup_diagnose.ABSTURZ_STUFE_1
-    stufe_2 = startup_diagnose.ABSTURZ_STUFE_2
-    if abstuerze > stufe_1:
-        if not alert_throttle.soll_senden(
-            state, "tg_absturz_sturm", _state_now(state), state.local_tz,
-            alert_throttle.NEUSTART_STEPS_MIN,
-        ):
-            return
-        zusatz = (
-            f"\n🚨 Der Dienst startet wiederholt neu: {abstuerze} unsaubere "
-            f"Beendigungen in der letzten Stunde."
-        )
-        if abstuerze > stufe_2:
-            zusatz += (
-                f"\n⚠️ Mehr als {stufe_2} - Neustart-Schleife, bitte "
-                "LOG und Kernel-Journal pruefen."
-            )
-    else:
-        zusatz = ""
-
-    try:
-        speicher = startup_diagnose.formatiere_speicher(startup_diagnose.speicher_werte())
-        from telegram_api import send_telegram_message as _send_tg
-
-        await _send_tg(
-            session,
-            state.chat_id,
-            f"⚠️ Steuerung wurde unsauber beendet – Verdacht: {grund}.\n"
-            f"Start {start}, Ende {ende}.\nSpeicher jetzt: {speicher}{zusatz}",
-            state.bot_token,
-        )
-    except Exception as e:
-        logging.debug(f"Telegram-Warnung (unsauberer Lauf) nicht gesendet: {e}")
-
-
-def _logge_speicher(state, letzter_log):
-    """Loggt stuendlich RSS/verfuegbaren Speicher (OOM-Nachvollziehbarkeit)."""
-    jetzt = _state_now(state)
-    if letzter_log is not None and (jetzt - letzter_log).total_seconds() < MEMORY_LOG_INTERVAL_SEC:
-        return letzter_log
-    try:
-        werte = startup_diagnose.speicher_werte()
-        # VmPeak (Hoechststand seit Prozessstart) unterscheidet ein Leck von
-        # einem einmaligen Ausschlag - genau die Frage, die nach dem
-        # OOM-Kill am 23.10.2026 offen war.
-        spitze = startup_diagnose.spitze_kb()
-        logging.info(
-            f"Speicher: {startup_diagnose.formatiere_speicher(werte)}"
-            f"{startup_diagnose.formatiere_spitze(spitze)}"
-        )
-    except Exception:
-        # Diagnose darf den Loop nie anhalten - aber sie darf auch nicht
-        # still ausfallen: genau diese Werte fehlen bei einem OOM-Kill.
-        logging.debug("Speicher-Werte konnten nicht gelesen werden", exc_info=True)
-    return jetzt
-
-
-def _pruefe_ram_schwelle(state) -> None:
-    """Warnt, wenn der freie RAM unter die OOM-Vorstufe faellt (1x je Episode).
-
-    BUGFIX (23.10.2026): Bisher wurde nur stuendlich geloggt. Der OOM-Kill
-    trifft aber innerhalb von Minuten (Log 23.10.: letzter Status 08:22,
-    Kill 08:26) - im Log stand dazu nichts. Jetzt gibt es eine WARNUNG beim
-    Unterschreiten und eine INFO bei Erholung, dazu ein gc-Lauf, der nicht
-    mehr erreichbare Objekte sofort freigibt.
-    """
-    jetzt = _state_monotonic(state)
-    letzte_pruefung = getattr(state, "_ram_schwelle_ts", None)
-    if isinstance(letzte_pruefung, (int, float)) and jetzt - letzte_pruefung < 60:
-        return
-    state._ram_schwelle_ts = jetzt
-    try:
-        verfuegbar = startup_diagnose.speicher_werte().get("verfuegbar_kb")
-    except Exception:
-        return
-    if not isinstance(verfuegbar, (int, float)):
-        return
-    knapp = verfuegbar < RAM_KRITISCH_VERFUEGBAR_KB
-    aktiv = bool(getattr(state, "_ram_knapp_aktiv", False))
-    if knapp and not aktiv:
-        state._ram_knapp_aktiv = True
-        logging.warning(
-            "RAM knapp: nur %d MB frei (Schwelle %d MB) - OOM-Gefahr. "
-            "Teure /status-Auswertungen sind pausiert.",
-            verfuegbar // 1024, RAM_KRITISCH_VERFUEGBAR_KB // 1024,
-        )
-        try:
-            import gc
-            gc.collect()
-        except Exception:
-            logging.debug("gc.collect bei knappem RAM fehlgeschlagen", exc_info=True)
-    elif not knapp and aktiv:
-        state._ram_knapp_aktiv = False
-        logging.info(
-            "RAM wieder ausreichend (%d MB frei) - OOM-Gefahr vorbei",
-            verfuegbar // 1024,
-        )
-
-
-def _markiere_sensor_update_fehler(state) -> None:
-    """Bei fehlgeschlagenem Datenupdate fail-safe ungültige Sensorwerte markieren.
-
-    Die beiden except-Zweige sind bewusst fail-safe: wenn das Setzen selbst
-    scheitert, ist der Sensorwert bereits ungültig - ein zweiter Versuch waere
-    sinnlos. Ohne Log wüsste man aber nicht, dass die Maskierung nicht griff.
-    """
-    for name in ("t_oben", "t_unten", "t_mittig", "t_verd", "t_boiler"):
-        try:
-            setattr(state.sensors, name, None)
-        except Exception:
-            logging.debug(
-                "Sensor %s konnte nicht auf ungültig gesetzt werden", name,
-                exc_info=True,
-            )
-    try:
-        state.last_data_update_ok = False
-    except Exception:
-        logging.debug(
-            "last_data_update_ok konnte nicht gesetzt werden", exc_info=True)
-
-
-async def _run_data_phase(session, state) -> bool:
-    """Sensor-/Solar-Update isoliert ausführen; niemals Control überspringen."""
-    try:
-        await update_system_data(session, state, refresh_solar=False)
-        state.last_data_update_ok = True
-        state.last_sensor_success = _state_now(state)
-        return True
-    except Exception:
-        logging.exception("Fehler in der Daten-Update-Phase")
-        _markiere_sensor_update_fehler(state)
-        return False
-
-
-async def _run_periodic_phase(session, state, last_vpn_check):
-    """VPN/Forecast und weitere optionale Aufgaben dürfen Control nicht blockieren."""
-    try:
-        return await check_periodic_tasks(session, state, last_vpn_check)
-    except Exception:
-        logging.exception("Fehler in der periodischen Aufgabenphase")
-        return last_vpn_check
-
-
-async def _run_api_health_phase(session, state) -> None:
-    """API-Health ist Diagnose und niemals Teil des sicherheitskritischen Pfads."""
-    try:
-        now_local = _state_now(state)
-        letzte_warnung = getattr(state, "_last_api_health_warning", None)
-        faellig = (
-            letzte_warnung is None
-            or (now_local - letzte_warnung).total_seconds() >= 600
-        )
-    except Exception:
-        faellig = True
-    if not faellig:
-        return
-    try:
-        await check_api_health(session, state)
-    except Exception:
-        logging.exception("Fehler im API-Health-Check")
-    try:
-        state._last_api_health_warning = _state_now(state)
-    except Exception:
-        logging.debug("API-Health-Zeitstempel konnte nicht gespeichert werden", exc_info=True)
-
-
-async def _run_control_phase(session, state, data_update_ok: bool, befehle=None) -> None:
-    """Regelung ausführen und bei unerwarteten Regelfehlern fail-safe ausschalten."""
-    if not data_update_ok:
-        state.control.blocking_reason = "Sensor-Update fehlgeschlagen"
-        if getattr(state.control, "kompressor_ein", False):
-            try:
-                await set_kompressor_status(
-                    state, False, force=True, end_grund="sensor_update_fehler"
-                )
-            except Exception:
-                logging.exception("Fail-safe-Ausschalten nach Sensor-Update-Fehler fehlgeschlagen")
-        return
-    try:
-        await run_logic_step(session, state, learning_engine=state.learning_engine,
-                            befehle=befehle)
-        state.control.consecutive_control_errors = 0
-        state.last_control_success = _state_now(state)
-    except Exception:
-        state.control.consecutive_control_errors = (
-            getattr(state.control, "consecutive_control_errors", 0) + 1
-        )
-        state.control.manual_force_on_pending = False
-        state.control.blocking_reason = "Regelungsfehler"
-        logging.exception(
-            "Fehler in der sicherheitskritischen Regelphase (%d aufeinanderfolgende Fehler)",
-            state.control.consecutive_control_errors,
-        )
-        if getattr(state.control, "kompressor_ein", False):
-            try:
-                await set_kompressor_status(
-                    state, False, force=True, end_grund="regelungsfehler"
-                )
-            except Exception:
-                logging.exception("Fail-safe-Ausschalten nach Regelungsfehler fehlgeschlagen")
-
-
-async def _run_logging_phase(state) -> None:
-    """Diagnose-/CSV-Logging isoliert; ein Fehler darf die Regelung nie stoppen."""
-    try:
-        await log_system_state(state)
-    except Exception:
-        logging.exception("Fehler in der Logging-/CSV-Phase")
-
-
-async def _run_status_snapshot_phase(state) -> None:
-    """API liest nur aus einem konsistenten Snapshot des aktuellen Loops."""
-    try:
-        state.last_status_snapshot_at = _state_now(state)
-        update_status_snapshot(state)
-    except Exception:
-        logging.exception("Status-Snapshot konnte nicht aktualisiert werden")
+# Die Main-Loop-Phasen (_run_*_phase) liegen in `main_phases.py`
+# (Router-Split). Re-Export vor dem __main__-Block, damit main_loop sie sieht.
 
 
 async def main_loop():
@@ -2474,6 +2048,38 @@ async def main_loop():
             except Exception:
                 logging.exception("HTTP-Session beim Shutdown konnte nicht geschlossen werden")
 
+
+# Haltbarer Zustands-Schnappschuss direkt auf der SD (kein tmpfs/log2ram!).
+# Ueberlebt einen harten Watchdog-/Strom-Reset. `main_state_io` liest den Pfad
+# ueber ``main.LAST_STATE_FILE`` (die Tests patchen ihn genau hier).
+LAST_STATE_FILE = os.path.join(os.getcwd(), "last_state.txt")
+
+
+# --- main_state_io Re-Export (vor __main__, damit main_loop die Namen sieht) ---
+from main_state_io import (  # noqa: E402, F401
+    build_heizungsdaten_zeile,
+    restore_persisted_compressor_pause,
+    write_last_state_snapshot,
+)
+
+# --- main_phases Re-Export (vor __main__, damit main_loop die Phasen sieht) ---
+from main_phases import (  # noqa: E402, F401
+    _run_data_phase,
+    _run_periodic_phase,
+    _run_api_health_phase,
+    _run_control_phase,
+    _run_logging_phase,
+    _run_status_snapshot_phase,
+)
+
+# --- main_diagnose Re-Export (vor __main__, damit main_loop sie sieht) ---
+from main_diagnose import (  # noqa: E402, F401
+    _git_revision,
+    _melde_unsauberen_lauf,
+    _logge_speicher,
+    _pruefe_ram_schwelle,
+    _markiere_sensor_update_fehler,
+)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, handle_exit)

@@ -100,6 +100,9 @@ Updater/*.bak
 # Wegwerf-Debugskripte (Einmal-Analyse im Projektordner). Sie brechen den
 # CI-Lint (ruff prueft "Steuerung" komplett) und gehoeren nicht ins Repo.
 Steuerung/_demo*.py
+# Einmal-Analysen im Wurzelordner (z.B. _tmp_analyze.py, das die div-Tiefe in
+# webapp/index.html nachzaehlte). Nur print, keine Assertions - Wegwerf-Code.
+_tmp_*.py
 
 # --- Test- und Analyse-Ausgaben -------------------------------------------
 *_out.txt
