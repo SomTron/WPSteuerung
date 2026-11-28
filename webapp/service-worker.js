@@ -26,7 +26,11 @@
 // v22 (11.11.2026): CalcStart-Etappen weisen den Mittagsstromtief-Aufschlag im
 // Puffer aus (1.10.42) - sonst zeigt die alte Huelle weiter "Puffer 1.4 h",
 // waehrend die Regel schon "ZU SPAET" meldet.
-const CACHE_NAME = 'wp-webapp-shell-v23';
+// v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
+// unter der Temperaturkarte - die Huelle muss neu geladen werden.
+const CACHE_NAME = 'wp-webapp-shell-v25';
+// v25 (28.11.2026): WebApp setzt den Status-Poll nach > 1 h verstecktem Tab
+// ganz aus (Backlog-Punkt 3, 1.10.44) - die Huelle muss neu geladen werden.
 const APP_SHELL = [
     './',
     './index.html',

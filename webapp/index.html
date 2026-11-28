@@ -1394,7 +1394,7 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.43';
+        const APP_VERSION = '1.10.44';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1407,6 +1407,10 @@
         // aus. Der 30-s-Takt spart Timer-Wakeups, Akku und Pi-Last; beim
         // Zurueckkehren aktualisiert `visibilitychange` sofort.
         const HIDDEN_POLL_INTERVAL_MS = 30000;
+        // Backlog-Punkt 3 (OFFENE_BEFUNDE.md): Nach > 1 h verstecktem Tab den
+        // Poll ganz aussetzen (keine Timer-Wakeups mehr). Beim Sichtbarwerden
+        // startet `visibilitychange` die Schleife sofort neu.
+        const HIDDEN_STOP_AFTER_MS = 3600000;
         // 7-Tage-Fenster liest bis zu 100.000 CSV-Zeilen - auf dem Pi
         // ueber eine langsame SD-Karte kann das dauern. 20 s sind grosszuegig,
         // aber endlich: danach bricht der Request ab, statt endlos zu haengen.
@@ -1588,6 +1592,8 @@
         let healthLastCheckedAt = 0;
         let analysisLastCheckedAt = 0;
         let statusPollTimer = null;
+        // Zeitpunkt, seit dem der Tab versteckt ist (fuer HIDDEN_STOP_AFTER_MS).
+        let hiddenSince = null;
         let chart = null;
         let temperatureHistory = { timestamps: [], oben: [], mittig: [], unten: [], verdampfer: [], sollwerte: [] };
         const MAX_DATA_POINTS = 120;
@@ -3622,7 +3628,13 @@
                         <div class="temp-bar-row"><div class="temp-bar"><div class="temp-bar-fill" id="temp-bar-unten"></div></div></div>
                         <div class="info-row"><span class="info-label">Verdampfer</span><span class="info-value"><span id="temp-verdampfer">${temperatures.verdampfer?.toFixed(1) || NO_DATA}</span> °C</span></div>
                     </div>
+                </div>
 
+                <!-- Eigene Zeile: Die Energiekarte stand vorher im selben Grid
+                     wie Kompressor/Temperaturen und wurde auf breiten
+                     Bildschirmen neben statt unter der Temperaturkarte
+                     angezeigt. -->
+                <div class="grid">
                     <!-- Energie & Solar -->
                     <div class="card">
                         <div class="card-header">
@@ -3716,12 +3728,11 @@
                         <!-- Legionellenprophylaxe-Planung (aus state.legionellen_planned_*) -->
                         <div class="info-row"><span class="info-label">🦠 Legionellen</span><span class="info-value" id="legionellen-info">${(statusData.legionellen && statusData.legionellen.aktiv) ? '🔄 aktiv (Ziel ' + (statusData.legionellen.target_temp_c ?? '60') + '°C)' : (statusData.legionellen && statusData.legionellen.planned_day ? '⏰ geplant: ' + statusData.legionellen.planned_day + ' ' + (statusData.legionellen.planned_time || '') : (statusData.legionellen && statusData.legionellen.last_done ? '✓ KW ' + statusData.legionellen.last_done.split('-')[1] : '— keine Planung'))}</span></div>
                         <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="legionellen-detail">${(statusData.legionellen && statusData.legionellen.aktiv) ? '' : (statusData.legionellen && statusData.legionellen.planned_reason ? ('Start am besten Forecast-Tag · ' + statusData.legionellen.planned_reason) : '')}</div>
-                    </div>
-<!-- Wochenendprognose (BUGFIX 21.10.2026): die Tagesprognose der kommenden
-     Tage. Sie entscheidet, welcher der drei Tage Freitag/Samstag/Sonntag
-     fuer die Legionellenprophylaxe gewaehlt wird - nach UEBERSCHUSS
-     (Prognose minus Hausverbrauch), nicht nach roher Prognose. -->
-<div class="info-row" title="Tagesprognose der kommenden Tage. Die Legionellenplanung waehlt daraus den Tag mit dem groessten Ueberschuss (Prognose minus Hausverbrauch)."><span class="info-label">Wochenendprognose</span><span class="info-value" id="energy-forecast-wochenende">${(() => { const t = energy.forecast_tage_wh_m2 || {}; const namen = ['So','Mo','Di','Mi','Do','Fr','Sa']; const teile = Object.entries(t).map(([d,w]) => { const dt = new Date(d + 'T12:00:00'); const nm = namen[dt.getDay()]; return nm + ' ' + Math.round(w); }).filter(x => /^(Fr|Sa|So) /.test(x)); return teile.length ? teile.join(' / ') + ' Wh' : NO_DATA; })()}</span></div>
+                        <!-- Wochenendprognose (BUGFIX 21.10.2026): die Tagesprognose der kommenden
+                             Tage. Sie entscheidet, welcher der drei Tage Freitag/Samstag/Sonntag
+                             fuer die Legionellenprophylaxe gewaehlt wird - nach UEBERSCHUSS
+                             (Prognose minus Hausverbrauch), nicht nach roher Prognose. -->
+                        <div class="info-row" title="Tagesprognose der kommenden Tage. Die Legionellenplanung waehlt daraus den Tag mit dem groessten Ueberschuss (Prognose minus Hausverbrauch)."><span class="info-label">Wochenendprognose</span><span class="info-value" id="energy-forecast-wochenende">${(() => { const t = energy.forecast_tage_wh_m2 || {}; const namen = ['So','Mo','Di','Mi','Do','Fr','Sa']; const teile = Object.entries(t).map(([d,w]) => { const dt = new Date(d + 'T12:00:00'); const nm = namen[dt.getDay()]; return nm + ' ' + Math.round(w); }).filter(x => /^(Fr|Sa|So) /.test(x)); return teile.length ? teile.join(' / ') + ' Wh' : NO_DATA; })()}</span></div>
                     </div>
 
                     <!-- Letzte Entscheidungen -->
@@ -4003,6 +4014,17 @@
                 // (startAnalysisPolling verhielt sich schon richtig.)
                 // Im Hintergrund/Offline reicht der lange Takt: es wird kein
                 // Request gemacht, nur seltener nachgesehen.
+                // Backlog-Punkt 3: Nach > 1 h versteckt die Schleife ganz
+                // aussetzen (keine weiteren Timer-Wakeups). `visibilitychange`
+                // startet sie beim Sichtbarwerden sofort neu.
+                if (document.hidden && hiddenSince === null) {
+                    hiddenSince = Date.now();
+                }
+                if (document.hidden && hiddenSince !== null
+                    && (Date.now() - hiddenSince) >= HIDDEN_STOP_AFTER_MS) {
+                    statusPollTimer = null;
+                    return;
+                }
                 statusPollTimer = window.setTimeout(
                     () => startStatusPolling(), HIDDEN_POLL_INTERVAL_MS);
                 return;
@@ -4069,10 +4091,16 @@
                 // W1 (24.10.2026): Beim Verstecken sofort auf den langen
                 // Hintergrund-Takt umplanen - sonst laeuft der 5-s-Timer
                 // noch bis zu einmal weiter, bevor er auf 30 s umstellt.
+                // Backlog-Punkt 3: Zeitpunkt merken, ab dem der Poll nach
+                // > 1 h Inaktivitaet ausgesetzt wird.
+                hiddenSince = Date.now();
                 startStatusPolling();
                 startAnalysisPolling();
                 return;
             }
+            // Tab wieder sichtbar: Inaktivitaets-Timer zuruecksetzen und die
+            // Schleife sofort neu starten (auch nach > 1 h Inaktivitaet).
+            hiddenSince = null;
             if (navigator.onLine) {
                 fetchStatus();
                 startStatusPolling();

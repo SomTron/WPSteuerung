@@ -140,5 +140,8 @@ von CalcStart oder die Schichtungsgrenze – nicht die Antizipation selbst.
    `status_antwortzeit` - "langsam" ist damit vor dem Timeout sichtbar.
    Vorwaerm-Werte werden ausgelassen (verzerren die P95 nicht). Tests:
    `tests/test_status_antwortzeit.py`.
-3. Optional: WebApp-Poll nach sehr langer Inaktivität (z. B. > 1 h
-   versteckt) ganz aussetzen und erst beim Sichtbarwerden neu starten.
+3. **erledigt (11/2026):** WebApp-Poll nach sehr langer Inaktivität aussetzen.
+   `webapp/index.html` merkt sich mit `hiddenSince`, seit wann der Tab
+   versteckt ist; nach `HIDDEN_STOP_AFTER_MS` (1 h) setzt `startStatusPolling`
+   die Schleife ganz aus (keine Timer-Wakeups). `visibilitychange` startet sie
+   beim Sichtbarwerden sofort neu. Version 1.10.44, Service-Worker-Cache v25.
