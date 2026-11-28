@@ -25,6 +25,12 @@ Alle zuvor ungetesteten Produktionsmodule sind jetzt abgedeckt.
 direkten Test-Import und ist seit 11/2026 mit 21 Tests abgedeckt.
 Eine erneute Lueckenanalyse sollte laufen, bevor neue Kandidaten gesammelt werden.
 
+**Automatisiert:** `python lueckenanalyse.py` (aus `Steuerung/`) prueft den
+Import-Graphen transitiv - ein Modul gilt als abgedeckt, wenn es direkt von
+einem Test oder transitiv ueber Importe von einem test-importierten Modul
+erreichbar ist. Exitcode 0 = keine Luecke, 1 = mindestens ein Modul ohne
+Erreichung (Stand 11/2026: 84 Module, 0 Luecken).
+
 ### Zusaetzlich erledigt
 
 - `constants_clean.py` (0-Byte-Altlast) geloescht
