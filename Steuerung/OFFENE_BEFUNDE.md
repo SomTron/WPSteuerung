@@ -139,7 +139,8 @@ von CalcStart oder die Schichtungsgrenze – nicht die Antizipation selbst.
    (`warnschwelle_ms`, `timeout_ms`). `/health` enthaelt das Feld
    `status_antwortzeit` - "langsam" ist damit vor dem Timeout sichtbar.
    Vorwaerm-Werte werden ausgelassen (verzerren die P95 nicht). Tests:
-   `tests/test_status_antwortzeit.py`.
+   `tests/test_status_antwortzeit.py`. Die WebApp zeigt die P95 seit 1.10.45
+   als Header-Badge (`#header-antwortzeit`, gruen < Warnschwelle < Timeout).
 3. **erledigt (11/2026):** WebApp-Poll nach sehr langer Inaktivität aussetzen.
    `webapp/index.html` merkt sich mit `hiddenSince`, seit wann der Tab
    versteckt ist; nach `HIDDEN_STOP_AFTER_MS` (1 h) setzt `startStatusPolling`

@@ -28,9 +28,9 @@
 // waehrend die Regel schon "ZU SPAET" meldet.
 // v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
 // unter der Temperaturkarte - die Huelle muss neu geladen werden.
-const CACHE_NAME = 'wp-webapp-shell-v25';
-// v25 (28.11.2026): WebApp setzt den Status-Poll nach > 1 h verstecktem Tab
-// ganz aus (Backlog-Punkt 3, 1.10.44) - die Huelle muss neu geladen werden.
+const CACHE_NAME = 'wp-webapp-shell-v26';
+// v26 (28.11.2026): P95-Antwortzeit des /status als Header-Badge sichtbar
+// (Backlog-Punkt 2, 1.10.45) - die Huelle muss neu geladen werden.
 const APP_SHELL = [
     './',
     './index.html',

@@ -1188,6 +1188,7 @@
                 <span class="status-badge badge-night" id="header-nightsperre" style="display:none">🌙 Nacht</span>
                 <span class="status-badge badge-info" id="header-rule" style="display:none"></span>
                 <span class="status-badge badge-info" id="header-health" style="display:none"></span>
+                <span class="status-badge badge-info" id="header-antwortzeit" style="display:none"></span>
                 <span class="status-badge badge-info" id="control-feedback" style="display:none"></span>
             </div>
             <!--
@@ -1394,7 +1395,7 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.44';
+        const APP_VERSION = '1.10.45';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1618,6 +1619,7 @@
             if (!el) return;
             if (!healthData) {
                 el.style.display = 'none';
+                updateAntwortzeitBadge();
                 return;
             }
             // Die SD-Karte traegt die gesamte Historie. Faellt sie aus, ist
@@ -1635,6 +1637,41 @@
                 el.className = 'status-badge ' + (healthy ? 'badge-compressor' : 'badge-compressor off');
                 el.title = '';
             }
+            el.style.display = '';
+            updateAntwortzeitBadge();
+        }
+
+        // Backlog-Punkt 2: P95-Antwortzeit des /status sichtbar machen, damit
+        // "langsam" VOR dem Timeout auffaellt. Einordnung:
+        //   gruen  < Warnschwelle (z. B. 3 s)
+        //   gelb   Warnschwelle <= p95 < Timeout (z. B. 12 s)
+        //   rot    p95 >= Timeout (die WebApp wuerde abbrechen)
+        function updateAntwortzeitBadge() {
+            const el = document.getElementById('header-antwortzeit');
+            if (!el) return;
+            const az = healthData && healthData.status_antwortzeit;
+            if (!az || !az.messungen || az.p95_ms === null || az.p95_ms === undefined) {
+                el.style.display = 'none';
+                return;
+            }
+            const p95 = az.p95_ms;
+            const warn = az.warnschwelle_ms || 3000;
+            const timeout = az.timeout_ms || 12000;
+            let klass = 'badge-compressor';
+            let text = '⚡ P95 ' + Math.round(p95) + ' ms';
+            if (p95 >= timeout) {
+                klass = 'badge-danger';
+                text = '⚡ P95 ' + Math.round(p95) + ' ms (Timeout)';
+            } else if (p95 >= warn) {
+                klass = 'badge-night';
+                text = '⚡ P95 ' + Math.round(p95) + ' ms (langsam)';
+            }
+            el.textContent = text;
+            el.className = 'status-badge ' + klass;
+            el.title = 'Status-Antwortzeit: P95 ' + Math.round(p95) + ' ms, Max '
+                + Math.round(az.max_ms) + ' ms, ' + az.messungen + ' Messungen '
+                + '(Warnschwelle ' + Math.round(warn) + ' ms, Timeout '
+                + Math.round(timeout) + ' ms)';
             el.style.display = '';
         }
 
