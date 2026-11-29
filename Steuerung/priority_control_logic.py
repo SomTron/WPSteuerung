@@ -904,6 +904,243 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
 # Die Sicherheits-/Mindestlaufzeit-Helfer liegen in `pcl_sicherheit.py`
 # (Router-Split). Re-Export am Ende, damit bare-Namen-Aufrufe unveraendert bleiben.
 
+async def _pruefe_boiler_max_off(state, session, set_kompressor_status_func, *,
+                                 t_oben, min_laufzeit, regelfuehler,
+                                 ausschaltpunkt, regel_name):
+    """Hartes Boiler-Maximum am Bezugsfuehler (handle_compressor_off).
+
+    Bricht die Mindestlaufzeit - Schutz geht vor Taktschutz. Ohne diesen Bruch
+    heizt der Kompressor nach Erreichen des Limits weiter und treibt v.a. die
+    obere Schicht unnoetig weiter hoch.
+
+    Rueckgabe: True = abgeschaltet, False = kritischer Fehler,
+    None = nicht ausgeloest (naechster Zweig).
+    """
+    t_max, limit, wiederein, fuehler = _boiler_max_info(state)
+    if t_max is None or t_max < limit:
+        return None
+    # Fakten VOR dem Abschalten sichern: danach ist last_compressor_on_time
+    # nicht mehr auswertbar.
+    lauf_regel = getattr(state.control, "_lauf_start_regel", None)
+    minz = _effektive_mindestlaufzeit(state, min_laufzeit, lauf_regel).total_seconds() / 60.0
+    laufzeit_min = 0.0
+    if getattr(state.stats, "last_compressor_on_time", None) is not None:
+        laufzeit_min = safe_timedelta(
+            _now_for_state(state),
+            state.stats.last_compressor_on_time,
+            state.local_tz,
+        ).total_seconds() / 60.0
+    laufzeit_gebrochen = laufzeit_min < minz
+
+    # Stand die Gewinner-Regel ohnehin schon auf AUS? Dann endet der Zyklus
+    # planmaessig und die Boiler-Max-Sperre bestaetigt nur dieselbe
+    # Entscheidung - kein Eingriff, kein Alarm.
+    regel_am_ausschaltpunkt = (
+        regelfuehler is not None
+        and ausschaltpunkt is not None
+        and regelfuehler >= ausschaltpunkt
+    )
+
+    if await set_kompressor_status_func(
+        state, False, force=True, t_boiler_oben=t_oben,
+        end_grund="boiler_max",
+    ):
+        state.control.boiler_max_blockiert = wiederein
+        if regel_am_ausschaltpunkt:
+            state.control.blocking_reason = (
+                f"Boiler-Maximum erreicht, Zyklus planmaessig beendet "
+                f"({fuehler} {t_max:.1f}C)"
+            )
+        else:
+            state.control.blocking_reason = (
+                f"Boiler-Maximum ({fuehler} {t_max:.1f}C >= {limit:.1f}C)"
+            )
+        if laufzeit_gebrochen:
+            laufzeit_text = (
+                f"Mindestlaufzeit gebrochen ({laufzeit_min:.0f}min "
+                f"< {minz:.0f}min)"
+            )
+        else:
+            laufzeit_text = (
+                f"Laufzeit {laufzeit_min:.0f}min >= Mindestlaufzeit "
+                f"{minz:.0f}min"
+            )
+        nachricht = (
+            f"BOILERMAX AUS (cycle={_zyklus_id(state)}) - "
+            f"{fuehler} {t_max:.1f}C >= {limit:.1f}C - "
+            f"{laufzeit_text}, Freigabe erst <= {wiederein:.1f}C "
+            f"reason=boiler_max "
+            f"[{_boiler_max_kontext(state, lauf_regel=lauf_regel, gewinner_regel=regel_name)}]"
+        )
+        # Nur der echte Eingriff gegen den Regelwillen ist ein Warnfall; der
+        # planmaessige Abschluss gehoert auf INFO.
+        if regel_am_ausschaltpunkt:
+            logging.info(nachricht)
+        else:
+            logging.warning(nachricht)
+        return True
+    await handle_critical_compressor_error(session, state, "bei Boiler-Maximum")
+    return False
+
+
+def _pruefe_boiler_max_naehe(state, start_gewuenscht):
+    """Boiler-Max-Kuehlphase + Ein-Sperre in Limitnaehe (handle_compressor_on).
+
+    Rueckgabe: True = Start gesperrt (Aufrufer sollte `return False`),
+    False = frei.
+    """
+    # Kuehlphase: nur nach einem tatsaechlichen Limit-Abschalten aktiv
+    # (Flag boiler_max_blockiert). Der normale EIN-Bereich unterhalb des
+    # Limits bleibt unangetastet - bewusst KEINE pauschale Hysterese.
+    schwelle = getattr(state.control, "boiler_max_blockiert", None)
+    if schwelle is not None:
+        t_max, _limit, _wiederein, fuehler = _boiler_max_info(state)
+        if t_max is not None and t_max > schwelle:
+            state.control.blocking_reason = (
+                f"Boiler-Maximum-Kuehlphase ({fuehler} {t_max:.1f}C, "
+                f"Einschalten erst <= {schwelle:.1f}C)"
+            )
+            return True
+        state.control.boiler_max_blockiert = None  # abgekuehlt -> freigegeben
+
+    # Ein-Sperre in Limitnaehe (Default 2K): Reicht der Bezugsfuehler dicht an
+    # das Maximum heran, erreicht ein Start das harte Limit noch innerhalb der
+    # Mindestlaufzeit - die Folge waere ein Kurzlauf. Greift dauerhaft im
+    # Naehbereich und hebt sich automatisch auf, sobald wieder Luft besteht.
+    _sicher_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
+    ein_abstand = float(
+        getattr(_sicher_cfg, "boiler_max_ein_abstand_k", BOILER_MAX_EIN_ABSTAND_K)
+    )
+    t_nahe, nahe_limit, _kuehl_schwelle, fuehler_nahe = _boiler_max_info(state)
+    t_mittig = getattr(getattr(state, "sensors", None), "t_mittig", None)
+    max_modus = getattr(_sicher_cfg, "boiler_max_fuehler", None) == "max"
+    mittig_close = (
+        t_mittig is not None and t_mittig >= nahe_limit - ein_abstand
+        if t_mittig is not None else False
+    )
+    ref_close = t_nahe is not None and t_nahe >= nahe_limit - ein_abstand
+    if ref_close and (mittig_close or max_modus):
+        # Im `max`-Modus zaehlt der heisseste Fuehler: Die 2-Zonen-Ausnahme
+        # ("unten nahe am Limit, aber mittig noch kalt -> starten") waere dort
+        # genau verkehrt. Ohne `max` gilt die alte Zonenlogik unveraendert.
+        # `t_mittig` wird defensiv formatiert (None -> 'n/a'), damit ein
+        # f-string mit 'None:.1f' die Regelschleife nicht abwuergt.
+        _mittig_txt = "n/a" if t_mittig is None else f"{t_mittig:.1f}C"
+        _merke_start_sperre(
+            state,
+            (
+                f"Boiler-Max-Naehe ({fuehler_nahe} {t_nahe:.1f}C, "
+                f"mittig {_mittig_txt}, "
+                f"Einschalten erst < {nahe_limit - ein_abstand:.1f}C)"
+            ),
+            start_gewuenscht,
+        )
+        return True
+    # 2-Zonen-Faelle (unten nahe/mittig kalt bzw. mittig nahe/unten kalt):
+    # nicht blockieren -> frei.
+    return False
+
+
+def _pruefe_start_antizipation(state, *, regelfuehler, ausschaltpunkt,
+                               min_laufzeit, regel_name, start_gewuenscht):
+    """Start-Antizipation (Empfehlung 3.1) - handle_compressor_on.
+
+    Nur einschalten, wenn der freie Hub bis zum Ausschaltpunkt reicht, um die
+    Mindestlaufzeit inkl. Reserve zu fuellen. Sonst entsteht ein Kurzlauf, der
+    die Obergrenze erreicht und in den erzwungenen Laufzeit-Bruch/Kuehlphase
+    laeuft.
+
+    Rueckgabe: True = Start gesperrt (Aufrufer sollte `return False`),
+    False = frei.
+    """
+    _sic_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
+    # Ausnahme fuer die Mindest-Temperatur-Garantien (Nutzerentscheidung
+    # 20.10.2026: "der Abendkomfort geht vor"). Die Antizipation verlangt bei
+    # ~4,3 K/h und 1,0 K freiem Hub 15 min, die Mindestlaufzeit der Garantie
+    # ist aber 60 min - der Start wuerde immer blockiert. Die Ausnahme gilt
+    # NUR fuer die Garantie-Regeln; die PV-Regeln bleiben geschuetzt.
+    _ausnahme = getattr(_sic_cfg, "start_vorhersage_ausnahme_regeln", None)
+    _regel_fuer_ausnahme = regel_name or getattr(
+        state.control, "active_rule_name", None)
+    _von_ausnahme_betroffen = bool(
+        _ausnahme and _regel_fuer_ausnahme in _ausnahme
+    )
+    if not (
+        getattr(_sic_cfg, "start_vorhersage_aktiv", True)
+        and not _von_ausnahme_betroffen
+        and isinstance(regelfuehler, (int, float))
+        and min_laufzeit is not None
+    ):
+        return False
+
+    rate_var = _rate_fuer_entscheidung(state, float(regelfuehler))
+    _ausschalt = float(ausschaltpunkt or 0.0)
+    hub_k = _ausschalt - float(regelfuehler)
+    if hub_k <= 0:
+        return False
+    erwartet_min = hub_k / max(rate_var, 1.0) * 60.0
+    puffer_min = float(getattr(_sic_cfg, "start_vorhersage_puffer_min", 1.0))
+    low_conf = float(getattr(_sic_cfg, "start_vorhersage_niedrig_confidence", 0.4))
+    high_conf = float(getattr(_sic_cfg, "start_vorhersage_hoch_confidence", 0.7))
+    rate_confidence = float(getattr(state.control, "_rate_confidence", 0.1))
+    if rate_confidence < low_conf:
+        confidence_category = "niedrig"
+        extra_puffer = float(
+            getattr(_sic_cfg, "start_vorhersage_niedrig_zusatzpuffer_min", 2.0)
+        )
+    elif rate_confidence < high_conf:
+        confidence_category = "mittel"
+        extra_puffer = 0.0
+    else:
+        confidence_category = "hoch"
+        extra_puffer = 0.0
+    effective_puffer_min = puffer_min + extra_puffer
+    minz = _effektive_mindestlaufzeit(
+        state, min_laufzeit,
+        # BEFUND 04.10.2026: hier stand `active_rule_name` (None im Aus-Zustand).
+        # Folge: JEDER PV-Lauf wurde gegen die volle Mindestlaufzeit (60 min)
+        # geprueft statt gegen `pv_min_laufzeit_minuten` (10).
+        regel_name or getattr(state.control, "active_rule_name", None)
+    )
+    minz_min = float(minz.total_seconds() / 60.0)
+    # Fuer die Start-ERLAUBNIS muss ein Start einen laengeren Hub
+    # rechtfertigen (Befund Oktober 2026: 9-14-Minuten-Starts am Boiler-Max).
+    mindest_min = float(
+        getattr(_sic_cfg, "start_vorhersage_mindestlaufzeit_min", 0.0) or 0.0
+    )
+    if mindest_min > minz_min:
+        minz_min = mindest_min
+    state.control._last_start_anticipation = {
+        "blocked": erwartet_min + effective_puffer_min < minz_min,
+        "hub_k": round(hub_k, 2),
+        "rate_c_h": round(rate_var, 2),
+        "rate_confidence": round(rate_confidence, 2),
+        "confidence_category": confidence_category,
+        "expected_min": round(erwartet_min, 1),
+        "effective_min": round(minz_min, 1),
+        "buffer_min": round(puffer_min, 1),
+        "extra_buffer_min": round(extra_puffer, 1),
+        "effective_buffer_min": round(effective_puffer_min, 1),
+    }
+    if erwartet_min + effective_puffer_min < minz_min:
+        grund = (
+            f"Start-Antizipation: hub zur Obergrenze nur {hub_k:.1f}K "
+            f"(Rate {rate_var:.0f}C/h, Confidence {rate_confidence:.0%} -> "
+            f"{erwartet_min:.0f}min < {minz_min:.0f}min Mindestlaufzeit + "
+            f"{effective_puffer_min:.0f}min Reserve, Konfidenz {confidence_category})"
+        )
+        _merke_start_sperre(state, grund, start_gewuenscht)
+        if start_gewuenscht and check_log_throttle(
+            state, "log_start_vorhersage_block", 10
+        ):
+            logging.info(
+                f"Start blockiert reason=start_vorhersage "
+                f"(cycle={_zyklus_id(state)}): {grund}"
+            )
+        return True
+    return False
+
+
 async def handle_compressor_off(
     state,
     session,
@@ -938,83 +1175,24 @@ async def handle_compressor_off(
         return False
 
     # Hartes Boiler-Maximum am Bezugsfuehler (Standard: unten).
-    # Bricht die Mindestlaufzeit - Schutz geht vor Taktschutz. Ohne diesen
-    # Bruch heizt der Kompressor nach Erreichen des Limits weiter und treibt
-    # v.a. die obere Schicht unnoetig weiter hoch.
-    t_max, limit, wiederein, fuehler = _boiler_max_info(state)
-    if t_max is not None and t_max >= limit:
-        # Fakten VOR dem Abschalten sichern: danach ist
-        # last_compressor_on_time nicht mehr auswertbar.
-        lauf_regel = getattr(state.control, "_lauf_start_regel", None)
-        minz = _effektive_mindestlaufzeit(state, min_laufzeit, lauf_regel).total_seconds() / 60.0
-        laufzeit_min = 0.0
-        if getattr(state.stats, "last_compressor_on_time", None) is not None:
-            laufzeit_min = safe_timedelta(
-                _now_for_state(state),
-                state.stats.last_compressor_on_time,
-                state.local_tz,
-            ).total_seconds() / 60.0
-        laufzeit_gebrochen = laufzeit_min < minz
-
-        # Stand die Gewinner-Regel ohnehin schon auf AUS? Dann endet der
-        # Zyklus planmaessig und die Boiler-Max-Sperre bestaetigt nur
-        # dieselbe Entscheidung - kein Eingriff, kein Alarm.
-        # Betriebslog 02.10.2026, 12:19: drei Regeln meldeten AUS
-        # (unten 48.0 >= 48.0), Laufzeit 143,7 min bei 60 min
-        # Mindestlaufzeit. Die Meldung "Mindestlaufzeit gebrochen" war
-        # falsch und erzeugte einen Telegram-Fehlalarm.
-        regel_am_ausschaltpunkt = (
-            regelfuehler is not None
-            and ausschaltpunkt is not None
-            and regelfuehler >= ausschaltpunkt
-        )
-
-        if await set_kompressor_status_func(
-            state, False, force=True, t_boiler_oben=t_oben,
-            end_grund="boiler_max",
-        ):
-            state.control.boiler_max_blockiert = wiederein
-            if regel_am_ausschaltpunkt:
-                state.control.blocking_reason = (
-                    f"Boiler-Maximum erreicht, Zyklus planmaessig beendet "
-                    f"({fuehler} {t_max:.1f}C)"
-                )
-            else:
-                state.control.blocking_reason = (
-                    f"Boiler-Maximum ({fuehler} {t_max:.1f}C >= {limit:.1f}C)"
-                )
-            if laufzeit_gebrochen:
-                laufzeit_text = (
-                    f"Mindestlaufzeit gebrochen ({laufzeit_min:.0f}min "
-                    f"< {minz:.0f}min)"
-                )
-            else:
-                laufzeit_text = (
-                    f"Laufzeit {laufzeit_min:.0f}min >= Mindestlaufzeit "
-                    f"{minz:.0f}min"
-                )
-            nachricht = (
-                f"BOILERMAX AUS (cycle={_zyklus_id(state)}) - "
-                f"{fuehler} {t_max:.1f}C >= {limit:.1f}C - "
-                f"{laufzeit_text}, Freigabe erst <= {wiederein:.1f}C "
-                f"reason=boiler_max "
-                f"[{_boiler_max_kontext(state, lauf_regel=lauf_regel, gewinner_regel=regel_name)}]"
-            )
-            # Nur der echte Eingriff gegen den Regelwillen ist ein
-            # Warnfall; der planmaessige Abschluss gehoert auf INFO.
-            if regel_am_ausschaltpunkt:
-                logging.info(nachricht)
-            else:
-                logging.warning(nachricht)
-            return True
-        await handle_critical_compressor_error(session, state, "bei Boiler-Maximum")
-        return False
+    _bm = await _pruefe_boiler_max_off(
+        state, session, set_kompressor_status_func,
+        t_oben=t_oben, min_laufzeit=min_laufzeit,
+        regelfuehler=regelfuehler, ausschaltpunkt=ausschaltpunkt,
+        regel_name=regel_name,
+    )
+    if _bm is not None:
+        return _bm
 
     # AUS-Vorhersage (Empfehlung 3.1): Verhindert, dass die Mindestlaufzeit
     # den Kompressor ueber die Obergrenze treibt. Falls der Fuehler mit der
     # aktuellen Rate bis zum Laufzeit-Ende die Obergrenze erreicht, wird VOR
     # der 48.0-C-Grenze abgeschaltet - statt den Bruch bei 49C zu erleben.
     _sic_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
+    # t_max (Bezugsfuehler) hier selbst bestimmen - der frühere Boiler-Max-Block
+    # lieferte es als Nebenprodukt, ist aber nun in `_pruefe_boiler_max_off`
+    # ausgelagert.
+    t_max, limit, _wiederein, fuehler = _boiler_max_info(state)
     if (
         _sic_cfg is not None
         and getattr(_sic_cfg, "overshoot_vorhersage_aktiv", True)
@@ -1314,65 +1492,9 @@ async def handle_compressor_on(
         state.control.schichtung_oben_start = None
         state.control.schichtung_oben_max = None
 
-    # Boiler-Maximum-Kuehlphase: Nur nach einem tatsaechlichen Limit-Abschalten
-    # aktiv (Flag boiler_max_blockiert). Der normale EIN-Bereich unterhalb des
-    # Limits bleibt unangetastet - bewusst KEINE pauschale Hysterese, damit
-    # z.B. PV-Heizen bei unten 47 C weiter moeglich bleibt.
-    schwelle = getattr(state.control, "boiler_max_blockiert", None)
-    if schwelle is not None:
-        t_max, _limit, _wiederein, fuehler = _boiler_max_info(state)
-        if t_max is not None and t_max > schwelle:
-            state.control.blocking_reason = (
-                f"Boiler-Maximum-Kuehlphase ({fuehler} {t_max:.1f}C, "
-                f"Einschalten erst <= {schwelle:.1f}C)"
-            )
-            return False
-        state.control.boiler_max_blockiert = None  # abgekuehlt -> freigegeben
-
-    # Ein-Sperre in Limitnaehe (Anforderung 2026-08-26, Default 2K):
-    # Reicht der Bezugsfuehler schon dicht an das Maximum heran, erreicht ein
-    # Start das harte Limit noch innerhalb der Mindestlaufzeit - die Folge
-    # waere ein Kurzlauf mit gebrochener Laufzeit und verschenktem Puffer
-    # durch die anschliessende Kuehlphase. Diese Sperre greift dauerhaft im
-    # Naehbereich (unabhaengig vom Kuehlphase-Flag) und hebt sich automatisch
-    # auf, sobald wieder boiler_max_ein_abstand_k Luft zum Limit besteht.
-    _sicher_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
-    ein_abstand = float(
-        getattr(_sicher_cfg, "boiler_max_ein_abstand_k", BOILER_MAX_EIN_ABSTAND_K)
-    )
-    t_nahe, nahe_limit, _kuehl_schwelle, fuehler_nahe = _boiler_max_info(state)
-    t_mittig = getattr(getattr(state, "sensors", None), "t_mittig", None)
-    max_modus = getattr(_sicher_cfg, "boiler_max_fuehler", None) == "max"
-    mittig_close = t_mittig is not None and t_mittig >= nahe_limit - ein_abstand if t_mittig is not None else False
-    ref_close = t_nahe is not None and t_nahe >= nahe_limit - ein_abstand
-    if ref_close and (mittig_close or max_modus):
-        # Im `max`-Modus zaehlt der heisseste Fuehler: Die 2-Zonen-Ausnahme
-        # ("unten nahe am Limit, aber mittig noch kalt -> starten") waere dort
-        # genau verkehrt - sie wuerde bei geschichtetem Boiler weiterheizen
-        # lassen, obwohl oben bereits am Limit steht (Nutzerentscheidung
-        # 28.09.2026). Ohne `max` gilt die alte Zonenlogik unveraendert.
-        #
-        # `t_mittig` wird defensiv formatiert: faellt der Mittig-Fuehler aus,
-        # ist er None, und ein f-string mit 'None:.1f' wuerde die komplette
-        # Regelschleife abwuergen. Gefunden in der Mehrtages-Simulation
-        # (Analyse/sim), die den Speicher ohne t_mittig aufruft.
-        _mittig_txt = "n/a" if t_mittig is None else f"{t_mittig:.1f}C"
-        _merke_start_sperre(
-            state,
-            (
-                f"Boiler-Max-Naehe ({fuehler_nahe} {t_nahe:.1f}C, "
-                f"mittig {_mittig_txt}, "
-                f"Einschalten erst < {nahe_limit - ein_abstand:.1f}C)"
-            ),
-            _start_gewuenscht,
-        )
+    # Boiler-Maximum-Kuehlphase + Ein-Sperre in Limitnaehe.
+    if _pruefe_boiler_max_naehe(state, _start_gewuenscht):
         return False
-    elif ref_close and not mittig_close:
-        # Unten nahe am Limit aber mittig noch kalt -> nicht blockieren
-        pass
-    elif mittig_close and not ref_close:
-        # Mittig nahe am Limit aber unten noch kalt -> nicht blockieren
-        pass
 
     # Schichtungs-Obergrenze (Befund 15.10.2026): Der Deckel aus dem
     # Abweichungs-Warmstart wird in `handle_compressor_off` als
@@ -1402,111 +1524,15 @@ async def handle_compressor_on(
         )
         return False
 
-    # Start-Antizipation (Empfehlung 3.1): Nur einschalten, wenn der freie
-    # Hub bis zum Ausschaltpunkt reicht, um die Mindestlaufzeit inkl. Reserve
-    # zu fuellen. Sonst entsteht ein Kurzlauf, der die Obergrenze erreicht und
-    # in den erzwungenen Laufzeit-Bruch/Luehlphase laeuft.
-    _sic_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
-    # Ausnahme fuer die Mindest-Temperatur-Garantien (Nutzerentscheidung
-    # 20.10.2026: "der Abendkomfort geht vor").
-    #
-    # Befund aus der Simulation (Analyse/sim, 14 Tage, Dezember): Die
-    # Antizipation verlangt bei ~4,3 K/h Heizrate und 1,0 K freiem Hub
-    # 15 min, die Mindestlaufzeit der Garantie ist aber 60 min - der Start
-    # wird immer blockiert. Die Abendsgarantie kann dadurch nie laufen,
-    # obwohl der Fuehler unter 42 C faellt. Folge: das Abendminimum
-    # bleibt bei 36,6 C (real gemessen Dezember 2025: 33,8 C um 21 Uhr).
-    #
-    # Die Ausnahme gilt NUR fuer die Garantie-Regeln. Die PV-Regeln
-    # (AdaptivePV, Einspeisung) bleiben geschuetzt: global abgeschaltet
-    # wuerde die Einspeisung nachts starten (2 -> 9 Laeufe im September)
-    # und den Komfort verschlechtern.
-    _ausnahme = getattr(_sic_cfg, "start_vorhersage_ausnahme_regeln", None)
-    _regel_fuer_ausnahme = regel_name or getattr(
-        state.control, "active_rule_name", None)
-    _von_ausnahme_betroffen = bool(
-        _ausnahme and _regel_fuer_ausnahme in _ausnahme
-    )
-    if (
-        getattr(_sic_cfg, "start_vorhersage_aktiv", True)
-        and not _von_ausnahme_betroffen
-        and isinstance(regelfuehler, (int, float))
-        and min_laufzeit is not None
+    # Start-Antizipation (Empfehlung 3.1): Nur einschalten, wenn der freie Hub
+    # bis zum Ausschaltpunkt reicht, um die Mindestlaufzeit inkl. Reserve zu
+    # fuellen. Ausgelagert in `_pruefe_start_antizipation`.
+    if _pruefe_start_antizipation(
+        state, regelfuehler=regelfuehler, ausschaltpunkt=ausschaltpunkt,
+        min_laufzeit=min_laufzeit, regel_name=regel_name,
+        start_gewuenscht=_start_gewuenscht,
     ):
-        rate_var = _rate_fuer_entscheidung(state, float(regelfuehler))
-        _ausschalt = float(ausschaltpunkt or 0.0)
-        hub_k = _ausschalt - float(regelfuehler)
-        if hub_k > 0:
-            erwartet_min = hub_k / max(rate_var, 1.0) * 60.0
-            puffer_min = float(getattr(_sic_cfg, "start_vorhersage_puffer_min", 1.0))
-            low_conf = float(getattr(_sic_cfg, "start_vorhersage_niedrig_confidence", 0.4))
-            high_conf = float(getattr(_sic_cfg, "start_vorhersage_hoch_confidence", 0.7))
-            rate_confidence = float(getattr(state.control, "_rate_confidence", 0.1))
-            if rate_confidence < low_conf:
-                confidence_category = "niedrig"
-                extra_puffer = float(
-                    getattr(_sic_cfg, "start_vorhersage_niedrig_zusatzpuffer_min", 2.0)
-                )
-            elif rate_confidence < high_conf:
-                confidence_category = "mittel"
-                extra_puffer = 0.0
-            else:
-                confidence_category = "hoch"
-                extra_puffer = 0.0
-            effective_puffer_min = puffer_min + extra_puffer
-            minz = _effektive_mindestlaufzeit(
-                state, min_laufzeit,
-                # BEFUND 04.10.2026: hier stand `active_rule_name`. Das ist
-                # genau dann None, wenn handle_compressor_on laeuft -
-                # determine_mode_and_setpoints loescht das Feld im
-                # Aus-Zustand (Zeile "else: active_rule_name = None").
-                # Folge: JEDER PV-Lauf wurde gegen die volle
-                # Mindestlaufzeit (60 min) geprueft statt gegen
-                # `pv_min_laufzeit_minuten` (10). Die Start-Antizipation
-                # blockierte dadurch PV-Starts, die laut Konfiguration
-                # erlaubt sind: bei unten 46,8 C, Ausschaltpunkt 48 und
-                # 2 C/h sind es 37 min - das passt zu 10 min, nicht zu 60.
-                regel_name or getattr(state.control, "active_rule_name", None)
-            )
-            minz_min = float(minz.total_seconds() / 60.0)
-            # Befund Oktober 2026: Fuer die Start-ERLAUBNIS galt bisher die
-            # (kurze) PV-Mindestlaufzeit (10 min). Daraus folgten geplante
-            # 9-14-Minuten-Starts, die sofort am Boiler-Maximum abrissen. Ein
-            # Start muss einen laengeren Hub rechtfertigen.
-            mindest_min = float(
-                getattr(_sic_cfg, "start_vorhersage_mindestlaufzeit_min", 0.0) or 0.0
-            )
-            if mindest_min > minz_min:
-                minz_min = mindest_min
-            rate_confidence = float(getattr(state.control, "_rate_confidence", 0.1))
-            state.control._last_start_anticipation = {
-                "blocked": erwartet_min + effective_puffer_min < minz_min,
-                "hub_k": round(hub_k, 2),
-                "rate_c_h": round(rate_var, 2),
-                "rate_confidence": round(rate_confidence, 2),
-                "confidence_category": confidence_category,
-                "expected_min": round(erwartet_min, 1),
-                "effective_min": round(minz_min, 1),
-                "buffer_min": round(puffer_min, 1),
-                "extra_buffer_min": round(extra_puffer, 1),
-                "effective_buffer_min": round(effective_puffer_min, 1),
-            }
-            if erwartet_min + effective_puffer_min < minz_min:
-                grund = (
-                    f"Start-Antizipation: hub zur Obergrenze nur {hub_k:.1f}K "
-                    f"(Rate {rate_var:.0f}C/h, Confidence {rate_confidence:.0%} -> "
-                    f"{erwartet_min:.0f}min < {minz_min:.0f}min Mindestlaufzeit + "
-                    f"{effective_puffer_min:.0f}min Reserve, Konfidenz {confidence_category})"
-                )
-                _merke_start_sperre(state, grund, _start_gewuenscht)
-                if _start_gewuenscht and check_log_throttle(
-                    state, "log_start_vorhersage_block", 10
-                ):
-                    logging.info(
-                        f"Start blockiert reason=start_vorhersage "
-                        f"(cycle={_zyklus_id(state)}): {grund}"
-                    )
-                return False
+        return False
 
     # Taktschutz (Punkt D): Bei zu vielen Wechseln zusaetzliche Pause
     _ts_cfg = getattr(state, "priority_config", None)
