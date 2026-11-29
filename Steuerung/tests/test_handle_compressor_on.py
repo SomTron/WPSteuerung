@@ -23,7 +23,8 @@ TZ = pytz.timezone("Europe/Berlin")
 
 
 def _state(*, soll=True, kompressor=False, off_time=None, lockout=None,
-           start_vorhersage=False, regel="Abweichung"):
+           start_vorhersage=False, regel="Abweichung",
+           t_oben=40.0, t_mittig=40.0, t_unten=40.0, boiler_max_fuehler="unten"):
     return SimpleNamespace(
         local_tz=TZ,
         clock=None,
@@ -38,7 +39,7 @@ def _state(*, soll=True, kompressor=False, off_time=None, lockout=None,
                 start_vorhersage_niedrig_zusatzpuffer_min=2.0,
                 start_vorhersage_ausnahme_regeln=None,
                 boiler_max_ein_abstand_k=2.0,
-                boiler_max_fuehler="unten",
+                boiler_max_fuehler=boiler_max_fuehler,
                 max_temp_c=48.0,
                 ueberhitzung_c=58.0,
             ),
@@ -47,7 +48,7 @@ def _state(*, soll=True, kompressor=False, off_time=None, lockout=None,
             legionellen=SimpleNamespace(legionellen_max_temp_c=65.0),
             pv_regeln=[],
         ),
-        sensors=SimpleNamespace(t_oben=40.0, t_mittig=40.0, t_unten=40.0),
+        sensors=SimpleNamespace(t_oben=t_oben, t_mittig=t_mittig, t_unten=t_unten),
         stats=SimpleNamespace(last_compressor_off_time=off_time),
         control=SimpleNamespace(
             kompressor_ein=kompressor,
@@ -149,6 +150,39 @@ async def test_start_antizipation_blockiert():
     assert ergebnis is False
     mock.assert_not_awaited()
     assert "Start-Antizipation" in (state.control.blocking_reason or "")
+
+
+@pytest.mark.asyncio
+async def test_boiler_max_naehe_2zonen_blockiert():
+    # Unten UND mittig nahe am Limit -> Start gesperrt.
+    state = _state(t_unten=47.0, t_mittig=47.0, t_oben=40.0)
+    set_func = AsyncMock(return_value=True)
+    ergebnis, mock = await _run(state, set_func=set_func)
+    assert ergebnis is False
+    mock.assert_not_awaited()
+    assert "Boiler-Max-Naehe" in (state.control.blocking_reason or "")
+
+
+@pytest.mark.asyncio
+async def test_boiler_max_naehe_2zonen_ausnahme_startet():
+    # Unten nahe, mittig kalt -> 2-Zonen-Ausnahme: Start erlaubt.
+    state = _state(t_unten=47.0, t_mittig=40.0, t_oben=40.0)
+    set_func = AsyncMock(return_value=True)
+    ergebnis, mock = await _run(state, set_func=set_func)
+    assert ergebnis is True
+    mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_boiler_max_naehe_max_modus_blockiert():
+    # Im max-Modus zaehlt der heisseste Fuehler: unten nahe + max -> blockiert,
+    # obwohl mittig kalt ist (keine 2-Zonen-Ausnahme).
+    state = _state(t_unten=47.0, t_mittig=40.0, t_oben=40.0, boiler_max_fuehler="max")
+    set_func = AsyncMock(return_value=True)
+    ergebnis, mock = await _run(state, set_func=set_func)
+    assert ergebnis is False
+    mock.assert_not_awaited()
+    assert "Boiler-Max-Naehe" in (state.control.blocking_reason or "")
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ TZ = pytz.timezone("Europe/Berlin")
 
 
 def _state(*, soll=True, t_oben=40.0, t_unten=40.0, schichtung_max=None,
-           on_time=None, regel="Abweichung"):
+           on_time=None, regel="Abweichung", overshoot_vorhersage=False):
     return SimpleNamespace(
         local_tz=TZ,
         clock=None,
@@ -32,7 +32,7 @@ def _state(*, soll=True, t_oben=40.0, t_unten=40.0, schichtung_max=None,
                 max_temp_c=48.0,
                 boiler_max_fuehler="unten",
                 boiler_max_ein_abstand_k=2.0,
-                overshoot_vorhersage_aktiv=False,
+                overshoot_vorhersage_aktiv=overshoot_vorhersage,
             ),
             zyklus=SimpleNamespace(mindestpausenzeit_minuten=15, mindestlaufzeit_minuten=60,
                                    pv_min_laufzeit_minuten=10),
@@ -153,6 +153,20 @@ async def test_kein_abschaltgrund():
     ergebnis, mock = await _run(state, regelfuehler=40.0, ausschaltpunkt=48.0, set_func=set_func)
     assert ergebnis is False
     mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_overshoot_vorhersage_schaltet_ab():
+    # Rate 12 C/h, Restlaufzeit 30 min, t_max 42 -> Prognose 48 >= Limit-Reserve.
+    state = _state(
+        t_unten=42.0, on_time=datetime.now(TZ) - timedelta(minutes=30),
+        overshoot_vorhersage=True,
+    )
+    set_func = AsyncMock(return_value=True)
+    ergebnis, mock = await _run(state, regelfuehler=48.0, ausschaltpunkt=48.0, set_func=set_func)
+    assert ergebnis is True
+    mock.assert_awaited_once()
+    assert "Overshoot" in (state.control.blocking_reason or "")
 
 
 if __name__ == "__main__":
