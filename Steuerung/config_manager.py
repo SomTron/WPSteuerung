@@ -117,7 +117,7 @@ class AppConfig(BaseModel):
     Netzwerk: NetzwerkConfig = Field(default_factory=NetzwerkConfig)
 
 class ConfigManager:
-    def __init__(self, config_path: str = "config.ini"):
+    def __init__(self, config_path: str = "config.ini") -> None:
         self.config_path = config_path
         self.config: AppConfig = AppConfig()
         self.load_config()

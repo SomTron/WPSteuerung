@@ -4,13 +4,13 @@ from collections import deque
 import hashlib
 import pytz
 from datetime import datetime, timedelta, date
-from typing import Optional, Dict
+from typing import Optional, Dict, Any
 from constants import DEFAULT_TIMEZONE
 from clock import Clock
 from json_config import WPSteuerungConfigManager, WPSteuerungConfig
 
 class SensorsState:
-    def __init__(self):
+    def __init__(self) -> None:
         self.t_oben: Optional[float] = None
         self.t_unten: Optional[float] = None
         self.t_mittig: Optional[float] = None
@@ -19,7 +19,7 @@ class SensorsState:
         self.last_readings: Dict = {}
 
 class SolarState:
-    def __init__(self):
+    def __init__(self) -> None:
         self.acpower: Optional[float] = None
         self.feedinpower: Optional[float] = None
         # Solax-Rohwert: + Ladung, - Entladung (gegen Messreihen geprueft,
@@ -62,7 +62,7 @@ class SolarState:
         self.sunset_today: Optional[str] = None
 
 class ControlState:
-    def __init__(self, config):
+    def __init__(self, config: Any) -> None:
         self.kompressor_ein: bool = False
         self.solar_ueberschuss_aktiv: bool = False
         self.ausschluss_grund: Optional[str] = None
@@ -141,7 +141,7 @@ class ControlState:
         self.notaus_ts: Optional[str] = None
 
 class StatsState:
-    def __init__(self, now):
+    def __init__(self, now: datetime) -> None:
         self.current_runtime = timedelta()
         self.last_runtime = timedelta()
         self.total_runtime_today = timedelta()
@@ -155,7 +155,7 @@ class StatsState:
         self.last_completed_cycle: Optional[datetime] = None
 
 class State:
-    def __init__(self, config_manager):
+    def __init__(self, config_manager: Any) -> None:
         self.config_manager = config_manager
         self.config = config_manager.get()
         self.local_tz = pytz.timezone(DEFAULT_TIMEZONE)
@@ -279,55 +279,55 @@ class State:
 
     # --- Properties representing Config Values ---
     @property
-    def sicherheits_temp(self):
+    def sicherheits_temp(self) -> float:
         return self.config.Heizungssteuerung.SICHERHEITS_TEMP
 
     @property
-    def verdampfertemperatur(self):
+    def verdampfertemperatur(self) -> float:
         return self.config.Heizungssteuerung.VERDAMPFERTEMPERATUR
     
     @property
-    def verdampfer_restart_temp(self):
+    def verdampfer_restart_temp(self) -> float:
         return self.config.Heizungssteuerung.VERDAMPFER_RESTART_TEMP
     
     @property
-    def min_laufzeit(self):
+    def min_laufzeit(self) -> timedelta:
         return timedelta(minutes=self.config.Heizungssteuerung.MIN_LAUFZEIT)
     
     @property
-    def min_pause(self):
+    def min_pause(self) -> timedelta:
         return timedelta(minutes=self.config.Heizungssteuerung.MIN_PAUSE)
 
     @property
-    def einschaltpunkt_erhoeht(self):
+    def einschaltpunkt_erhoeht(self) -> float:
         return self.config.Heizungssteuerung.EINSCHALTPUNKT_ERHOEHT
 
     @property
-    def ausschaltpunkt_erhoeht(self):
+    def ausschaltpunkt_erhoeht(self) -> float:
         return self.config.Heizungssteuerung.AUSSCHALTPUNKT_ERHOEHT
     
     @property
-    def basis_einschaltpunkt(self):
+    def basis_einschaltpunkt(self) -> float:
         return self.config.Heizungssteuerung.EINSCHALTPUNKT
 
     @property
-    def basis_ausschaltpunkt(self):
+    def basis_ausschaltpunkt(self) -> float:
         return self.config.Heizungssteuerung.AUSSCHALTPUNKT
 
     @property
-    def bot_token(self):
+    def bot_token(self) -> str:
         return self.config.Telegram.BOT_TOKEN
 
     @property
-    def chat_id(self):
+    def chat_id(self) -> str:
        return self.config.Telegram.CHAT_ID
 
     @property
-    def healthcheck_url(self):
+    def healthcheck_url(self) -> str:
        return self.config.Healthcheck.HEALTHCHECK_URL
 
     @property
-    def healthcheck_interval(self):
+    def healthcheck_interval(self) -> float:
        return float(self.config.Healthcheck.HEALTHCHECK_INTERVAL_MINUTES)
 
     @property
@@ -344,7 +344,7 @@ class State:
            return True
        return False
 
-    def update_config(self):
+    def update_config(self) -> None:
        """Reload config only if file has changed (detected via MD5 hash)."""
        try:
            with open(self.config_manager.config_path, 'rb') as f:
