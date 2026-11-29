@@ -129,9 +129,13 @@ von CalcStart oder die Schichtungsgrenze – nicht die Antizipation selbst.
 
 ## 3. Backlog (Reihenfolge = Vorschlag)
 
-1. **B3 (Beobachtung)** – Nach dem Deploy die tatsächliche `/status`-Dauer
-   im Log prüfen (Ziel < 500 ms). Falls die KPIs weiterhin auffallen: TTL
-   auf 60 s.
+1. **B3 (Beobachtung, 11/2026 geprueft):** `/status`-Dauer im Log pruefen.
+   Auswertung der lokalen Logs (10/2026–11/2026): **0 „… brauchte X s"-Warnungen**
+   – `/status` bleibt also unter der 3-s-Warnschwelle. Die exakte Dauer ist
+   jetzt präzise über die P95-Kennzahl sichtbar (`/health` bzw. `/metrics`,
+   Feld `status_antwortzeit` / `wps_status_antwortzeit_p95_ms`). Ein TTL-Bump
+   auf 60 s ist damit **nicht** nötig. (Nach dem nächsten Deploy P95 im
+   Dashboard/Metrik kurz gegen 500 ms prüfen.)
 2. **erledigt (11/2026):** `/status`-Antwortzeit als eigene Kennzahl in der
    Diagnose. `_erfasse_antwortzeit` schreibt jede echte `/status`-Dauer in
    einen bounded Ringspeicher (60 Werte, ~5 min bei 5-s-Poll);
