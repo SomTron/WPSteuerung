@@ -90,9 +90,22 @@ jobs:
         run: |
           python -m compileall -q Steuerung -x "(archive|simulation|tests)"
           python -m py_compile Updater/manager_status.py
-          sh -n Updater/wp-manager.sh
-          sh -n Updater/rpi-deploy.sh
+          # ALLE Updater-Skripte syntaktisch pruefen - auch das grosse Menue
+          # (wp-manager-menu.sh), das bisher ungeprueft blieb. Ein Syntaxfehler
+          # dort nimmt den einzigen Startweg mit (der Launcher faellt zwar zurueck,
+          # aber das Menue selbst waere kaputt).
+          for s in Updater/*.sh; do sh -n "$s"; done
           echo "compileall + sh -n OK"
+
+      - name: Shellcheck (Updater, nicht-blockierend)
+        # Zusaetzliche Pruefung ueber sh -n hinaus (echte Bugs: unquoted Variablen,
+        # tote Zweige). Nicht-blockierend (|| true), damit ein reiner Stil-Hinweis
+        # die Pipeline nicht abbricht - die Ausgabe dient der Sichtbarkeit.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck --severity=error Updater/*.sh || true
+          echo "shellcheck (Hinweise siehe oben)"
 
       - name: Produktionsverträge prüfen
         run: |
