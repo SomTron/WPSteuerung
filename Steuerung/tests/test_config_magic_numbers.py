@@ -315,8 +315,7 @@ async def test_bademodus_erhoehung_aus_config():
     """Mit Erhoehung +5K gewinnt Abweichung bei t_unten=41 (Soll 40+5=45, -3K Hysterese)."""
     state = _baue_state(bademodus=True, erhoehung=5.0)
 
-    with patch('priority_control_logic.datetime') as mock_dt:
-        mock_dt.now.return_value = TZ.localize(datetime(2025, 6, 11, 18, 0))  # Mi, ausserhalb Fenster
+    with patch('priority_control_logic.now_for', return_value=TZ.localize(datetime(2025, 6, 11, 18, 0))):  # Mi, ausserhalb Fenster
         result = await pcl.determine_mode_and_setpoints(state, t_unten=41.0, t_mittig=42.0)
 
     gewinner = result["gewinner_ergebnis"]
@@ -336,8 +335,7 @@ async def test_ohne_bademodus_keine_erhoehung():
     state = _baue_state(bademodus=False, erhoehung=5.0)
     state.sensors.t_unten = 42.0
 
-    with patch('priority_control_logic.datetime') as mock_dt:
-        mock_dt.now.return_value = TZ.localize(datetime(2025, 6, 11, 18, 0))
+    with patch('priority_control_logic.now_for', return_value=TZ.localize(datetime(2025, 6, 11, 18, 0))):
         result = await pcl.determine_mode_and_setpoints(state, t_unten=42.0, t_mittig=42.0)
 
     gewinner = result["gewinner_ergebnis"]

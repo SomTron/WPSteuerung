@@ -37,13 +37,19 @@ from priority_control import (
     formatiere_ergebnisse,
 )
 
+# Stabile Referenz auf die echte datetime-Klasse. Einige Tests patchen das
+# Modul-Attribut `datetime`; isinstance-Pruefungen nutzen daher _REAL_DATETIME.
 _REAL_DATETIME = datetime
 
 
 def _now_for_state(state):
-    """State-Zeit mit Rückwärtskompatibilität für Test-/Alt-Time-Patches."""
-    if datetime is not _REAL_DATETIME:
-        return datetime.now(getattr(state, "local_tz", None))
+    """Einheitliche Zeitquelle fuer State.
+
+    Injizierbar ueber ``state.clock`` (siehe ``clock.now_for``); Tests, die
+    eine feste Zeit brauchen, patchen ``priority_control_logic.now_for`` oder
+    setzen ``state.clock``. Der fruehere ``datetime``-Monkeypatch-Fallback ist
+    damit entfallen.
+    """
     return now_for(state)
 
 try:

@@ -198,8 +198,7 @@ async def test_pcl_uebergibt_gelerntes_abendfenster():
         def get_learned_evening_window(self):
             return (16.5, 22.3)
 
-    with mock_patch.object(pcl, 'datetime') as mock_dt:
-        mock_dt.now.return_value = TZ.localize(datetime(2026, 1, 15, 12, 0))
+    with mock_patch.object(pcl, 'now_for', return_value=TZ.localize(datetime(2026, 1, 15, 12, 0))):
         result = await pcl.determine_mode_and_setpoints(
             state, 41.0, 42.0, learning_engine=_MockEngine(),
         )

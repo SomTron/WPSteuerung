@@ -204,8 +204,7 @@ async def test_determine_mode_reicht_soc_durch():
 
     from unittest.mock import patch as mock_patch
 
-    with mock_patch('priority_control_logic.datetime') as mock_dt:
-        mock_dt.now.return_value = TZ.localize(__import__('datetime').datetime(2026, 1, 15, 12, 0))
+    with mock_patch('priority_control_logic.now_for', return_value=TZ.localize(__import__('datetime').datetime(2026, 1, 15, 12, 0))):
         result = await pcl.determine_mode_and_setpoints(state, t_unten=41.0, t_mittig=42.0)
 
     namen = [e.name for e in result["alle_ergebnisse"]]
