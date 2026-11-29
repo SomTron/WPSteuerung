@@ -68,6 +68,22 @@ jobs:
           python -m mypy --config-file Steuerung/mypy.ini Steuerung
           echo "mypy OK"
 
+      - name: Node einrichten (fuer ESLint)
+        # v4 richtet Node ein; die WebApp-Installation braucht npm.
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Linter (ESLint)
+        # Statische WebApp (webapp/app.js, service-worker.js) ohne Build.
+        # eslint.config.js nutzt die etablierten Browser-Globals; Ziel sind
+        # echte Fehler (no-undef, doppelte Keys, unerreichbarer Code).
+        run: |
+          cd webapp
+          npm install
+          npm run lint
+          echo "eslint OK"
+
       - name: Syntaxcheck (Python und POSIX-Shell)
         # archive/ und simulation/ sind historisch bzw. manuell und werden
         # bewusst nicht geprueft; Tests laufen unten ohnehin via pytest.

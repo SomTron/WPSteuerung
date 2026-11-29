@@ -1,0 +1,11 @@
+{
+  "name": "wp-webapp",
+  "private": true,
+  "description": "Statische WebApp (index.html + app.css + app.js). ESLint nur fuer die JS-Dateien, kein Build.",
+  "scripts": {
+    "lint": "eslint app.js service-worker.js"
+  },
+  "devDependencies": {
+    "eslint": "9.15.0"
+  }
+}

@@ -125,6 +125,8 @@ android/.cxx/
 # --- Werkzeuge / IDE ------------------------------------------------------
 .idea/
 .antigravity/
+# Node/ESLint (webapp/): installierte Pakete gehoeren nicht ins Repo.
+webapp/node_modules/
 
 # --- Python ---------------------------------------------------------------
 __pycache__/
