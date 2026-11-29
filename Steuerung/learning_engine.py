@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from datetime import datetime, timedelta
 from typing import Optional, Dict, List
 from dataclasses import dataclass, field, asdict, fields
@@ -33,6 +34,13 @@ FORECAST_RATIO_MIN: float = 0.3
 FORECAST_RATIO_MAX: float = 3.0
 #: Untergrenze fuer eine gelernte Heizrate (C/h) - verhindert 0/negative Rate.
 HEATING_RATE_MIN_C_H: float = 0.5
+#: Default-Heizrate (C/h), wenn zu wenig Samples vorliegen: unten / gesamt.
+RATE_DEFAULT_UNTEN_C_H: float = 3.0
+RATE_DEFAULT_GESAMT_C_H: float = 2.0
+#: Skalierung der "unten"-Rate auf den GANZEN Speicher (gesamt).
+RATE_GESAMT_FAKTOR: float = 0.67
+#: Default-Grenze (C) fuer Komfort-Verletzungen (Fallback; die Config hat Vorrang).
+KOMFORT_GRENZ_DEFAULT_C: float = 40.0
 
 
 @dataclass
@@ -383,6 +391,9 @@ class LearningEngine:
         self._surplus_tag: str = ""
         self._kalibriert_datum: str = ""
         self._last_update_time: Optional[datetime] = None
+        # Zeitstempel der letzten echten Speicherung (monoton) - koalesziert
+        # mehrfaches _save() im selben Zyklus (SD-Karte schonen).
+        self._letzte_speicherung: float = 0.0
 
     def _load(self) -> LearningData:
         """Lerndaten aus JSON laden oder Defaults erstellen."""
@@ -464,13 +475,21 @@ class LearningEngine:
         except Exception as e:
             logging.error(f"Konnte korrupte Lern-Datei nicht sichern: {e}")
 
-    def _save(self):
+    def _save(self, force: bool = False):
         """Lerndaten atomar speichern: erst .tmp schreiben, dann os.replace().
 
         Schuetzt vor Datenverlust bei Stromausfall/Absturz mitten im Schreiben
         (SD-Karte des Pi): Die Zieldatei ist danach immer entweder die alte
         oder die vollstaendig neue Version -- niemals ein halbes JSON.
+
+        Nicht erzwungene Aufrufe werden koalesziert: mehrfaches Speichern
+        innerhalb einer Sekunde (z. B. mehrere Ereignisse im selben Zyklus)
+        wird zusammengefasst. Wichtige Aufrufer (Zyklus-Abschluss) nutzen
+        ``force=True`` und schreiben garantiert.
         """
+        jetzt = time.monotonic()
+        if not force and (jetzt - self._letzte_speicherung) < 1.0:
+            return
         tmp_path = self.data_path + ".tmp"
         try:
             with open(tmp_path, 'w', encoding='utf-8') as f:
@@ -478,6 +497,7 @@ class LearningEngine:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_path, self.data_path)
+            self._letzte_speicherung = jetzt
         except Exception as e:
             logging.error(f"Fehler beim Speichern der Lern-Daten: {e}")
             try:
@@ -494,11 +514,11 @@ class LearningEngine:
         Default: 3.0 (unten) / 2.0 (gesamt).
         """
         season = _get_season(month)
-        hr = self.data.heat_rates.get(season, {"avg": 3.0, "count": 0})
+        hr = self.data.heat_rates.get(season, {"avg": RATE_DEFAULT_UNTEN_C_H, "count": 0})
         if hr.get("count", 0) < self.data.config.heating_rate_min_samples:
-            return 3.0 if sensor == "unten" else 2.0
-        factor = 1.0 if sensor == "unten" else 0.67
-        wert = hr.get("avg", 3.0) * factor
+            return RATE_DEFAULT_UNTEN_C_H if sensor == "unten" else RATE_DEFAULT_GESAMT_C_H
+        factor = 1.0 if sensor == "unten" else RATE_GESAMT_FAKTOR
+        wert = hr.get("avg", RATE_DEFAULT_UNTEN_C_H) * factor
         # Auch BEREITS PERSISTIERTE Werte begrenzen. Die Kappung beim Lernen
         # greift fuer den Altbestand erst mit der EWMA-Zeitkonstante
         # (alpha=0.10), also erst nach Wochen. Ohne diese Begrenzung blieb
@@ -669,7 +689,7 @@ class LearningEngine:
             spaeteste = min(max(stunden) + nachlauf_h, 23.75)
             return round(frueheste, 2), round(spaeteste, 2)
 
-    def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=40.0, max_pro_tag=3):
+    def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=KOMFORT_GRENZ_DEFAULT_C, max_pro_tag=3):
         """Prueft ob t_oben unter die Komfort-Grenze gefallen ist und
         zaehlt die Verletzung (ausserhalb Nachtsperre, max. max_pro_tag).
 
@@ -1662,10 +1682,14 @@ class LearningEngine:
             self._cycle_start_time = None
             return
 
-        start_unten = self._cycle_start_temps.get("unten") or 0
-        end_unten = temp_dict.get("unten") or 0
-        start_mitte = self._cycle_start_temps.get("mittig") or 0
-        end_mitte = temp_dict.get("mittig") or 0
+        start_unten = self._cycle_start_temps.get("unten")
+        start_unten = 0.0 if start_unten is None else start_unten
+        end_unten = temp_dict.get("unten")
+        end_unten = 0.0 if end_unten is None else end_unten
+        start_mitte = self._cycle_start_temps.get("mittig")
+        start_mitte = 0.0 if start_mitte is None else start_mitte
+        end_mitte = temp_dict.get("mittig")
+        end_mitte = 0.0 if end_mitte is None else end_mitte
 
         delta_unten = max(0.1, end_unten - start_unten)
         delta_mitte = max(0.1, end_mitte - start_mitte)
@@ -1782,7 +1806,7 @@ class LearningEngine:
             "count": count,
         }
 
-        self._save()
+        self._save(force=True)
         logging.info(
             f"Learning: Heizzyklus - {duration_min:.0f}min, "
             f"unten {start_unten:.1f}->{end_unten:.1f}C = {rate_unten:.2f}C/h "

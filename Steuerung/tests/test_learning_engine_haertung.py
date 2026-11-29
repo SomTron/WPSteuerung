@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -109,6 +110,20 @@ def test_malformed_heat_rates_stuerzen_nicht(tmp_path):
     assert e.get_learned_heating_rate(1) == 3.0
     # summer ist kein dict -> verworfen, Default 3.0.
     assert e.get_learned_heating_rate(7) == 3.0
+
+
+def test_save_koalesziert_innerhalb_einer_sekunde(tmp_path):
+    """Nicht erzwungenes _save() direkt nach einem Save wird uebersprungen."""
+    e = _engine(tmp_path)
+    assert not os.path.exists(e.data_path)
+    # _letzte_speicherung auf "gerade eben" -> nicht erzwungener Save wird
+    # koalesziert (kein Write).
+    e._letzte_speicherung = time.monotonic()
+    e._save()
+    assert not os.path.exists(e.data_path)
+    # force=True schreibt garantiert (Zyklus-Abschluss).
+    e._save(force=True)
+    assert os.path.exists(e.data_path)
 
 
 if __name__ == "__main__":
