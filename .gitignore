@@ -52,6 +52,8 @@ legionellen_zustand.json
 # Entscheidungs-Log (Laufzeit, rotierend)
 Steuerung/entscheidungs_log.jsonl
 Steuerung/entscheidungs_log.jsonl.old
+# Verdichtete Tages-KPIs (Laufzeit, aus der aeltesten Generation).
+Steuerung/entscheidungs_log.jsonl.tageskpi.jsonl
 
 # Lerndaten der LearningEngine (Laufzeit)
 Steuerung/learning_data.json

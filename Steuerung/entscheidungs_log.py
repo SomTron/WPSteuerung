@@ -75,6 +75,11 @@ LOG_DATEI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "entscheidu
 # der Herzschlag den Log-Volumen deutlich erhoeht hat.)
 MAX_BYTES = 8_000_000          # Rotation bei ~8 MB -> naechste Generation
 MAX_GENERATIONEN = 7           # .old.1 ... .old.7
+# Verdichtung (11/2026): Die aelteste (gedroppte) Generation wird vor dem
+# Loeschen zu Tages-KPIs verdichtet (entscheidungs_log.tageskpi.jsonl). So
+# bleiben die Tagesbilanzen erhalten, auch wenn die Rohdaten rotieren.
+TAGESKPI_DATEI = f"{LOG_DATEI}.tageskpi.jsonl"
+TAGESKPI_MAX_TAGE = 90
 # Lese-Cap: muss das 8-Tage-Fenster komplett abdecken. Worst Case rund
 # 1.150 Zeilen/Tag => ~9.200 Zeilen; 20.000 lassen Luft fuer Zeilen aus
 # Handlungswechseln, ohne dass ein vollstaendiges Pi-Einlesen zu teuer wird.
@@ -593,6 +598,57 @@ def schreibe_eintrag(
         return False
 
 
+def _aggregiere_tageskpi(pfad: str) -> Dict[str, Dict[str, int]]:
+    """Aggregiert eine Logdatei zu Tages-KPIs {datum: {count, ein, aus}}."""
+    aggregat: Dict[str, Dict[str, int]] = {}
+    try:
+        with open(pfad, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                ts = e.get("ts")
+                if not isinstance(ts, str) or len(ts) < 10:
+                    continue
+                tag = ts[:10]
+                k = aggregat.setdefault(tag, {"count": 0, "ein": 0, "aus": 0})
+                k["count"] += 1
+                if e.get("soll_einschalten") is True:
+                    k["ein"] += 1
+                else:
+                    k["aus"] += 1
+    except OSError:
+        pass
+    return aggregat
+
+
+def _schreibe_tageskpi(aggregat: Dict[str, Dict[str, int]]) -> None:
+    """Mergt Tages-KPIs in die Verdichtungsdatei (begrenzt auf MAX_TAGE Tage)."""
+    bestand: Dict[str, Dict[str, int]] = {}
+    try:
+        with open(TAGESKPI_DATEI, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                    bestand[e["tag"]] = e
+                except (ValueError, TypeError, KeyError):
+                    continue
+    except OSError:
+        pass
+    bestand.update(aggregat)
+    tage = sorted(bestand)[-TAGESKPI_MAX_TAGE:]
+    try:
+        with open(TAGESKPI_DATEI, "w", encoding="utf-8") as f:
+            for tag in tage:
+                f.write(json.dumps({"tag": tag, **bestand[tag]}) + "\n")
+    except OSError as e:
+        logging.debug(f"Tages-KPI-Verdichtung nicht moeglich: {e}")
+
+
 def _rotiere() -> None:
     """Schiebt das Log eine Generation weiter: .old.N-1 -> .old.N.
 
@@ -606,6 +662,9 @@ def _rotiere() -> None:
         # aelteste Generation faellt raus
         veraltet = f"{LOG_DATEI}.old.{generationen}"
         if os.path.exists(veraltet):
+            # Verdichtung VOR dem Loeschen: Tages-KPIs der aeltesten Generation
+            # sichern, dann erst die Rohdaten verwerfen (Backlog-Punkt 1).
+            _schreibe_tageskpi(_aggregiere_tageskpi(veraltet))
             os.remove(veraltet)
         for n in range(generationen - 1, 0, -1):
             quelle = f"{LOG_DATEI}.old.{n}"
