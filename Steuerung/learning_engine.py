@@ -24,6 +24,16 @@ LEARNING_DATA_FILE = "learning_data.json"
 # verschenkten PV-Wh nach einem ZU-FRUEH-Event (Empfehlung "WARNINGS anreichern").
 ZU_FRUEH_STROMPREIS_EUR_KWH = 0.35
 
+# --- Haertung (11/2026) -----------------------------------------------------
+# Plausible Bnder fuer gelernte Werte. Ausserhalb dieser Bnder ist der Wert
+# vermutlich eine Fehlkalibrierung (Altbestand, Null-/Ausreisser-Samples) und
+# wuerde die Regelwirkung verzerren. Die Werte werden bewusst konservativ
+# gewählt (weit um den realistischen Bereich).
+FORECAST_RATIO_MIN: float = 0.3
+FORECAST_RATIO_MAX: float = 3.0
+#: Untergrenze fuer eine gelernte Heizrate (C/h) - verhindert 0/negative Rate.
+HEATING_RATE_MIN_C_H: float = 0.5
+
 
 @dataclass
 class LearningConfig:
@@ -456,6 +466,9 @@ class LearningEngine:
             getattr(self.data.config, "heating_rate_max_c_h", 0.0) or 0.0)
         if rate_max > 0:
             wert = min(wert, rate_max)
+        # Untergrenze: eine gelernte Rate <= 0 (Altbestand/Null-Samples) wuerde
+        # die Startrechnung kippen - konservativ auf HEATING_RATE_MIN_C_H heben.
+        wert = max(wert, HEATING_RATE_MIN_C_H)
         return round(wert, 2)
 
     def get_learned_target_hour(self) -> float:
@@ -678,7 +691,32 @@ class LearningEngine:
         Neutral 1.0 bis mindestens 3 Tageswerte vorliegen."""
         if self.data.forecast_ratio_samples < 3:
             return 1.0
-        return self.data.forecast_ratio
+        # Plausibilitäts-Clip: ein ausserhalb des Bandes liegender Wert (Fehl-
+        # kalibrierung) darf die Forecast-Skalierung nicht verzerren.
+        return min(FORECAST_RATIO_MAX, max(FORECAST_RATIO_MIN, self.data.forecast_ratio))
+
+    def get_lernstand_drift(self) -> Dict:
+        """Fruehwarnung: unplausible Werte / Drift im Lernstand.
+
+        Rein additive Diagnose (keine Verhaltensänderung): meldet gelernte
+        Werte ausserhalb plausibler Bnder, damit eine Fehlkalibrierung früh
+        auffaellt - statt erst ueber die Regelwirkung.
+        """
+        warnungen: List[str] = []
+        if self.data.forecast_ratio_samples >= 3:
+            r = self.data.forecast_ratio
+            if r < FORECAST_RATIO_MIN or r > FORECAST_RATIO_MAX:
+                warnungen.append(
+                    f"forecast_ratio {r:.2f} ausserhalb "
+                    f"[{FORECAST_RATIO_MIN}, {FORECAST_RATIO_MAX}]"
+                )
+        min_samples = self.data.config.heating_rate_min_samples
+        for season, hr in self.data.heat_rates.items():
+            if hr.get("count", 0) >= min_samples and hr.get("avg", 0) <= 0:
+                warnungen.append(
+                    f"Heizrate {season} <= 0 trotz {hr.get('count')} Samples"
+                )
+        return {"warnungen": warnungen, "anzahl": len(warnungen)}
 
     @staticmethod
     def _saison_von_datum(tag: str) -> str:
@@ -1039,6 +1077,7 @@ class LearningEngine:
             # Baustein A+B + Surplus-Profil
             "forecast_ratio": self.get_forecast_ratio(),
             "forecast_ratio_samples": self.data.forecast_ratio_samples,
+            "lernstand_drift": self.get_lernstand_drift(),
             "forecast_hourly_deviations": self.get_forecast_hourly_deviations(),
             # BUGFIX (21.10.2026): Die Tages-Haushaltsbilanz fuer die
             # WebApp. Ausgewiesen wird sie je Wochentag (Median der
