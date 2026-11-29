@@ -90,9 +90,14 @@ SENSOR_WARN_INTERVAL_MIN = 10
 
 
 def _parse_sensor(
-    temp_dict: Dict[str, Optional[float]], sensor_name: str
+    temp_dict: Dict[str, Optional[float]], sensor_name: str,
+    now: Optional[datetime] = None,
 ) -> Optional[float]:
-    """Liest einen Sensorwert aus dem Dictionary (mit Alias-Unterstützung)."""
+    """Liest einen Sensorwert aus dem Dictionary (mit Alias-Unterstützung).
+
+    ``now`` ist die injizierbare Uhrzeit (Default: echte Zeit) - sie steuert
+    nur die Warn-Drossel, keine Regelentscheidung.
+    """
     alias_map = {"mitte": "mittig"}
     resolved = alias_map.get(sensor_name, sensor_name)
     wert = temp_dict.get(resolved)
@@ -103,7 +108,7 @@ def _parse_sensor(
     except (TypeError, ValueError):
         return None
     if not (SENSOR_PLAUSIBEL_MIN_C <= wert <= SENSOR_PLAUSIBEL_MAX_C):
-        jetzt = datetime.now()
+        jetzt = now if now is not None else datetime.now()
         letzte = _sensor_warn_memo.get(sensor_name)
         if letzte is None or (jetzt - letzte) >= timedelta(
             minutes=SENSOR_WARN_INTERVAL_MIN
@@ -165,10 +170,8 @@ def _is_weekend(now: datetime) -> bool:
 
 
 def _is_zeitfenster_active(now_hour: int, start: int, ende: int) -> bool:
-    if start <= ende:
-        return start <= now_hour < ende
-    else:
-        return now_hour >= start or now_hour < ende
+    """Alias fuer _is_nachtsperre (identische Fensterlogik)."""
+    return _is_nachtsperre(now_hour, start, ende)
 
 
 def calcstart_nachtsperre_konflikt(
@@ -251,20 +254,18 @@ def _energiequelle_ok(
     wirkungslos - der PV-Zweig meldete immer "Quelle vorhanden", auch
     ausserhalb des PV-Fensters. Die Zwillingsfunktion
     ``_energiequelle_mit_grund`` reichte den Wert korrekt weiter.
+
+    Heute eine reine Buendelung: ``_energiequelle_mit_grund`` ist die einzige
+    Quelle, ``_energiequelle_ok`` liefert nur den booleschen Teil.
     """
-    from priority_control import classify_energy_source as _ces
-    return _ces(
+    return _energiequelle_mit_grund(
+        feedin_watt, soc, pv_min_watt, soc_min_prozent, max_netzkauf_watt,
         pv_acpower=pv_acpower,
-        feedin_watt=feedin_watt,
-        batpower_raw=battery_power,
-        soc=soc,
-        solar_stale=solar_stale,
-        pv_min_watt=pv_min_watt,
+        battery_power=battery_power,
         battery_min_watt=battery_min_watt,
-        soc_min_prozent=soc_min_prozent,
-        max_netzkauf_watt=max_netzkauf_watt,
+        solar_stale=solar_stale,
         pv_erlaubt=pv_erlaubt,
-    ).ist_erneuerbar
+    )[0]
 
 
 def _energiequelle_mit_grund(
