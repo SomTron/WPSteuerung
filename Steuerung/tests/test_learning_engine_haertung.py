@@ -1,4 +1,5 @@
 """Tests fuer die Haertung der Learning-Engine (Clamps + Drift-Warnung)."""
+import json
 import os
 import sys
 
@@ -64,6 +65,50 @@ def test_lernstand_drift_leer_bei_plausiblen_werten(tmp_path):
 def test_get_info_enthaelt_lernstand_drift(tmp_path):
     e = _engine(tmp_path)
     assert "lernstand_drift" in e.get_info()
+
+
+def test_unbekannter_config_key_verwirft_lernstand_nicht(tmp_path):
+    """Ein Fremd-Key in der Config darf nicht den ganzen Lernstand loeschen.
+
+    Vorher liess ``LearningConfig(**config_raw)`` bei einem unbekannten
+    Schluessel einen TypeError fallen, der im Lade- except landete und alle
+    gelernten Werte auf Defaults zuruecksetzte.
+    """
+    pfad = tmp_path / "learning.json"
+    pfad.write_text(
+        json.dumps(
+            {
+                "heat_rates": {"winter": {"avg": 5.5, "count": 10}},
+                "config": {"heating_rate_ewma_alpha": 0.2, "unbekannter_key": 42},
+                "version": 4,
+            }
+        ),
+        encoding="utf-8",
+    )
+    e = le.LearningEngine(data_path=str(pfad))
+    # Gelernte Rate bleibt erhalten (5.5), nicht auf Default 3.0 zurueckgesetzt.
+    assert e.get_learned_heating_rate(1) == 5.5
+    # Der unbekannte Config-Key wurde ignoriert, der bekannte uebernommen.
+    assert e.data.config.heating_rate_ewma_alpha == 0.2
+
+
+def test_malformed_heat_rates_stuerzen_nicht(tmp_path):
+    """Fehlende/falsche Felder in heat_rates duerfen den Zyklus nicht kippen."""
+    pfad = tmp_path / "learning.json"
+    pfad.write_text(
+        json.dumps(
+            {
+                "heat_rates": {"winter": {"avg": 5.0}, "summer": "kaputt"},
+                "version": 4,
+            }
+        ),
+        encoding="utf-8",
+    )
+    e = le.LearningEngine(data_path=str(pfad))
+    # winter ohne count -> count 0 -> Default 3.0 (kein KeyError).
+    assert e.get_learned_heating_rate(1) == 3.0
+    # summer ist kein dict -> verworfen, Default 3.0.
+    assert e.get_learned_heating_rate(7) == 3.0
 
 
 if __name__ == "__main__":

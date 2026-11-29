@@ -12,7 +12,7 @@ import os
 import shutil
 from datetime import datetime, timedelta
 from typing import Optional, Dict, List
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, fields
 
 from utils import to_naive
 from logic_utils import saison_von_datum
@@ -159,6 +159,46 @@ class LearningConfig:
     # ── Allgemein ──
     max_cycles: int = 50
     config_version: int = 1
+
+
+def _filtere_config_keys(config_raw):
+    """Nur bekannte LearningConfig-Felder uebernehmen.
+
+    Ein unbekannter Schluessel (z. B. aus einer neueren/aelteren Version) darf
+    nicht dafuer sorgen, dass der komplette Lernstand verworfen wird - bisher
+    liess ``LearningConfig(**config_raw)`` bei einem Fremd-Key einen TypeError
+    fallen, der im Lade- except landete und alle gelernten Werte auf Defaults
+    zuruecksetzte.
+    """
+    if not isinstance(config_raw, dict):
+        return {}
+    bekannte = {f.name for f in fields(LearningConfig)}
+    return {k: v for k, v in config_raw.items() if k in bekannte}
+
+
+def _sanitisiere_heat_rates(heat_rates, fallback):
+    """Jede Saison auf ein valides ``{"avg": float, "count": int}`` normalisieren.
+
+    Ein malformed Saison-Eintrag (fehlendes ``count``/``avg`` oder falscher
+    Typ) wuerde sonst spaeter beim Lesen (KeyError/TypeError) den Regelzyklus
+    abstuerzen lassen - ausserhalb des Lade- try/except.
+    """
+    if not isinstance(heat_rates, dict):
+        return fallback
+    bereinigt = {}
+    for saison, werte in heat_rates.items():
+        if not isinstance(werte, dict):
+            continue
+        try:
+            avg = float(werte.get("avg", 3.0))
+        except (TypeError, ValueError):
+            avg = 3.0
+        try:
+            count = int(werte.get("count", 0))
+        except (TypeError, ValueError):
+            count = 0
+        bereinigt[saison] = {"avg": avg, "count": count}
+    return bereinigt or fallback
 
 
 @dataclass
@@ -380,7 +420,9 @@ class LearningEngine:
                         ev.pop("drop_k", None)
                 return LearningData(
                     cycles=raw.get("cycles", []),
-                    heat_rates=raw.get("heat_rates", defaults.heat_rates),
+                    heat_rates=_sanitisiere_heat_rates(
+                        raw.get("heat_rates", defaults.heat_rates), defaults.heat_rates
+                    ),
                     usage_events=usage_events,
                     learned_target_hour=raw.get("learned_target_hour", 17.0),
                     target_hour_samples=raw.get("target_hour_samples", 0),
@@ -405,7 +447,7 @@ class LearningEngine:
         dict(e) for e in (raw.get("tages_haushalt", []) or [])
         if isinstance(e, dict) and e.get("saison")
     ],
-                    config=LearningConfig(**raw.get("config", {})),
+                    config=LearningConfig(**_filtere_config_keys(raw.get("config", {}))),
                 )
         except Exception as e:
             logging.warning(f"Konnte Lern-Daten nicht laden: {e}")
@@ -453,10 +495,10 @@ class LearningEngine:
         """
         season = _get_season(month)
         hr = self.data.heat_rates.get(season, {"avg": 3.0, "count": 0})
-        if hr["count"] < self.data.config.heating_rate_min_samples:
+        if hr.get("count", 0) < self.data.config.heating_rate_min_samples:
             return 3.0 if sensor == "unten" else 2.0
         factor = 1.0 if sensor == "unten" else 0.67
-        wert = hr["avg"] * factor
+        wert = hr.get("avg", 3.0) * factor
         # Auch BEREITS PERSISTIERTE Werte begrenzen. Die Kappung beim Lernen
         # greift fuer den Altbestand erst mit der EWMA-Zeitkonstante
         # (alpha=0.10), also erst nach Wochen. Ohne diese Begrenzung blieb
@@ -1723,12 +1765,12 @@ class LearningEngine:
             if rate_max > 0 and rate_fuer_lernen > rate_max:
                 rate_fuer_lernen = rate_max
                 gekappt = True
-            count = hr["count"] + 1
+            count = hr.get("count", 0) + 1
             if count <= 1:
                 new_avg = rate_fuer_lernen
             else:
                 alpha_hr = self.data.config.heating_rate_ewma_alpha
-                new_avg = hr["avg"] * (1.0 - alpha_hr) + rate_fuer_lernen * alpha_hr
+                new_avg = hr.get("avg", 3.0) * (1.0 - alpha_hr) + rate_fuer_lernen * alpha_hr
             if gekappt:
                 logging.info(
                     "Heizrate auf %.1f C/h gekappt (Zyklus meldete %.1f C/h) - "
