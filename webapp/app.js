@@ -105,7 +105,7 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.47';
+        const APP_VERSION = '1.10.48';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -266,6 +266,10 @@
         // und auf dem Pi CPU kosten. Der Vergleich nutzt den INPUT (nicht
         // el.innerHTML, das der Browser normalisiert und daher nie gleich ist).
         let lastAppHtml = null;
+        // Letzter gerenderter Regel-Listen-Inhalt (fuer den getElementById-
+        // Pfad in updateValues). Verhindert, dass #rules-list bei jedem 5-s-Poll
+        // per innerHTML neu aufgebaut wird (Fokus/Scroll, CPU).
+        let lastRulesHtml = null;
         function setAppHtml(html) {
             const el = document.getElementById('app');
             if (!el) {
@@ -1476,7 +1480,7 @@
                 const container = document.getElementById('rules-list');
                 if (container) {
                     const regelnSortiert = priority.regeln.slice().sort(function(a, b) { return b.prio - a.prio; });
-                    container.innerHTML = regelnSortiert.map(function(r, idx) {
+                    const rulesHtml = regelnSortiert.map(function(r, idx) {
                         const isWinner = ruleName === r.name;
                         let detail = '';
                         let etappenHtml = '';
@@ -1584,6 +1588,13 @@
                             etappenHtml +
                             decisionHtml + '</div>';
                     }).join('') + calcStartUebersichtHtml(statusData && statusData.regel_ergebnisse);
+                    // Nur neu rendern, wenn sich das Regel-HTML tatsaechlich
+                    // geaendert hat (Entscheidung/Wechsel) - sonst bleibt der
+                    // DOM (und Fokus/Scroll) bei jedem 5-s-Poll unangetastet.
+                    if (rulesHtml !== lastRulesHtml) {
+                        container.innerHTML = rulesHtml;
+                        lastRulesHtml = rulesHtml;
+                    }
                 }
             }
 
