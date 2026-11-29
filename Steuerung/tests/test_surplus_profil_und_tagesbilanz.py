@@ -515,8 +515,9 @@ class TestToteParameterBereinigt:
 
     def test_bewerte_alle_regeln_ohne_forecast_hourly_wh(self):
         import inspect
-        from priority_control import bewerte_alle_regeln
-        params = inspect.signature(bewerte_alle_regeln).parameters
+        from priority_control import RuleContext
+        # Die Eingaben sind in RuleContext gebuedelt (frueher bewerte_alle_regeln).
+        params = inspect.signature(RuleContext).parameters
         # BUGFIX (22.10.2026): Der Parameter ist wieder da - er hat jetzt
         # eine echte Funktion: der Rest-Ertrag-Check im PV-Warten braucht
         # die Stundenprognose, um zu erkennen, dass die Sonne heute nicht

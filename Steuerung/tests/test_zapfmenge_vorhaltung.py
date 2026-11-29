@@ -221,8 +221,9 @@ class TestVerdrahtung:
 
     def test_bewerte_alle_regeln_hat_die_parameter(self):
         import inspect
-        from priority_control import bewerte_alle_regeln
-        params = inspect.signature(bewerte_alle_regeln).parameters
+        from priority_control import RuleContext
+        # Die Eingaben sind in RuleContext gebuedelt (frueher bewerte_alle_regeln).
+        params = inspect.signature(RuleContext).parameters
         assert "zapf_vorhaltung_k" in params
         assert "zapfmenge_l" in params
 

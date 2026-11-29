@@ -131,8 +131,10 @@ class TestVerdrahtung:
 
     def test_bewerte_alle_regeln_hat_den_parameter(self):
         import inspect
-        from priority_control import bewerte_alle_regeln
-        params = inspect.signature(bewerte_alle_regeln).parameters
+        from priority_control import RuleContext
+        # Nach dem Refactor buendelt RuleContext die Eingaben; die Felder
+        # entsprechen den frueheren Keyword-Parametern von bewerte_alle_regeln.
+        params = inspect.signature(RuleContext).parameters
         assert "forecast_hourly_wh" in params, (
             "bewerte_alle_regeln muss die Stundenprognose annehmen "
             "koennen")

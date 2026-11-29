@@ -7,6 +7,7 @@ deren Bedingungen erfüllt sind, gewinnt.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Tuple, List
 from rule_types import RegelErgebnis
@@ -107,60 +108,88 @@ def _fmt_quelle(value) -> str:
         return "n/a"
 
 
-def bewerte_alle_regeln(
-    config: WPSteuerungConfig,
-    temp_dict: Dict[str, Optional[float]],
-    pv_leistung: float,
-    kompressor_ein: bool,
-    now: Optional[datetime] = None,
-    forecast_wh_qm: Optional[float] = None,
-    forecast_today_wh_qm: Optional[float] = None,
-    soc: Optional[float] = None,
-    pv_acpower: Optional[float] = None,
-    battery_power: Optional[float] = None,
-    learned_evening_window: Optional[Tuple[float, float]] = None,
-    learned_morning_window: Optional[Tuple[float, float]] = None,
-    solar_stale: bool = False,
-    learned_heating_rate_unten: Optional[float] = None,
-    learned_heating_rate_gesamt: Optional[float] = None,
-    learned_target_hour: Optional[float] = None,
-    fc_ratio: float = 1.0,
-    surplus_profile: Optional[Dict[str, float]] = None,
-    recent_usage_events: Optional[List[Dict]] = None,
-    bademodus_aktiv: bool = False,
-    legionellen_aktiv: bool = False,
-    legionellen_last_done=None,
-    legionellen_started_at=None,
-    legionellen_unvollstaendig: bool = False,
-    legionellen_target_reached_at=None,
-    # BUGFIX (22.10.2026): "forecast_day2_wh_qm" und "wochenende_cfg"
-    # entfernt. Beide wurden nie gelesen:
-    # - forecast_day2_wh_qm kam nur in der Signatur vor. Die Forecast-Regel
-    #   arbeitet mit forecast_wh_qm (MORGEN) - die Uebermorgen-Prognose
-    #   wird nirgends ausgewertet.
-    # - wochenende_cfg: evaluate_wochenende holt sich die Daten selbst
-    #   aus config.wochenende (siehe Aufruf in dieser Funktion). Der
-    #   Parameter war doppelt.
-    legionellen_planned_tag=None,
-    legionellen_planned_date=None,
-    notfall_aktiv: bool = False,
-    pv_erzeugung_watt: Optional[float] = None,
-    pv_fenster_stunde: Optional[float] = None,
-    pv_fenster_aktiv: bool = True,
-    pv_quelle_erlaubt: bool = True,
-    pv_fenster_reserve_h: float = 0.5,
-    # BUGFIX (22.10.2026): Stundenprognose fuer den Rest-Ertrag-Check
-    # im PV-Warten (evaluate_abweichung).
-    forecast_hourly_wh: Optional[Dict[int, float]] = None,
-    # BUGFIX (22.10.2026): Zapfungs-Vorhaltung (K) und die gelernte
-    # Zapfungsmenge (l) fuer den CalcStart.
-    zapf_vorhaltung_k: float = 0.0,
-    zapfmenge_l: float = 0.0,
-    # Nutzerwunsch 10.11.2026: Regel, die den laufenden Zyklus gestartet hat.
-    # PV_Ueberschuss darf nur einen EIGENEN Lauf weiterlaufen (sonst meldet
-    # die Regel den Modus, obwohl ein Netz-Notfallstart von CalcStart laeuft).
-    lauf_start_regel: Optional[str] = None,
-) -> Tuple[Optional[RegelErgebnis], List[RegelErgebnis]]:
+@dataclass
+class RuleContext:
+    """Buendelt alle Eingaben von `bewerte_alle_regeln` in ein typisiertes Objekt.
+
+    Ersetzt die fruehere ~37-Parameter-Signatur. Die Felder entsprechen exakt
+    den bisherigen Keyword-Argumenten (gleiche Defaults), damit der
+    Rueckwaertskompatibilitaets-Wrapper `bewerte_alle_regeln` unveraendert
+    weiter funktioniert.
+    """
+
+    config: WPSteuerungConfig
+    temp_dict: Dict[str, Optional[float]]
+    pv_leistung: float
+    kompressor_ein: bool
+    now: Optional[datetime] = None
+    forecast_wh_qm: Optional[float] = None
+    forecast_today_wh_qm: Optional[float] = None
+    soc: Optional[float] = None
+    pv_acpower: Optional[float] = None
+    battery_power: Optional[float] = None
+    learned_evening_window: Optional[Tuple[float, float]] = None
+    learned_morning_window: Optional[Tuple[float, float]] = None
+    solar_stale: bool = False
+    learned_heating_rate_unten: Optional[float] = None
+    learned_heating_rate_gesamt: Optional[float] = None
+    learned_target_hour: Optional[float] = None
+    fc_ratio: float = 1.0
+    surplus_profile: Optional[Dict[str, float]] = None
+    recent_usage_events: Optional[List[Dict]] = None
+    bademodus_aktiv: bool = False
+    legionellen_aktiv: bool = False
+    legionellen_last_done: object = None
+    legionellen_started_at: object = None
+    legionellen_unvollstaendig: bool = False
+    legionellen_target_reached_at: object = None
+    legionellen_planned_tag: object = None
+    legionellen_planned_date: object = None
+    notfall_aktiv: bool = False
+    pv_erzeugung_watt: Optional[float] = None
+    pv_fenster_stunde: Optional[float] = None
+    pv_fenster_aktiv: bool = True
+    pv_quelle_erlaubt: bool = True
+    pv_fenster_reserve_h: float = 0.5
+    forecast_hourly_wh: Optional[Dict[int, float]] = None
+    zapf_vorhaltung_k: float = 0.0
+    zapfmenge_l: float = 0.0
+    lauf_start_regel: Optional[str] = None
+
+
+#: Feldreihenfolge fuer den positionalen Rueckwaerts-Wrapper.
+_CTX_FIELD_ORDER = (
+    "config", "temp_dict", "pv_leistung", "kompressor_ein", "now",
+    "forecast_wh_qm", "forecast_today_wh_qm", "soc", "pv_acpower",
+    "battery_power", "learned_evening_window", "learned_morning_window",
+    "solar_stale", "learned_heating_rate_unten", "learned_heating_rate_gesamt",
+    "learned_target_hour", "fc_ratio", "surplus_profile", "recent_usage_events",
+    "bademodus_aktiv", "legionellen_aktiv", "legionellen_last_done",
+    "legionellen_started_at", "legionellen_unvollstaendig",
+    "legionellen_target_reached_at", "legionellen_planned_tag",
+    "legionellen_planned_date", "notfall_aktiv", "pv_erzeugung_watt",
+    "pv_fenster_stunde", "pv_fenster_aktiv", "pv_quelle_erlaubt",
+    "pv_fenster_reserve_h", "forecast_hourly_wh", "zapf_vorhaltung_k",
+    "zapfmenge_l", "lauf_start_regel",
+)
+
+
+def bewerte_alle_regeln(*args, **kwargs):
+    """Rueckwaertskompatibler Wrapper: baut einen RuleContext und delegiert.
+
+    Neue Aufrufer koennen direkt ``bewerte_alle_regeln(RuleContext(...))`` oder
+    ``bewerte_alle_regeln(ctx)`` nutzen; alte Aufrufer mit Keyword-Argumenten
+    (oder positional in alter Reihenfolge) funktionieren unveraendert.
+    """
+    if args and isinstance(args[0], RuleContext):
+        return _bewerte_alle_regeln(args[0])
+    if args:
+        for _name, _wert in zip(_CTX_FIELD_ORDER, args):
+            kwargs[_name] = _wert
+    return _bewerte_alle_regeln(RuleContext(**kwargs))
+
+
+def _bewerte_alle_regeln(ctx: RuleContext):
     """
     Hauptfunktion: Bewertet alle Regeln und gibt die Gewinner-Regel zurueck.
 
@@ -178,6 +207,44 @@ def bewerte_alle_regeln(
     Returns:
         (gewinner, alle_ergebnisse): Die gewinnende Regel (oder None) und alle Ergebnisse.
     """
+    # Kontext -> lokale Namen: der Rumpf nutzt die urspruenglichen Bezeichner.
+    config = ctx.config
+    temp_dict = ctx.temp_dict
+    pv_leistung = ctx.pv_leistung
+    kompressor_ein = ctx.kompressor_ein
+    now = ctx.now
+    forecast_wh_qm = ctx.forecast_wh_qm
+    forecast_today_wh_qm = ctx.forecast_today_wh_qm
+    soc = ctx.soc
+    pv_acpower = ctx.pv_acpower
+    battery_power = ctx.battery_power
+    learned_evening_window = ctx.learned_evening_window
+    learned_morning_window = ctx.learned_morning_window
+    solar_stale = ctx.solar_stale
+    learned_heating_rate_unten = ctx.learned_heating_rate_unten
+    learned_heating_rate_gesamt = ctx.learned_heating_rate_gesamt
+    learned_target_hour = ctx.learned_target_hour
+    fc_ratio = ctx.fc_ratio
+    surplus_profile = ctx.surplus_profile
+    recent_usage_events = ctx.recent_usage_events
+    bademodus_aktiv = ctx.bademodus_aktiv
+    legionellen_aktiv = ctx.legionellen_aktiv
+    legionellen_last_done = ctx.legionellen_last_done
+    legionellen_started_at = ctx.legionellen_started_at
+    legionellen_unvollstaendig = ctx.legionellen_unvollstaendig
+    legionellen_target_reached_at = ctx.legionellen_target_reached_at
+    legionellen_planned_tag = ctx.legionellen_planned_tag
+    legionellen_planned_date = ctx.legionellen_planned_date
+    notfall_aktiv = ctx.notfall_aktiv
+    pv_erzeugung_watt = ctx.pv_erzeugung_watt
+    pv_fenster_stunde = ctx.pv_fenster_stunde
+    pv_fenster_aktiv = ctx.pv_fenster_aktiv
+    pv_quelle_erlaubt = ctx.pv_quelle_erlaubt
+    pv_fenster_reserve_h = ctx.pv_fenster_reserve_h
+    forecast_hourly_wh = ctx.forecast_hourly_wh
+    zapf_vorhaltung_k = ctx.zapf_vorhaltung_k
+    zapfmenge_l = ctx.zapfmenge_l
+    lauf_start_regel = ctx.lauf_start_regel
     if now is None:
         now = datetime.now()
 
