@@ -152,7 +152,7 @@ def test_abweichung_schichtung_erlaubt_start_mit_obergrenze():
     # oben=46 (noch warm) -> EIN erlaubt, aber Obergrenze 47 gesetzt
     r = evaluate_abweichung(
         abw, _temp(unten=36.0, mitte=40.0, oben=46.0),
-        kompressor_ein=False, now_hour=14,
+        now_hour=14,
         nachtsperre_start=19, nachtsperre_ende=8,
         feedin_watt=200.0,
     )
@@ -175,7 +175,7 @@ def test_abweichung_schichtung_erlaubt_wenn_oben_kalt():
     )
     r = evaluate_abweichung(
         abw, _temp(unten=36.0, mitte=38.0, oben=38.0),
-        kompressor_ein=False, now_hour=14,
+        now_hour=14,
         nachtsperre_start=19, nachtsperre_ende=8,
         feedin_watt=200.0,
     )
@@ -194,7 +194,7 @@ def test_abweichung_schichtung_deaktivierbar():
     )
     r = evaluate_abweichung(
         abw, _temp(unten=36.0, mitte=40.0, oben=46.0),
-        kompressor_ein=False, now_hour=14,
+        now_hour=14,
         nachtsperre_start=19, nachtsperre_ende=8,
         feedin_watt=200.0,
     )
@@ -213,7 +213,7 @@ def test_abweichung_schichtung_nur_bei_nicht_oben_fuehler():
     )
     r = evaluate_abweichung(
         abw, _temp(unten=36.0, mitte=40.0, oben=36.0),
-        kompressor_ein=False, now_hour=14,
+        now_hour=14,
         nachtsperre_start=19, nachtsperre_ende=8,
         feedin_watt=200.0,
     )
@@ -232,7 +232,7 @@ def test_abweichung_schichtung_oben_sensor_fehlt():
     )
     temps = {"unten": 36.0, "mitte": 40.0, "oben": None}
     r = evaluate_abweichung(
-        abw, temps, kompressor_ein=False, now_hour=14,
+        abw, temps, now_hour=14,
         nachtsperre_start=19, nachtsperre_ende=8,
         feedin_watt=200.0,
     )
@@ -275,8 +275,8 @@ def test_abweichung_schichtung_in_gesamtbewertung():
 
     # Gegentest: oben kalt -> Abweichung darf einschalten (ohne Obergrenze)
     gewinner2, ergebnisse2 = bewerte_alle_regeln(
-        config, _temp(unten=36.0, mitte=38.0, oben=38.0), pv_leistung=200.0,
-        kompressor_ein=False, now=datetime(2025, 6, 15, 14, 0),
+        config, _temp(unten=36.0, mitte=38.0, oben=38.0), pv_leistung=200.0, kompressor_ein=False,
+        now=datetime(2025, 6, 15, 14, 0),
         forecast_wh_qm=None,
     )
     abw_ergebnis2 = [e for e in ergebnisse2 if e.name == "Abweichung"][0]

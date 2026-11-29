@@ -29,7 +29,7 @@ def _abweichung(stunde, *, mit_stunden=True, unten=25.0):
     return evaluate_abweichung(
         abw=abw,
         temp_dict={"unten": unten, "oben": 40.0, "mittig": 30.0},
-        kompressor_ein=False,
+        
         now_hour=stunde,
         nachtsperre_start=19,
         nachtsperre_ende=8,
@@ -89,7 +89,7 @@ def test_ohne_volumen_bleibt_das_alte_verhalten():
     r = evaluate_abweichung(
         abw=abw,
         temp_dict={"unten": 25.0, "oben": 40.0, "mittig": 30.0},
-        kompressor_ein=False,
+        
         now_hour=11,
         nachtsperre_start=19,
         nachtsperre_ende=8,

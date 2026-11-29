@@ -51,7 +51,7 @@ class TestQuelleWartenWetterlage:
     @staticmethod
     def _aufrufen(abw, **kwargs):
         params = dict(
-            kompressor_ein=False, now_hour=15,
+            now_hour=15,
             nachtsperre_start=19, nachtsperre_ende=8,
             feedin_watt=0.0, soc=50.0,
         )

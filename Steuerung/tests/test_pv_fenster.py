@@ -451,7 +451,7 @@ def test_notfall_tiefenschutz_heizt_auch_bei_geschlossenem_fenster():
     # Kalter Speicher, warmer Speicher oben (Schichtungs-Falle), Gate ZU.
     temp = {"unten": 30.0, "mittig": 35.0, "oben": 48.0}
     r = evaluate_abweichung(
-        config.abweichung, temp, False, 16,
+        config.abweichung, temp, 16,
         config.sicherheit.nachtsperre_start, config.sicherheit.nachtsperre_ende,
         feedin_watt=0.0, soc=95.0, pv_acpower=800.0, battery_power=0.0,
         solar_stale=False, notfall_einschalten_c=notfall_c,

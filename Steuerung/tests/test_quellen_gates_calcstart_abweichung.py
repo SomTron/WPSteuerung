@@ -223,9 +223,10 @@ class TestCalcStartVerdrahtung:
         _gewinner, alle = bewerte_alle_regeln(
             config=config,
             temp_dict={"oben": 45.0, "mittig": 43.0, "unten": 41.0},
+            kompressor_ein=False,
             pv_leistung=feedin,
             pv_acpower=pv_acpower,
-            kompressor_ein=False,
+            
             now=datetime(2026, 8, 26, 16, 30),
             forecast_today_wh_qm=None,
             soc=soc,
@@ -268,7 +269,7 @@ def _abw_rufe(unten, feedin=0.0, soc=None, cfg=None, stunde=12):
     return evaluate_abweichung(
         cfg or _abw_cfg(),
         {"oben": 35.0, "mittig": 34.0, "unten": unten},
-        kompressor_ein=False, now_hour=stunde,
+        now_hour=stunde,
         nachtsperre_start=19, nachtsperre_ende=8,
         feedin_watt=feedin, soc=soc,
     )
@@ -300,7 +301,7 @@ class TestAbweichungQuellenGate:
     def test_batterie_als_quelle(self):
         erg = evaluate_abweichung(
             _abw_cfg(), {"oben": 35.0, "mittig": 34.0, "unten": 33.0},
-            False, 12, 19, 8, feedin_watt=-20.0, soc=90.0,
+            12, 19, 8, feedin_watt=-20.0, soc=90.0,
             battery_power=-100.0,
         )
         assert erg.einschalten is True
@@ -319,7 +320,7 @@ class TestAbweichungQuellenGate:
         erg = evaluate_abweichung(
             _abw_cfg(),
             {"oben": 45.0, "mittig": 40.0, "unten": 33.0},
-            kompressor_ein=False, now_hour=12,
+            now_hour=12,
             nachtsperre_start=19, nachtsperre_ende=8,
             feedin_watt=0.0, soc=None,
         )

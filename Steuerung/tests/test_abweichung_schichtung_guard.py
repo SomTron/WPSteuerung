@@ -39,7 +39,7 @@ def _cfg(**overrides):
 def _eval(cfg, oben, unten):
     return evaluate_abweichung(
         cfg, {"unten": unten, "mitte": oben - 0.2, "oben": oben},
-        False, 9, 19, 8, feedin_watt=0.0, soc=66.0, forecast_today_wh_qm=None,
+        9, 19, 8, feedin_watt=0.0, soc=66.0, forecast_today_wh_qm=None,
     )
 
 
@@ -171,7 +171,7 @@ def test_mit_pv_bleibt_der_schichtungsstart_erlaubt():
     r = evaluate_abweichung(
         _cfg_schichtung(schichtung_netz_max_oben_c=45.0),
         {"unten": 21.0, "mitte": 45.5, "oben": 46.7},
-        False, 9, 19, 8, feedin_watt=2500.0, soc=66.0,
+        9, 19, 8, feedin_watt=2500.0, soc=66.0,
     )
     assert r.einschalten is True, f"PV-Schichtungsstart muss bleiben: {r.grund}"
     assert r.regel_dict.get("schichtung_oben_max") == pytest.approx(47.7)

@@ -111,7 +111,7 @@ async def test_vollstaendiger_zyklus_schraubt_nicht_weg():
         regel = evaluate_abweichung(
             ABW,
             {"unten": state.sensors.t_unten, "mittig": 41.0, "oben": t_oben},
-            False, 14, 19, 8,
+            14, 19, 8,
             feedin_watt=0.0, soc=99.0, forecast_today_wh_qm=None,
         )
         assert regel.einschalten is True, f"Start bei oben {t_oben} faellt aus"
@@ -172,7 +172,7 @@ async def test_basis_ueberlebt_den_stopp_am_deckel():
     state = _state(t_oben=55.0)
     regel = evaluate_abweichung(
         ABW, {"unten": 22.8, "mittig": 41.0, "oben": 55.0},
-        False, 14, 19, 8,
+        14, 19, 8,
         feedin_watt=0.0, soc=99.0, forecast_today_wh_qm=None,
     )
     pcl._spiegele_schichtungsdeckel(state.control, regel.regel_dict, 55.0)

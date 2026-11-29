@@ -414,7 +414,6 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     ergebnis = evaluate_abweichung(
         config.abweichung,
         temp_dict,
-        kompressor_ein,
         now_hour,
         nachtsperre_start,
         nachtsperre_ende,

@@ -22,8 +22,11 @@ def test_wirksame_schwelle_ist_die_notfallschutz_config():
     """34 C liegt unter 36 C -> EIN, unabhaengig von `sicherheit.notfall_c`."""
     assert evaluate_notfallschutz(WPSteuerungConfig().notfallschutz, TEMPS).einschalten is True
 
+    # Das Feld `sicherheit.notfall_c` wurde entfernt (Befund 05.11.2026): es
+    # steuerte nie eine Regel. Ein Restwert in alten JSONs wird von Pydantic
+    # ignoriert (extra=ignore).
     toter_wert = WPSteuerungConfig()
-    toter_wert.sicherheit.notfall_c = 20.0   # wuerde 34 C als Notfall deuten
+    assert not hasattr(toter_wert.sicherheit, "notfall_c")
     assert evaluate_notfallschutz(toter_wert.notfallschutz, TEMPS).einschalten is True
 
     scharf = WPSteuerungConfig()

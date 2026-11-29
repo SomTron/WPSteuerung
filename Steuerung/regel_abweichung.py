@@ -11,19 +11,6 @@ from regel_helpers import _energiequelle_mit_grund, _energiequelle_ok, _fmt_pv, 
 def evaluate_abweichung(
     abw: AbweichungConfig,
     temp_dict: Dict[str, Optional[float]],
-    # BUGFIX (22.10.2026): Dieser Parameter wird hier NICHT gelesen.
-    # Er stand nur in der Signatur und wurde deshalb als irrefuehrend
-    # verkannt (er suggerierte, der Kompressor-Zustand fliesse in die
-    # Hysterese ein - tut er aber nicht: die Aussage "Kompressor
-    # laeuft weiter / bleibt aus" wird ueber `result.einschalten = None`
-    # ausgedrueckt).
-    #
-    # Er bleibt an seiner Position, weil 9 Aufrufer ihn positional
-    # uebergeben. Ein Entfernen oder Verschieben erzwingt die Umstellung
-    # ALLER Aufrufer - bei einem ungenutzten Parameter ein Risiko ohne
-    # Gegenwert. Die Umstellung gehoert in einen Schritt, der die
-    # Regel tatsaechlich umbaut.
-    kompressor_ein: bool,
     now_hour: int,
     nachtsperre_start: int,
     nachtsperre_ende: int,
@@ -164,7 +151,7 @@ def evaluate_abweichung(
                         # (1 h). Ohne das waeren die Wh um Faktor 3600
                         # zu klein - der Check wuerde immer "reicht nicht"
                         # sagen und die Regel nie warten.
-                        rest_wh += w * 1.0
+                        rest_wh += w
                 rest_ertrag_wh = rest_wh
                 # 30 % Reserve: der Ertrag ist eine Prognose.
                 rest_ertrag_ok = rest_wh >= bedarf_wh * 1.3
@@ -173,13 +160,17 @@ def evaluate_abweichung(
                 rest_ertrag_wh = None
                 bedarf_wh = None
 
+        eff = (
+            _forecast_effektiv_wh_qm(forecast_today_wh_qm, fc_ratio)
+            if forecast_today_wh_qm is not None
+            else None
+        )
         if (
             getattr(abw, "pv_warten_aktiv", True)
             and now_hour < getattr(abw, "pv_warten_bis_uhr", 12)
             and temp >= getattr(abw, "pv_warten_unten_min_c", 20.0)
-            and forecast_today_wh_qm is not None
-            and _forecast_effektiv_wh_qm(forecast_today_wh_qm, fc_ratio)
-            >= getattr(abw, "pv_warten_forecast_schwelle_wh_qm", 2500.0)
+            and eff is not None
+            and eff >= getattr(abw, "pv_warten_forecast_schwelle_wh_qm", 2500.0)
             and rest_ertrag_ok
             and not _energiequelle_ok(
                 feedin_watt,
@@ -194,7 +185,6 @@ def evaluate_abweichung(
                 pv_erlaubt=pv_quelle_erlaubt,
             )
         ):
-            eff = _forecast_effektiv_wh_qm(forecast_today_wh_qm, fc_ratio)
             result.einschalten = None
             result.grund = (
                 f"Soll {abw.solltemperatur_c}C - {abw.temperaturfuehler} {temp:.1f}C = "

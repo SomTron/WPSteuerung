@@ -21,7 +21,7 @@ def _abw_r(unten, feedin=0.0, soc=None, stunde=8, forecast=None,
     return evaluate_abweichung(
         cfg,
         {"oben": oben, "mittig": 40.0, "unten": unten},
-        False, stunde, 19, 5,
+        stunde, 19, 5,
         feedin_watt=feedin, soc=soc,
         forecast_today_wh_qm=forecast, fc_ratio=fc_ratio,
     )

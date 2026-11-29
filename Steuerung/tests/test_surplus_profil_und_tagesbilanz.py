@@ -187,7 +187,7 @@ def test_deaktivierte_abweichung_meldet_sich_nicht(caplog):
     cfg.abweichung.aktiv = False
     r = pc.evaluate_abweichung(
         cfg.abweichung, {"unten": 24.0, "mittig": 31.0, "oben": 38.0},
-        False, 15, cfg.sicherheit.nachtsperre_start,
+        15, cfg.sicherheit.nachtsperre_start,
         cfg.sicherheit.nachtsperre_ende,
         feedin_watt=0.0, soc=15.0, pv_acpower=86.0,
     )
@@ -205,7 +205,7 @@ def test_aktive_abweichung_bleibt_der_komfort_boden():
     cfg = WPSteuerungConfig()
     r = pc.evaluate_abweichung(
         cfg.abweichung, {"unten": 24.0, "mittig": 31.0, "oben": 38.0},
-        False, 15, cfg.sicherheit.nachtsperre_start,
+        15, cfg.sicherheit.nachtsperre_start,
         cfg.sicherheit.nachtsperre_ende,
         feedin_watt=0.0, soc=15.0, pv_acpower=86.0,
     )
