@@ -52,6 +52,15 @@ def _now_for_state(state):
     """
     return now_for(state)
 
+
+def _sic(state):
+    """Sicherheits-Config aus dem State (robust gegen Mock-/Alt-States).
+
+    Zentralisiert die mehrfach wiederholte Kette
+    ``getattr(getattr(state, "priority_config", None), "sicherheit", None)``.
+    """
+    return getattr(getattr(state, "priority_config", None), "sicherheit", None)
+
 try:
     import entscheidungs_log
 except ImportError:
@@ -1013,7 +1022,7 @@ def _pruefe_boiler_max_naehe(state, start_gewuenscht):
     # das Maximum heran, erreicht ein Start das harte Limit noch innerhalb der
     # Mindestlaufzeit - die Folge waere ein Kurzlauf. Greift dauerhaft im
     # Naehbereich und hebt sich automatisch auf, sobald wieder Luft besteht.
-    _sicher_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
+    _sicher_cfg = _sic(state)
     ein_abstand = float(
         getattr(_sicher_cfg, "boiler_max_ein_abstand_k", BOILER_MAX_EIN_ABSTAND_K)
     )
@@ -1059,7 +1068,7 @@ def _pruefe_start_antizipation(state, *, regelfuehler, ausschaltpunkt,
     Rueckgabe: True = Start gesperrt (Aufrufer sollte `return False`),
     False = frei.
     """
-    _sic_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
+    _sic_cfg = _sic(state)
     # Ausnahme fuer die Mindest-Temperatur-Garantien (Nutzerentscheidung
     # 20.10.2026: "der Abendkomfort geht vor"). Die Antizipation verlangt bei
     # ~4,3 K/h und 1,0 K freiem Hub 15 min, die Mindestlaufzeit der Garantie
@@ -1194,7 +1203,7 @@ async def handle_compressor_off(
     # den Kompressor ueber die Obergrenze treibt. Falls der Fuehler mit der
     # aktuellen Rate bis zum Laufzeit-Ende die Obergrenze erreicht, wird VOR
     # der 48.0-C-Grenze abgeschaltet - statt den Bruch bei 49C zu erleben.
-    _sic_cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
+    _sic_cfg = _sic(state)
     # t_max (Bezugsfuehler) hier selbst bestimmen - der frühere Boiler-Max-Block
     # lieferte es als Nebenprodukt, ist aber nun in `_pruefe_boiler_max_off`
     # ausgelagert.
