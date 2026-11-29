@@ -302,9 +302,12 @@ def test_wps_wrapper_findet_den_launcher_ueber_einen_symlink(tmp_path):
 # --- WebApp: Inline-JavaScript muss syntaktisch gueltig sein --------------
 def _webapp_inline_scripts():
     """Liefert den Inhalt aller Inline-Skripte der WebApp."""
-    with open(WEBAPP_HTML, encoding="utf-8") as f:
-        html = f.read()
-    return [s for s in RE_INLINE_SCRIPT.findall(html) if s.strip()]
+    # CSS/JS sind aus index.html in app.css/app.js ausgelagert (Router-Split).
+    # Der JS-Inhalt liegt jetzt in app.js - dieses wird auf Syntax geprueft.
+    js_pfad = os.path.join(os.path.dirname(WEBAPP_HTML), "app.js")
+    with open(js_pfad, encoding="utf-8") as f:
+        js = f.read()
+    return [js] if js.strip() else []
 
 
 def _node_pruefung(js):

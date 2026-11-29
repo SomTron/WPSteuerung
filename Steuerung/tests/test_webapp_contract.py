@@ -9,7 +9,7 @@ NGINX = Path(__file__).resolve().parents[1] / "Nginx-Konfiguration"
 
 
 def test_forecast_einheiten_werden_korrekt_angezeigt():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "kWh/m²" in html
     assert "Summe: ${forecastSum.toFixed(0)} Wh/qm" not in html
     assert "Summe: ${forecastSum.toFixed(0)} Wh/m²" in html
@@ -21,13 +21,13 @@ def test_forecast_einheiten_werden_korrekt_angezeigt():
 
 
 def test_control_api_fehler_werden_nicht_als_erfolg_verschluckt():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "if (!response.ok)" in html
     assert "API-Fehler ' + response.status" in html
 
 
 def test_webapp_sortiert_regelhistorie_und_sendet_api_key():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "regelnDaten = (jd.data || []).sort" in html
     assert "function apiHeaders(extra = {})" in html
     assert "X-API-Key" in html
@@ -37,7 +37,7 @@ def test_webapp_sortiert_regelhistorie_und_sendet_api_key():
 def test_webapp_zeigt_override_hinweis_im_regel_tooltip():
     """A2: Der Chart-Tooltip nennt den Override, wenn die Handlung von der
     Regel-Empfehlung abwich (Mindestlaufzeit, Debounce, Sicherheit)."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "regelOverride: []" in html
     assert "handlung_override" in html
     assert "tooltipOverride: temperatureHistory.regelOverride" in html
@@ -45,7 +45,7 @@ def test_webapp_zeigt_override_hinweis_im_regel_tooltip():
 
 def test_webapp_zeigt_datenalter_der_solardaten():
     """B4b: Das Alter der Solax-Livedaten wird sichtbar (5-min-Granularitaet)."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert 'id="energy-age"' in html
     assert "setText('energy-age', formatAge(energy.solar_age_s))" in html
 
@@ -56,13 +56,13 @@ def test_webapp_nutzt_die_sperr_einstufung_der_api():
     Einstufung liefert die API als `blocking_kind`; der hartcodierte
     Code-Vergleich bleibt nur als Rueckfall.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "mode.blocking_kind" in html
     assert "bkKind === 'info' ? 'badge badge-info' : 'badge badge-warning'" in html
 
 
 def test_mobile_layout_verhindert_globales_horizontales_scrolling():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "@media (max-width: 600px)" in html
     assert "grid-template-columns: minmax(0, 1fr)" in html
     assert "overflow-wrap: anywhere" in html
@@ -71,7 +71,7 @@ def test_mobile_layout_verhindert_globales_horizontales_scrolling():
 
 
 def test_quick_status_und_skeleton_sind_vorhanden():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert 'class="quick-status"' in html
     assert 'id="quick-compressor"' in html
     assert 'id="quick-rule"' in html
@@ -80,7 +80,7 @@ def test_quick_status_und_skeleton_sind_vorhanden():
 
 
 def test_debug_texte_sind_nicht_mehr_sichtbar_und_leerwerte_einheitlich():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     for debug_text in ("Script loaded!", "API Request...", "Parsing JSON...", "renderApp() called...", "updateValues() called..."):
         assert debug_text not in html
     assert "const NO_DATA = '—'" in html
@@ -88,7 +88,7 @@ def test_debug_texte_sind_nicht_mehr_sichtbar_und_leerwerte_einheitlich():
 
 
 def test_touch_ziele_und_chart_hinweis_sind_vorhanden():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "min-height: 44px" in html
     assert "min-width: 44px" in html
     assert "chart-scroll-hint" in html
@@ -96,7 +96,7 @@ def test_touch_ziele_und_chart_hinweis_sind_vorhanden():
 
 
 def test_status_polling_hat_timeout_und_verhindert_ueberlappung():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     # Befund 24.10.2026: 8 s lagen unter der realen /status-Dauer auf dem Pi
     # (Warnschwelle der API 3 s, gemessen 3,7 s) - die WebApp brach ab,
     # obwohl die Werte kurz darauf bereitstanden. 12 s puffern Spitzen.
@@ -118,13 +118,13 @@ def test_server_meldet_dieselbe_webapp_grenze():
     """
     from api import WEBAPP_STATUS_TIMEOUT_SEC
 
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     millisekunden = int(WEBAPP_STATUS_TIMEOUT_SEC * 1000)
     assert f"const STATUS_TIMEOUT_MS = {millisekunden}" in html
 
 
 def test_live_api_und_service_worker_cache_vertraege():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     worker = (WEBAPP / "service-worker.js").read_text(encoding="utf-8")
     assert "cache: 'no-store'" in html
     # Frueher stand hier fest: "const CACHE_NAME = 'wp-webapp-shell-v3'".
@@ -150,7 +150,7 @@ def test_live_api_und_service_worker_cache_vertraege():
 
 
 def test_webapp_zeigt_health_und_queue_und_offline_status():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert 'id="header-health"' in html
     assert 'id="control-feedback"' in html
     assert "fetchHealth" in html
@@ -167,7 +167,7 @@ def test_webapp_zeigt_health_und_queue_und_offline_status():
 
 
 def test_history_quality_und_api_fehlertext_sichtbar():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "responseError" in html
     assert "quality.partial" in html
     assert "quality.returned_hours" in html
@@ -176,7 +176,7 @@ def test_history_quality_und_api_fehlertext_sichtbar():
 
 
 def test_analyse_qualitaetskarte_und_abruf_sind_im_webapp_und_service_worker():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     worker = (WEBAPP / "service-worker.js").read_text(encoding="utf-8")
     assert 'id="analysis-quality-card"' in html
     assert 'id="analysis-quality-status"' in html
@@ -209,7 +209,7 @@ def test_analyse_qualitaetskarte_und_abruf_sind_im_webapp_und_service_worker():
 
 
 def test_webapp_hat_letzten_fehler_mit_zeitstempel():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert 'id="card-last-error"' in html
     assert 'id="last-error-text"' in html
     assert 'id="last-error-time"' in html
@@ -218,7 +218,7 @@ def test_webapp_hat_letzten_fehler_mit_zeitstempel():
 
 
 def test_webapp_hat_knopf_fuer_die_fehlerhistorie():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert 'id="btn-error-history"' in html
     assert 'id="card-error-history"' in html
     assert "toggleErrorHistory" in html
@@ -227,7 +227,7 @@ def test_webapp_hat_knopf_fuer_die_fehlerhistorie():
 
 
 def test_webapp_rendert_fehlerhistorie_mit_zeitstempel():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "renderErrorHistory" in html
     assert "formatErrorTime" in html
     # Zeitstempel je Zeile, nicht nur als Ueberschrift.
@@ -235,14 +235,14 @@ def test_webapp_rendert_fehlerhistorie_mit_zeitstempel():
 
 
 def test_webapp_fragt_die_fehler_api_ab():
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "/errors?limit=" in html
     assert "fetchErrors" in html
 
 
 def test_webapp_benutzt_textcontent_fuer_fehlertexte():
     """Logeintrae duerfen kein HTML einschleusen (XSS)."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "text.textContent = e.message" in html
 
 
@@ -259,7 +259,7 @@ def test_webapp_schleust_kein_fremdes_html_ein():
     durch Number() sanitisiertes Zahlenmaterial (Solarprofil-Balken,
     Regelliste aus der eigenen Konfiguration) bleibt unveraendert.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
 
     for verbot in ("insertAdjacentHTML", "outerHTML", "document.write"):
         assert verbot not in html, f"{verbot} darf nicht verwendet werden"
@@ -290,7 +290,7 @@ def test_webapp_schleust_kein_fremdes_html_ein():
 
 def test_chart_fallback_warnt_statt_still_zu_scheitern():
     """Ohne CDN (Chart.js) bekommt der Nutzer eine sichtbare Meldung."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "function showChartUnavailable" in html
     assert "function hideChartUnavailable" in html
     assert 'id="chart-unavailable"' in html
@@ -301,7 +301,7 @@ def test_chart_fallback_warnt_statt_still_zu_scheitern():
 
 def test_aria_live_meldet_kompressor_und_regelwechsel():
     """Screenreader brauchen den betrieblich relevanten Zustandswechsel."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     for element_id in ("quick-compressor", "quick-rule"):
         zeile = next(z for z in html.splitlines() if f'id="{element_id}"' in z)
         assert 'aria-live="polite"' in zeile, f"{element_id} ohne aria-live"
@@ -314,7 +314,7 @@ def test_alle_api_aufe_mit_api_key():
     Serverseitig ist der Key nur fuer Schreib-/Exportrouten Pflicht, aber
     das mitschleusen haelt die WebApp konsistent und zukunftssicher.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     import re
     aufrufe = re.findall(r"fetch\(`\$\{API_BASE\}(/[^`?]+)", html)
     assert aufrufe, "keine API-Aufrufe gefunden"
@@ -325,7 +325,7 @@ def test_alle_api_aufe_mit_api_key():
 
 def test_versionsangabe_ist_eindeutig_und_aktuell():
     """Die Version darf nicht doppelt und veraltet im HTML stehen."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     import re
     # Keine veralteten Versionsnummern mehr irgendwo im Dokument - auch nicht
     # in Kommentaren, die beim naechsten Release sonst wieder zur Vorlage
@@ -343,7 +343,7 @@ def test_versionsangabe_ist_eindeutig_und_aktuell():
 
 def test_fehlerzaehler_zeigt_tail_einschraenkung():
     """Der 24-h-Zaehler darf keine scheinbar vollstaendige Zahl vortaeuschen."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "errorData.vollstaendig === false" in html
     assert "(Log-Tail)" in html
     assert "mind. (Log-Tail)" in html
@@ -352,7 +352,7 @@ def test_fehlerzaehler_zeigt_tail_einschraenkung():
 
 def test_webapp_belastet_das_status_polling_nicht():
     """Die Fehlerhistorie wird separat, nicht alle 5 s, abgerufen."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "const ERROR_INTERVAL_MS = 60000;" in html
 
 
@@ -400,7 +400,7 @@ def test_manifest_icons_existieren():
 # nach 9 s 774 Bytes lang und enthielt weder #app noch ein Skeleton.
 def test_keine_blockierenden_cdn_skripte_im_head():
     """Chart.js/Zoom kommen lokal; kein blockierender CDN-Request im head."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     head = html.split("</head>", 1)[0]
 
     # Nur echte Tags pruefen, nicht den erlaeuternden Kommentar.
@@ -424,7 +424,7 @@ def test_keine_blockierenden_cdn_skripte_im_head():
 
 def test_chart_bibliothek_liegt_lokal_vor():
     """Die lokalen Vendor-Dateien muessen im Repo liegen und referenziert sein."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     for datei in ("chart.umd.min.js", "chartjs-plugin-zoom.min.js"):
         assert (WEBAPP / "vendor" / datei).is_file(), (
             f"webapp/vendor/{datei} fehlt - ohne die Datei gibt es keinen Chart"
@@ -436,7 +436,7 @@ def test_chart_bibliothek_liegt_lokal_vor():
 
 def test_fonts_blockieren_den_aufbau_nicht():
     """Das Font-Stylesheet darf den Erstaufbau nicht blockieren."""
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     head = html.split("</head>", 1)[0]
     # <noscript> gilt nur ohne JavaScript - dort blockiert nichts.
     head = re.sub(r"<noscript>.*?</noscript>", "", head, flags=re.DOTALL)
@@ -460,7 +460,7 @@ def test_status_polling_plant_sich_auch_offline_neu():
     die Anzeige blieb beim letzten Stand stehen und aktualisierte sich nie
     wieder (die Verbindung wurde trotzdem als "verbunden" gemeldet).
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     start = html.index("function startStatusPolling")
     # Block bis zum naechsten "function " auf Zeilenanfang.
     rest = html[start + 10:]
@@ -484,7 +484,7 @@ def test_polling_wird_im_hintergrund_gedrosselt():
     Hintergrund-Zweig mit `HIDDEN_POLL_INTERVAL_MS`; beim Verstecken wird
     sofort umgeplant, beim Zurueckkehren aktualisiert `visibilitychange`.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "const STATUS_INTERVAL_MS = 5000" in html
     assert "const HIDDEN_POLL_INTERVAL_MS = 30000" in html
 
@@ -515,7 +515,7 @@ def test_update_values_bricht_bei_fehlendem_element_nicht_ab():
     Anzeige bliebe halb aktualisiert, waehrend die Verbindung "verbunden"
     gemeldet wurde.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     start = html.index("function updateValues()")
     end = html.index("function renderApp()", start)
     block = html[start:end]
@@ -558,7 +558,7 @@ def test_history_request_hat_timeout_und_abbruch():
     lief, blockierte `if (isLoadingHistory) return;` jede weitere
     Auswahl - der Nutzer konnte das Zeitfenster nicht mehr wechseln.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "const HISTORY_TIMEOUT_MS = 20000" in html
     start = html.index("async function loadHistory(hours)")
     # Block bis zum naechsten Top-Level-Funktionsaufruf. loadHistory
@@ -601,7 +601,7 @@ def test_app_template_div_balance_und_energie_karte():
     mehr unter der Temperaturkarte angezeigt. Der Test prüft deshalb sowohl
     die Div-Bilanz des Templates als auch die Reihenfolge der Karten.
     """
-    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     start = html.index("setAppHtml(`") + len("setAppHtml(`")
     end = html.index("`);", start)
     template = html[start:end]

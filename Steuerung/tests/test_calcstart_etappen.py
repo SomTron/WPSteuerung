@@ -224,6 +224,10 @@ class TestEtappenplan:
             "webapp", "index.html")
         with open(pfad, encoding="utf-8") as fh:
             quelle = fh.read()
+        _b = os.path.dirname(pfad)
+        for _n in ("app.js", "app.css"):
+            with open(os.path.join(_b, _n), encoding="utf-8") as fh:
+                quelle += fh.read()
         assert "calc.etappen" in quelle
         assert "formatCalcHour(e.start_uhr)" in quelle
         assert "etappenHtml" in quelle
@@ -240,6 +244,10 @@ class TestEtappenplan:
             "webapp", "index.html")
         with open(pfad, encoding="utf-8") as fh:
             quelle = fh.read()
+        _b = os.path.dirname(pfad)
+        for _n in ("app.js", "app.css"):
+            with open(os.path.join(_b, _n), encoding="utf-8") as fh:
+                quelle += fh.read()
         assert "dip_aufschlag_h" in quelle, (
             "die WebApp liest den Tief-Aufschlag nicht")
         assert "dip_label" in quelle, (

@@ -319,6 +319,10 @@ app = FastAPI(
 _APP_SHELL_PATHS = {
     "/", "/index.html", "/service-worker.js", "/manifest.json",
     "/icon-192.png", "/icon-512.png",
+    # CSS/JS der WebApp (aus index.html ausgelagert). Gehoeren zur Huelle und
+    # werden bei jeder Installation nachgeladen - ein 429 wuerde die
+    # Installation/Anzeige beschädigen (siehe Service-Worker-Hinweis oben).
+    "/app.css", "/app.js",
 }
 # Die Huelle wird praktisch nie limitiert. Sie bekommt einen eigenen
 # Limit-Tier, damit sie sich das Kontingent nicht mit /status teilt.

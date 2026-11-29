@@ -33,7 +33,13 @@ NEUSTART_HINWEIS = "systemctl restart wpsteuerung"
 def _lade_quelle(dateiname):
     pfad = os.path.join(os.path.dirname(__file__), '..', '..', dateiname)
     with open(pfad, encoding='utf-8') as fh:
-        return fh.read()
+        text = fh.read()
+    if dateiname.endswith('index.html'):
+        basis = os.path.dirname(pfad)
+        for name in ('app.js', 'app.css'):
+            with open(os.path.join(basis, name), encoding='utf-8') as fh:
+                text += fh.read()
+    return text
 
 
 def test_telegram_meldung_erklaert_den_neustart():
@@ -327,7 +333,7 @@ def test_webapp_knoepfe_senden_erlaubte_befehle():
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "..", "webapp", "index.html",
     )
-    text = open(html, encoding="utf-8").read()
+    text = open(html, encoding="utf-8").read() + open(os.path.join(os.path.dirname(html), "app.js"), encoding="utf-8").read() + open(os.path.join(os.path.dirname(html), "app.css"), encoding="utf-8").read()
     gesendet = set(re.findall(r"sendControl\('([a-z_]+)'", text))
 
     assert gesendet, "keine sendControl-Aufrufe in der WebApp gefunden"

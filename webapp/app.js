@@ -1,0 +1,2881 @@
+// --- Fehleranzeige UND Log-Meldung (BUGFIX 23.10.2026/07.11.2026) -----
+        // Ein Fehler im Renderpfad liess die Oberflaeche stumm leer: alle
+        // Werte blieben auf "-", waehrend der Verbindungstext unveraendert
+        // stehen blieb. In der Konsole stand die Ursache, auf dem Handy war
+        // sie nicht erreichbar. Deshalb wird JEDER Fehler oben in der Leiste
+        // angezeigt (und bleibt dort stehen, bis man sie schliesst) UND ins
+        // Steuerungs-Log gemeldet. Das ist Diagnose, kein Ersatz fuer
+        // try/catch.
+        //: Wie oft DERSELBE Fehlertext hoechstens an den Server geht. Der
+        //: Server drosselt zusaetzlich auf 5 Minuten (api.py,
+        //: `_MELDUNG_DROSSEL_SEC`); hier wird nur der Netzanteil begrenzt -
+        //: der Statusabruf laeuft alle 5 s, ein Dauer-Timeout wuerde sonst
+        //: 12 POSTs je Minute erzeugen.
+        const SERVER_MELDUNG_DROSSEL_MS = 60000;
+        //: Text -> Zeitstempel der letzten Servermeldung.
+        const _zuletztAnServer = new Map();
+
+        function zeigeJsFehler(text, typ) {
+            // 1) IMMER ins STEUERUNGS-LOG melden - unabhaengig davon, ob die
+            //    Leiste existiert und ob derselbe Text dort schon steht.
+            //    Frueher hing die Meldung am Anzeigepfad: fehlte das Element
+            //    (alte gecachte Huelle) oder stand der Text bereits in der
+            //    Leiste, war der Fehler im Log unsichtbar.
+            meldeAnServer(text, typ);
+            // 2) Zusaetzlich sichtbar anzeigen (Diagnose, kein Ersatz fuer
+            //    try/catch).
+            try {
+                const leiste = document.getElementById('js-fehler');
+                if (!leiste) return;
+                // Dieselbe Meldung nicht wiederholen: Ein dauerhafter
+                // Timeout (alle 5 s) wuerde die Leiste sonst endlos fuellen.
+                if (leiste.textContent.indexOf(text) !== -1) return;
+                const zeit = new Date().toLocaleTimeString();
+                const zeilen = (leiste.textContent + '[' + zeit + '] ' + text + '\n')
+                    .split('\n');
+                // Nur die letzten 15 Meldungen behalten.
+                leiste.textContent = zeilen.slice(-16).join('\n');
+                leiste.style.display = 'block';
+            } catch (_ignoriert) { /* Anzeige darf nie selbst scheitern */ }
+        }
+
+        // Schreibt eine Meldung ins Steuerungs-Log (WARNUNG, s. api.py
+        // `/debug/clientfehler`). Auf dem Handy gibt es keine Konsole - ohne
+        // diesen Weg bleibt ein Fehler auf dem Geraet des Nutzers.
+        // `typ` ist optional und ordnet die Zeile ein ('status', 'historie',
+        // 'health', 'analyse', 'errors', 'befehl', 'js').
+        function meldeAnServer(text, typ) {
+            try {
+                const meldung = String(text == null ? '' : text).slice(0, 500);
+                const jetzt = Date.now();
+                const vorher = _zuletztAnServer.get(meldung);
+                if (vorher !== undefined && jetzt - vorher < SERVER_MELDUNG_DROSSEL_MS) {
+                    return;  // gerade erst gemeldet - der Server hat sie schon
+                }
+                _zuletztAnServer.set(meldung, jetzt);
+                if (_zuletztAnServer.size > 50) _zuletztAnServer.clear();
+                // `API_BASE` wird erst weiter unten per `const` gesetzt. Ein
+                // Fehler VOR dieser Zeile wuerde beim Zugriff einen
+                // ReferenceError (Temporal Dead Zone) ausloesen - dann gilt
+                // der eigene Origin als Rueckfall, statt die Meldung zu
+                // verlieren.
+                let basis = '';
+                try { basis = API_BASE; } catch (_tdz) { basis = ''; }
+                fetch((basis || window.location.origin) + '/debug/clientfehler', {
+                    method: 'POST',
+                    cache: 'no-store',
+                    keepalive: true,
+                    // apiHeaders(): Der Endpunkt ist seit dem Security-Audit
+                    // (11/2026) API-Key-pflichtig. Ohne den Header antwortet der
+                    // Server mit 401 (Key gesetzt) bzw. 503 (Key leer) - und die
+                    // Meldung waere genau dann unsichtbar, wenn sie gebraucht wird.
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        meldung: meldung,
+                        typ: String(typ || 'webapp').slice(0, 80),
+                        seite: String(location.pathname).slice(0, 120),
+                        version: (typeof APP_VERSION === 'undefined' ? '?' : APP_VERSION)
+                    })
+                }).catch(function () { /* Meldung ist Diagnose, kein Muss */ });
+            } catch (_ignoriert) { /* niemals selbst scheitern */ }
+        }
+        window.addEventListener('error', function (ev) {
+            const ort = ev.filename ? ' (' + ev.filename.split('/').pop() + ':' + ev.lineno + ')' : '';
+            zeigeJsFehler('JS-Fehler: ' + (ev.message || 'unbekannt') + ort, 'js');
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+            const g = ev.reason;
+            zeigeJsFehler('Promise-Fehler: ' + (g && g.message ? g.message : String(g)), 'promise');
+        });
+
+        const API_BASE = window.location.origin;
+        // EINZIGE Versionsangabe der WebApp (Badge + Dokumenttitel).
+        // Vorher stand dieselbe Version doppelt im HTML und war veraltet.
+        // Bei jedem Release mit dem Log-Verzeichnisnamen abgleichen.
+        // 1.10.29: WebApp-Fehler gehen jetzt aus JEDEM Abrufpfad ins
+        // Steuerungs-Log (vorher nur Statusabruf/JS-Fehler).
+        // 1.10.30: WebApp meldet Fehler mit API-Key (Endpunkt ist seit dem
+        // Security-Audit geschuetzt); escapeHtml gegen HTML/JS-Injection.
+        // 1.10.41: Abweichungs-Regel respektiert endlich "aktiv": false
+        // (das Feld fehlte in der Config und wurde ignoriert).
+        // 1.10.43: "Start" ist jetzt die GEPLANTE Einschaltzeit (Ziel minus
+        // Heizzeit UND Mittagsstromtief-Aufschlag). Vorher stand dort nur
+        // "Ziel minus Heizzeit" (10:15), waehrend die Regel mit Aufschlag
+        // rechnete und um 08:00 startete. Ausserdem heisst das Tief jetzt
+        // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
+        // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
+        // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
+        const APP_VERSION = '1.10.46';
+        document.title = `WP Steuerung v${APP_VERSION}`;
+        document.addEventListener('DOMContentLoaded', () => {
+            const versionBadge = document.getElementById('app-version');
+            if (versionBadge) versionBadge.textContent = 'v' + APP_VERSION;
+        });
+        const STATUS_TIMEOUT_MS = 12000;
+        const STATUS_INTERVAL_MS = 5000;
+        // W1 (24.10.2026): Ist der Tab versteckt oder das Geraet offline,
+        // wird nicht alle 5 s aufgewacht - ein Request faellt dort ohnehin
+        // aus. Der 30-s-Takt spart Timer-Wakeups, Akku und Pi-Last; beim
+        // Zurueckkehren aktualisiert `visibilitychange` sofort.
+        const HIDDEN_POLL_INTERVAL_MS = 30000;
+        // Backlog-Punkt 3 (OFFENE_BEFUNDE.md): Nach > 1 h verstecktem Tab den
+        // Poll ganz aussetzen (keine Timer-Wakeups mehr). Beim Sichtbarwerden
+        // startet `visibilitychange` die Schleife sofort neu.
+        const HIDDEN_STOP_AFTER_MS = 3600000;
+        // 7-Tage-Fenster liest bis zu 100.000 CSV-Zeilen - auf dem Pi
+        // ueber eine langsame SD-Karte kann das dauern. 20 s sind grosszuegig,
+        // aber endlich: danach bricht der Request ab, statt endlos zu haengen.
+        const HISTORY_TIMEOUT_MS = 20000;
+        // Optionaler Schreibschutz. Den Key einmalig im Browser hinterlegen:
+        // localStorage.setItem('wp_api_key', 'DEIN_KEY');
+        const NO_DATA = '—';
+        const HEALTH_INTERVAL_MS = 30000;
+        const HEALTH_TIMEOUT_MS = 5000;
+        const ANALYSIS_INTERVAL_MS = 300000;
+        const ANALYSIS_TIMEOUT_MS = 5000;
+        const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+        const valueOrDash = (value) => value === null || value === undefined || value === '' ? NO_DATA : value;
+
+        // Setzt den Text eines Elements, ohne bei fehlendem Element zu werfen.
+        // `document.getElementById(id).textContent` ist ein TypeError, sobald
+        // das Element fehlt - und ein TypeError mitten in updateValues bricht
+        // den Rest der Aktualisierung ab. Genau daran ist die Anzeige
+        // stehen geblieben: Verbindung gemeldet, aber keine Werte mehr.
+        // Rueckgabe: true, wenn geschrieben wurde (fuer die Selbstpruefung).
+        function setText(id, wert) {
+            const el = document.getElementById(id);
+            if (!el) {
+                if (!setText.gemeldet) {
+                    setText.gemeldet = true;
+                    console.warn('setText: Element fehlt:', id);
+                    // Ins Steuerungs-Log (1.10.29): Ein fehlendes Element ist
+                    // die Ursache fuer "Verbindung steht, Werte bleiben leer" -
+                    // genau der Befund vom 23.10.2026 (alte gecachte Huelle).
+                    meldeAnServer('setText: Element fehlt: ' + id, 'ui');
+                }
+                return false;
+            }
+            el.textContent = wert;
+            return true;
+        }
+        setText.gemeldet = false;
+
+        // Escaped einen beliebigen Text fuer die sichere Einbettung in innerHTML.
+        // Verhindert, dass aus der API/Config stammende Strings (Regelnamen,
+        // Saison, Wochentagskuerzel) HTML/JS einschleusen koennen.
+        function escapeHtml(wert) {
+            if (wert == null) return '';
+            var s = String(wert);
+            s = s.split(String.fromCharCode(38)).join(String.fromCharCode(38) + 'amp;');
+            s = s.split(String.fromCharCode(60)).join(String.fromCharCode(38) + 'lt;');
+            s = s.split(String.fromCharCode(62)).join(String.fromCharCode(38) + 'gt;');
+            s = s.split(String.fromCharCode(34)).join(String.fromCharCode(38) + 'quot;');
+            return s;
+        }
+
+        // Formatiert eine Dezimalstunde als "HH:MM" (z. B. 12.25 -> "12:15").
+        // Top-Level, weil sowohl die Regelzeilen als auch die gemeinsame
+        // CalcStart-Uebersicht sie brauchen.
+        function formatCalcHour(value) {
+            if (value == null || !Number.isFinite(Number(value))) return NO_DATA;
+            const h = Number(value);
+            const hour = Math.floor(h);
+            const minute = Math.round((h - hour) * 60);
+            const carry = minute === 60;
+            return String((hour + (carry ? 1 : 0)) % 24).padStart(2, '0') + ':' + String(carry ? 0 : minute).padStart(2, '0');
+        }
+
+        // Gemeinsame Etappen-Uebersicht ueber BEIDE CalcStart-Regeln.
+        //
+        // Nutzerwunsch 09.11.2026. Wichtig: Das ist NUR eine Anzeige. Die
+        // Regeln rechnen getrennt (CalcStart-Mittag gegen target_mittag_uhr,
+        // CalcStart-Abend gegen die Abendzeit) - die Uebersicht fuehrt die
+        // beiden Ergebnisse nebeneinander, damit man beide Etappen mit
+        // berechneter Startzeit und Entscheidung auf einen Blick sieht.
+        // Sie steht bewusst NICHT in einer Regelzeile, sondern als eigener
+        // Block am Ende der Regelliste - sonst liest es sich, als gehoerte
+        // die Abend-Etappe zur Mittag-Regel.
+        function calcStartUebersichtHtml(regelErgebnisse) {
+            const sammel = [];
+            ['CalcStart-Mittag', 'CalcStart-Abend'].forEach(function(nm) {
+                const erg = (regelErgebnisse || []).find(e => e && e.name === nm);
+                const plan = erg && erg.regel_dict && Array.isArray(erg.regel_dict.etappen)
+                    ? erg.regel_dict.etappen : [];
+                plan.forEach(function(e) { sammel.push({ regel: nm, e: e, ein: erg.einschalten }); });
+            });
+            if (!sammel.length) return '';
+            return '<div class="rule-uebersicht" style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--border,#333)">' +
+                '<div style="font-size:0.7rem;color:var(--text-secondary);margin-bottom:3px">' +
+                'CalcStart-Uebersicht: beide Etappen (Anzeige - die Regeln rechnen getrennt)</div>' +
+                sammel.map(function(x) {
+                    const p = Number(x.e.puffer_h);
+                    const pTxt = Number.isFinite(p)
+                        ? (p >= 0 ? 'Puffer ' + p.toFixed(1) + ' h' : 'ZU SP&Auml;T ' + Math.abs(p).toFixed(1) + ' h')
+                        : '';
+                    const f = !Number.isFinite(p) ? 'var(--text-secondary)'
+                        : (p < 0 ? '#e57373' : (p < 0.5 ? '#ffa726' : '#4caf50'));
+                    const status = x.ein === true ? ' <span style="color:#4caf50;font-weight:600">EIN</span>'
+                        : (x.ein === false ? ' <span style="color:#e57373">AUS</span>' : '');
+                    // BUGFIX 11.11.2026: Der Puffer enthaelt jetzt den
+                    // Mittagsstromtief-Aufschlag (wie die Regel ihn rechnet).
+                    // Ohne diese Zeile war nicht erklaerbar, warum "Puffer
+                    // 1.4 h" neben einem "ZU SPAET" der Regel stand.
+                    const dip = Number(x.e.dip_aufschlag_h);
+                    const dipTxt = (Number.isFinite(dip) && dip > 0)
+                        ? ' <span style="color:#ffa726">(Mittagsstromtief' +
+                          (x.e.dip_label ? ' ' + escapeHtml(x.e.dip_label) : '') +
+                          ': Start ' + dip.toFixed(1) + ' h fr&uuml;her)</span>'
+                        : '';
+                    return '<div class="rule-etappe" style="display:flex;gap:10px;flex-wrap:wrap;font-size:0.75rem;color:var(--text-secondary)">' +
+                        '<span style="min-width:92px">' + escapeHtml(x.e.name) + status + '</span>' +
+                        '<span>Start ' + formatCalcHour(x.e.start_uhr) + ' &rarr; ' + formatCalcHour(x.e.ziel_uhr) + '</span>' +
+                        '<span>' + Number(x.e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(x.e.temperaturfuehler) + '</span>' +
+                        '<span style="color:' + f + '">' + pTxt + dipTxt + '</span>' +
+                        '</div>';
+                }).join('') +
+                '<div style="font-size:0.65rem;color:var(--text-secondary);margin-top:3px">' +
+                'Start = geplanter Einschaltzeitpunkt (Ziel minus Heizzeit und Mittagsstromtief) &middot; ' +
+                'Mittagsstromtief = gelernte Stunden mit hohem Haushaltsstrom (Kochen), ' +
+                'die nicht als Heizzeit z&auml;hlen &middot; ' +
+                'Puffer = Reserve bis zum Ziel nach Abzug des 0,5-h-Sicherheitspuffers (negativ = zu sp&auml;t)</div></div>';
+        }
+
+        // Geschwister zu setText, gleiche Begruendung: ein null-Element
+        // waere sonst ein TypeError mitten in einer Aktualisierung.
+        function setClass(id, wert) {
+            const el = document.getElementById(id);
+            if (!el) return false;
+            el.className = wert;
+            return true;
+        }
+
+        // Fuegt einen Knoten hinter einem vorhandenen Element ein.
+        function insertAfter(id, knoten) {
+            const el = document.getElementById(id);
+            if (!el) return false;
+            el.after(knoten);
+            return true;
+        }
+
+        // setzt den Grundaufbau der App. Bricht renderApp() hier ab, wird
+        // ueberhaupt nichts gerendert - deshalb der Hinweis statt eines
+        // stillen Abbruchs.
+        function setAppHtml(html) {
+            const el = document.getElementById('app');
+            if (!el) {
+                console.error('renderApp: Container #app nicht gefunden');
+                // Auch ins Steuerungs-Log (1.10.29): ohne #app bleibt die
+                // ganze Seite leer - das darf nicht nur in der Konsole stehen.
+                meldeAnServer('renderApp: Container #app nicht gefunden', 'ui');
+                return false;
+            }
+            el.innerHTML = html;
+            return true;
+        }
+
+        function apiHeaders(extra = {}) {
+            // Der Key wird grundsaetzlich an JEDEN API-Aufruf mitgeschickt.
+            // Serverseitig ist er fuer die schreibenden Routen (/config,
+            // /command, /control) und - seit dem Security-Audit 11/2026 - auch
+            // fuer /errors und die /debug/*-Endpunkte Pflicht (api.py:
+            // _check_api_key). Offen bleiben nur die Leserouten /status,
+            // /health, /history und /analysis.
+            // Durch das mitschleusen bleibt die WebApp aber konsistent und
+            // funktionsfaehig, falls eine Leseroute spaeter geschuetzt wird.
+            const headers = Object.assign({}, extra);
+            const key = localStorage.getItem('wp_api_key');
+            if (key) headers['X-API-Key'] = key;
+            return headers;
+        }
+
+        async function responseError(response, fallback) {
+            try {
+                const body = await response.json();
+                return body.detail || body.message || fallback;
+            } catch (_parseError) {
+                return fallback;
+            }
+        }
+
+        let statusData = null;
+        let healthData = null;
+        let analysisData = null;
+        let healthLastCheckedAt = 0;
+        let analysisLastCheckedAt = 0;
+        let statusPollTimer = null;
+        // Zeitpunkt, seit dem der Tab versteckt ist (fuer HIDDEN_STOP_AFTER_MS).
+        let hiddenSince = null;
+        let chart = null;
+        let temperatureHistory = { timestamps: [], oben: [], mittig: [], unten: [], verdampfer: [], sollwerte: [] };
+        const MAX_DATA_POINTS = 120;
+        let currentHistoryHours = 24;
+        let isLoadingHistory = false;
+        let historyAbortController = null;
+        let statusRequestActive = false;
+        let statusAbortController = null;
+        let healthRequestActive = false;
+        let analysisRequestActive = false;
+        let analysisPollTimer = null;
+
+        function formatAge(seconds) {
+            if (!Number.isFinite(seconds)) return NO_DATA;
+            if (seconds < 60) return `vor ${Math.round(seconds)} s`;
+            if (seconds < 3600) return `vor ${Math.round(seconds / 60)} min`;
+            return `vor ${(seconds / 3600).toFixed(1)} h`;
+        }
+
+        function updateHealthBadge() {
+            const el = document.getElementById('header-health');
+            if (!el) return;
+            if (!healthData) {
+                el.style.display = 'none';
+                updateAntwortzeitBadge();
+                return;
+            }
+            // Die SD-Karte traegt die gesamte Historie. Faellt sie aus, ist
+            // das Wichtigste weg - das muss man sehen, auch wenn die
+            // Steuerung selbst noch laeuft.
+            const sd = healthData.sd_karte;
+            const sdProblem = sd && sd.sd_ok === false;
+            const healthy = healthData.status === 'ok' && !sdProblem;
+            if (sdProblem) {
+                el.textContent = 'SD-Karte prüfen!';
+                el.className = 'status-badge badge-danger';
+                el.title = (sd.hinweise || []).join(' | ');
+            } else {
+                el.textContent = healthy ? 'Steuerung ok' : 'Steuerung eingeschränkt';
+                el.className = 'status-badge ' + (healthy ? 'badge-compressor' : 'badge-compressor off');
+                el.title = '';
+            }
+            el.style.display = '';
+            updateAntwortzeitBadge();
+        }
+
+        // Backlog-Punkt 2: P95-Antwortzeit des /status sichtbar machen, damit
+        // "langsam" VOR dem Timeout auffaellt. Einordnung:
+        //   gruen  < Warnschwelle (z. B. 3 s)
+        //   gelb   Warnschwelle <= p95 < Timeout (z. B. 12 s)
+        //   rot    p95 >= Timeout (die WebApp wuerde abbrechen)
+        function updateAntwortzeitBadge() {
+            const el = document.getElementById('header-antwortzeit');
+            if (!el) return;
+            const az = healthData && healthData.status_antwortzeit;
+            if (!az || !az.messungen || az.p95_ms === null || az.p95_ms === undefined) {
+                el.style.display = 'none';
+                return;
+            }
+            const p95 = az.p95_ms;
+            const warn = az.warnschwelle_ms || 3000;
+            const timeout = az.timeout_ms || 12000;
+            let klass = 'badge-compressor';
+            let text = '⚡ P95 ' + Math.round(p95) + ' ms';
+            if (p95 >= timeout) {
+                klass = 'badge-danger';
+                text = '⚡ P95 ' + Math.round(p95) + ' ms (Timeout)';
+            } else if (p95 >= warn) {
+                klass = 'badge-night';
+                text = '⚡ P95 ' + Math.round(p95) + ' ms (langsam)';
+            }
+            el.textContent = text;
+            el.className = 'status-badge ' + klass;
+            el.title = 'Status-Antwortzeit: P95 ' + Math.round(p95) + ' ms, Max '
+                + Math.round(az.max_ms) + ' ms, ' + az.messungen + ' Messungen '
+                + '(Warnschwelle ' + Math.round(warn) + ' ms, Timeout '
+                + Math.round(timeout) + ' ms)';
+            el.style.display = '';
+        }
+
+        // --- Fehleranzeige -----------------------------------------------------
+        // Letzter Fehler mit Zeitstempel sowie Historie auf Knopfdruck.
+        // Wird zusammen mit dem Health-Polling aktualisiert, damit das
+        // 5-Sekunden-Status-Polling nicht zusaetzlich belastet wird.
+        const ERROR_INTERVAL_MS = 60000;
+        let errorRequestActive = false;
+        let errorLastCheckedAt = 0;
+        let errorData = null;
+        const ERROR_STUFE_BADGE = {
+            'kritisch': 'badge badge-danger',
+            'fehler': 'badge badge-danger',
+            'warnung': 'badge badge-warning',
+            'info': 'badge badge-info',
+        };
+
+        function formatErrorTime(iso) {
+            if (!iso) return NO_DATA;
+            const d = new Date(iso);
+            if (isNaN(d.getTime())) return String(iso);
+            const pad = (n) => String(n).padStart(2, '0');
+            const heute = new Date();
+            const gleichTag = d.toDateString() === heute.toDateString();
+            const zeit = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+            if (gleichTag) return 'heute ' + zeit;
+            return pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + zeit;
+        }
+
+        function updateLastErrorCard() {
+            const txt = document.getElementById('last-error-text');
+            const zeit = document.getElementById('last-error-time');
+            const stufe = document.getElementById('last-error-level');
+            const anzahl = document.getElementById('error-count-24h');
+            if (!txt || !zeit || !stufe || !anzahl) return;
+
+            if (errorData === null) { txt.textContent = 'Lade …'; return; }
+            if (errorData.error) {
+                txt.textContent = 'Fehlerhistorie nicht abrufbar';
+                zeit.textContent = NO_DATA;
+                stufe.textContent = NO_DATA;
+                stufe.className = 'info-value';
+                anzahl.textContent = NO_DATA;
+                return;
+            }
+            const letzter = errorData.letzter_fehler;
+            if (!letzter) {
+                txt.textContent = 'Keine Fehler im Log';
+                zeit.textContent = NO_DATA;
+                stufe.textContent = '✓';
+                stufe.className = 'info-value badge badge-compressor';
+                anzahl.textContent = '0';
+                return;
+            }
+            txt.textContent = letzter.message;
+            zeit.textContent = formatErrorTime(letzter.timestamp);
+            stufe.textContent = (letzter.stufe || '').toUpperCase();
+            stufe.className = 'info-value ' + (ERROR_STUFE_BADGE[letzter.stufe] || 'badge badge-info');
+            // Zaehler der letzten 24 h aus der gelieferten Historie ableiten.
+            // ACHTUNG: Der Endpunkt liest aus RAM-Schutzgruenden nur einen
+            // Log-Tail (api.py: "vollstaendig": False). Der Zaehler kann daher
+            // zu niedrig sein. Statt eine scheinbar vollstaendige Zahl zu
+            // zeigen, wird die Abweichung direkt am Wert ausgewiesen.
+            const grenze = Date.now() - 24 * 3600 * 1000;
+            const letzte24 = (errorData.eintraege || []).filter((e) => {
+                const d = new Date(e.timestamp);
+                return !isNaN(d.getTime()) && d.getTime() >= grenze;
+            });
+            const nurTail = errorData.vollstaendig === false;
+            // Deckt der Tail den ganzen Tag ab? Sonst ist der Wert zwingend
+            // ein Untergrenz und wird als solcher gekennzeichnet.
+            const reicht = errorData.zeitraum_von
+                ? (new Date(errorData.zeitraum_von).getTime() <= grenze)
+                : false;
+            anzahl.textContent = String(letzte24.length)
+                + (nurTail ? (reicht ? ' (Log-Tail)' : ' mind. (Log-Tail)') : '');
+            anzahl.title = nurTail
+                ? 'Aus Log-Tail gezaehlt, nicht die vollstaendige 24-h-Historie: '
+                  + 'oeffne die Fehlerhistorie fuer Details.'
+                : 'Fehler der letzten 24 Stunden';
+        }
+
+        function renderErrorHistory() {
+            const liste = document.getElementById('error-history-list');
+            const quelle = document.getElementById('error-history-source');
+            if (!liste) return;
+            if (!errorData || errorData.error) {
+                // SICHERHEIT: keine innerHTML-Zusammensetzung. errorData.error
+                // stammt aus der Fehler-API bzw. dem HTTP-Body und ist
+                // fremder Text - mit innerHTML koennte eine Meldung wie
+                // '<img src=x onerror=...>' Skriptcode einschleusen. Der Rest
+                // der Datei setzt Fehlertexte bereits korrekt per textContent.
+                const fehlerzeile = document.createElement('div');
+                fehlerzeile.className = 'info-row';
+                const fehlerwert = document.createElement('span');
+                fehlerwert.className = 'info-value';
+                fehlerwert.textContent = (errorData && errorData.error)
+                    ? errorData.error : 'Lade …';
+                fehlerzeile.appendChild(fehlerwert);
+                liste.replaceChildren(fehlerzeile);
+                return;
+            }
+            if (quelle) quelle.textContent = errorData.quelle || NO_DATA;
+            const eintraege = errorData.eintraege || [];
+            const von = document.getElementById('error-history-range');
+            if (von) {
+                // Es wird nur ein Tail des Logs gelesen (RAM-Schutz). Der
+                // abgedeckte Zeitraum wird offen ausgewiesen, statt eine
+                // vollstaendige Historie vorzutaeuschen.
+                if (errorData.zeitraum_von) {
+                    von.textContent = formatErrorTime(errorData.zeitraum_von)
+                        + ' – ' + formatErrorTime(errorData.zeitraum_bis)
+                        + (errorData.vollstaendig ? '' : ' (Log-Tail)');
+                } else {
+                    von.textContent = NO_DATA;
+                }
+            }
+            if (!eintraege.length) {
+                const leerzeile = document.createElement('div');
+                leerzeile.className = 'info-row';
+                const wert = document.createElement('span');
+                wert.className = 'info-value';
+                wert.textContent = 'Keine Fehler ab Stufe WARNING gefunden.';
+                leerzeile.appendChild(wert);
+                liste.replaceChildren(leerzeile);
+                return;
+            }
+            // textContent statt innerHTML fuer den Text, damit Logeintrae
+            // aus externen Quellen kein HTML einschleusen koennen.
+            liste.textContent = '';
+            eintraege.forEach((e) => {
+                const zeile = document.createElement('div');
+                zeile.className = 'info-row';
+                zeile.style.alignItems = 'flex-start';
+
+                const zeitEl = document.createElement('span');
+                zeitEl.className = 'info-label';
+                zeitEl.style.minWidth = '128px';
+                zeitEl.style.whiteSpace = 'nowrap';
+                zeitEl.textContent = formatErrorTime(e.timestamp);
+
+                const badge = document.createElement('span');
+                badge.className = ERROR_STUFE_BADGE[e.stufe] || 'badge badge-info';
+                badge.style.minWidth = '86px';
+                badge.style.textAlign = 'center';
+                badge.textContent = (e.stufe || '').toUpperCase();
+
+                const text = document.createElement('span');
+                text.className = 'info-value';
+                text.style.wordBreak = 'break-word';
+                text.style.whiteSpace = 'normal';
+                text.textContent = e.message || NO_DATA;
+
+                zeile.appendChild(zeitEl);
+                zeile.appendChild(badge);
+                zeile.appendChild(text);
+                liste.appendChild(zeile);
+            });
+        }
+
+        async function fetchErrors(force = false) {
+            if (errorRequestActive) return;
+            if (!force && (Date.now() - errorLastCheckedAt < ERROR_INTERVAL_MS)) return;
+            errorRequestActive = true;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+            const histo = document.getElementById('card-error-history');
+            const offen = histo && histo.style.display !== 'none';
+            try {
+                const limitSel = document.getElementById('error-history-limit');
+                const limit = (offen && limitSel) ? limitSel.value : '100';
+                const response = await fetch(`${API_BASE}/errors?limit=${limit}&ts=${Date.now()}`, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                    headers: apiHeaders()
+                });
+                if (!response.ok) throw new Error(await responseError(response, 'Fehler-API ' + response.status));
+                errorData = await response.json();
+                errorLastCheckedAt = Date.now();
+                updateLastErrorCard();
+                if (offen) renderErrorHistory();
+            } catch (error) {
+                const fehlerText = error.name === 'AbortError'
+                    ? 'Zeitüberschreitung' : (error.message || 'unbekannt');
+                errorData = { error: fehlerText };
+                updateLastErrorCard();
+                // Auch ins Steuerungs-Log (1.10.29): Die Karte zeigt den
+                // Fehler nur dem, der gerade hinschaut - die Fehler-API ist
+                // aber genau das Werkzeug, mit dem man Problemen nachgeht.
+                meldeAnServer('Fehler-API: ' + fehlerText, 'errors');
+            } finally {
+                clearTimeout(timeoutId);
+                errorRequestActive = false;
+            }
+        }
+
+        function toggleErrorHistory(anzeigen) {
+            const karte = document.getElementById('card-error-history');
+            if (!karte) return;
+            const soll = anzeigen !== undefined
+                ? anzeigen : karte.style.display === 'none';
+            karte.style.display = soll ? 'block' : 'none';
+            if (soll) {
+                fetchErrors(true).then(renderErrorHistory);
+                karte.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
+
+        async function fetchHealth(force = false) {
+            if (!force && (healthRequestActive || Date.now() - healthLastCheckedAt < HEALTH_INTERVAL_MS)) return;
+            healthRequestActive = true;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+            try {
+                const response = await fetch(`${API_BASE}/health?ts=${Date.now()}`, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                    headers: apiHeaders()
+                });
+                if (!response.ok) throw new Error(await responseError(response, 'Health API Fehler ' + response.status));
+                healthData = await response.json();
+                healthLastCheckedAt = Date.now();
+                updateHealthBadge();
+                updateConnectionStatus(true);
+            } catch (error) {
+                const fehlerText = error.name === 'AbortError'
+                    ? 'Health-API Zeitüberschreitung' : (error.message || 'Health unbekannt');
+                healthData = { status: 'degraded', error: fehlerText };
+                updateHealthBadge();
+                // Ins Steuerungs-Log (1.10.29): Ein nicht erreichbarer
+                // Health-Endpunkt ist ein Betriebsproblem, kein reines
+                // Anzeigedetail.
+                meldeAnServer('Health-API: ' + fehlerText, 'health');
+            } finally {
+                clearTimeout(timeoutId);
+                healthRequestActive = false;
+            }
+        }
+
+        async function fetchAnalysis(force = false) {
+            if (analysisRequestActive) return;
+            if (!force && (Date.now() - analysisLastCheckedAt < ANALYSIS_INTERVAL_MS)) return;
+            analysisRequestActive = true;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), ANALYSIS_TIMEOUT_MS);
+            try {
+                const response = await fetch(`${API_BASE}/analysis/quality?ts=${Date.now()}`, {
+                    signal: controller.signal, cache: 'no-store', headers: apiHeaders()
+                });
+                if (!response.ok) throw new Error(await responseError(response, 'Analyse nicht verfügbar'));
+                analysisData = await response.json();
+                analysisLastCheckedAt = Date.now();
+                updateAnalysisCard();
+            } catch (error) {
+                analysisData = null;
+                const fehlerText = error.name === 'AbortError'
+                    ? 'Analyse-Zeitüberschreitung' : (error.message || 'Analyse nicht verfügbar');
+                updateAnalysisCard(fehlerText);
+                // Ins Steuerungs-Log (1.10.29) - AUSSER 404: ein fehlender
+                // Bericht ist kein Fehler der Steuerung, sondern heisst nur,
+                // dass `wp-analyse.timer` noch nicht gelaufen ist.
+                if (!/404/.test(fehlerText)) {
+                    meldeAnServer('Analyse: ' + fehlerText, 'analyse');
+                }
+            } finally {
+                clearTimeout(timeoutId);
+                analysisRequestActive = false;
+            }
+        }
+
+        function updateAnalysisCard(errorText = '') {
+            // setText statt direktem Zugriff: fehlt eines der Elemente, waere
+            // der direkte Zugriff ein TypeError auf null - und der wuerde die
+            // Aktualisierung der Karte abbrechen.
+            if (!document.getElementById('analysis-quality-card')) return;
+            if (errorText) {
+                setText('analysis-quality-status', 'Nicht verfügbar');
+                // BUGFIX (22.10.2026): Der Analyse-Bericht entsteht erst
+                // durch den Timer `wp-analyse.timer` (taeglich 04:30). Fehlt
+                // die Datei, ist das kein Fehler der Steuerung, sondern der
+                // Timer laeuft nicht (bzw. wurde noch nie ausgefuehrt).
+                // Die nackte Meldung "Nicht verfuegbar" liest sich wie ein
+                // Ausfall - der Betreiber soll den Grund kennen.
+                setText('analysis-quality-generated',
+                    /404/.test(errorText)
+                    ? 'Bericht noch nicht erzeugt - der Analyse-Timer (wp-analyse.timer) laeuft taeglich 04:30. Einmalig starten: sudo systemctl start wp-analyse.service'
+                    : errorText);
+                setText('analysis-quality-summary', NO_DATA);
+                setText('analysis-quality-scenarios', NO_DATA);
+                setText('analysis-quality-revision', NO_DATA);
+                return;
+            }
+            if (!analysisData) {
+                setText('analysis-quality-status', 'Noch kein Bericht');
+                setText('analysis-quality-generated', NO_DATA);
+                setText('analysis-quality-summary', NO_DATA);
+                setText('analysis-quality-scenarios', NO_DATA);
+                setText('analysis-quality-revision', NO_DATA);
+                return;
+            }
+            const report = analysisData;
+            const sum = report.summary || {};
+            setText('analysis-quality-status', report.status === 'ok' ? 'OK' : 'Eingeschränkt');
+            setText('analysis-quality-generated', report.generated_at || NO_DATA);
+            setText('analysis-quality-summary', `${sum.cycles ?? 0} Zyklen · ${sum.decisions ?? 0} Entscheidungen · ${sum.invalid_rows ?? 0} ungültige Zeilen`);
+            const scenario = report.scenarios || {};
+            setText('analysis-quality-scenarios', Object.entries(scenario).map(([k, v]) => `${k}: ${v}`).join(' · ') || 'Keine Szenarien erkannt');
+            setText('analysis-quality-revision', report.git_revision || 'unbekannt');
+        }
+
+        function showOfflineState(online = navigator.onLine) {
+            if (!online) {
+                updateConnectionStatus(false);
+                const errorPanel = document.getElementById('error-panel');
+                const errorMsg = document.getElementById('error-message');
+                if (errorPanel && errorMsg) {
+                    errorMsg.textContent = 'Offline – die WebApp versucht automatisch erneut zu verbinden.';
+                    errorPanel.style.display = 'block';
+                }
+            }
+        }
+
+        async function fetchStatus() {
+            if (statusRequestActive) return;
+            statusRequestActive = true;
+            const errorPanel = document.getElementById('error-panel');
+            const errorMsg = document.getElementById('error-message');
+            const controller = new AbortController();
+            statusAbortController = controller;
+            const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+
+            try {
+                const response = await fetch(`${API_BASE}/status?ts=${Date.now()}`, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                    headers: apiHeaders()
+                });
+                if (!response.ok) {
+                    throw new Error(await responseError(response, 'API-Fehler ' + response.status));
+                }
+
+                statusData = await response.json();
+
+                // Nur beim ersten Mal oder wenn die Struktur sich aendert
+                if (!document.getElementById('compressor-card')) {
+                    renderApp();
+                    // Nach dem ersten Rendering auch die dynamischen Werte befuellen.
+                    updateValues();
+                } else {
+                    updateValues();
+                    updateSollwertLabel();
+                    highlightActiveSensor();
+                }
+
+                updateHeader();
+                updateQuickStatus();
+                fetchHealth();
+                fetchAnalysis();
+                fetchErrors();
+                updateConnectionStatus(true);
+                if (errorPanel && errorMsg) {
+                    errorPanel.style.display = 'none';
+                    errorMsg.textContent = '';
+                }
+            } catch (error) {
+                // Kein zweites "Statusabruf" im Text: Leiste und Logzeile
+                // setzen das Praefix selbst ("Statusabruf: ...").
+                const fehlerText = error.name === 'AbortError'
+                    ? 'Zeitüberschreitung'
+                    : (error.message || 'Unbekannter Fehler');
+                if (error.name !== 'AbortError') {
+                    console.error('Fehler beim Abrufen der Daten:', error);
+                }
+                // Auch sichtbar machen: Hier landet AUCH ein Fehler aus
+                // renderApp()/updateValues() - dann sind die Daten da, die
+                // Anzeige bleibt aber leer.
+                zeigeJsFehler('Statusabruf: ' + fehlerText, 'status');
+                updateConnectionStatus(false);
+                if (errorPanel && errorMsg) {
+                    errorMsg.textContent = fehlerText;
+                    errorPanel.style.display = 'block';
+                }
+            } finally {
+                clearTimeout(timeoutId);
+                statusRequestActive = false;
+                if (statusAbortController === controller) statusAbortController = null;
+            }
+        }
+
+                async function loadHistory(hours) {
+            // Kein Return bei laufendem Request: der Nutzer koennte sonst
+            // kein anderes Zeitfenster waehlen, waehrend die Historie laedt.
+            // Stattdessen wird der laufende Request verworfen und der neue
+            // gewinnt - das ist die erwartete Bedienung.
+            if (historyAbortController) {
+                historyAbortController.abort();
+                historyAbortController = null;
+            }
+            isLoadingHistory = true;
+            currentHistoryHours = hours;
+
+            // Buttons aktualisieren
+            document.querySelectorAll('.time-btn').forEach(btn => {
+                btn.classList.toggle('active', parseInt(btn.dataset.hours) === hours);
+            });
+
+            // Vorhandenen Chart zerstoeren (wichtig: Daten-Reset kommt danach)
+            if (chart) {
+                chart.destroy();
+                chart = null;
+            }
+
+            const controller = new AbortController();
+            historyAbortController = controller;
+            // timeoutId ausserhalb des try deklarieren: der finally-Block
+            // muss ihn auch dann erreichen, wenn der Request vor dem
+            // setTimeout scheitert (z.B. bei einem Abbruch durch den
+            // Nutzer). Sonst wirft der finally-Block selbst.
+            let timeoutId = null;
+            try {
+                // Ohne Timeout haengt der Request auf einem ausgelasteten Pi
+                // endlos: die Historie bliebe leer und der Spinner drehte
+                // unbegrenzt. 20 s reichen auf dem Pi fuer 100.000
+                // CSV-Zeilen (7-Tage-Fenster) bei normaler, aber langsamer
+                // SD-Karte.
+                timeoutId = setTimeout(() => controller.abort(), HISTORY_TIMEOUT_MS);
+                const response = await fetch(`${API_BASE}/history?hours=${hours}&v=${Date.now()}`, {
+                    cache: 'no-store',
+                    signal: controller.signal,
+                    headers: apiHeaders()
+                });
+                if (!response.ok) {
+                    throw new Error(await responseError(response, 'History API Fehler ' + response.status));
+                }
+                const historyData = await response.json();
+                const quality = historyData.quality || {};
+                const qualityEl = document.getElementById('history-quality');
+                if (qualityEl) {
+                    qualityEl.textContent = quality.partial
+                        ? 'Historie teilweise verfügbar · ' + (quality.returned_hours ?? 0) + ' h' + (quality.stale_end_s ? ' · Datenende vor ' + formatAge(quality.stale_end_s) : '') + ' · ' + (quality.sampling_seconds ?? 0) + ' s je Punkt'
+                        : (quality.sampling_seconds ? 'Historie vollständig · ' + quality.sampling_seconds + ' s je Punkt' : '');
+                }
+
+                // Historische Daten laden
+                temperatureHistory = {
+                    timestamps: [],
+                    oben: [],
+                    mittig: [],
+                    unten: [],
+                    verdampfer: [],
+                    sollwerte: [],
+                    regelIdx: [],
+                    regelFarben: [],
+                    regelTooltip: [],
+                    regelOverride: []
+                };
+
+                // Regel-Historie parallel laden (fuer Overlay)
+                let regelnDaten = [];
+                try {
+                    const respR = await fetch(`${API_BASE}/history/regeln?hours=${hours}&limit=1000&v=${Date.now()}`, {
+                        headers: apiHeaders(),
+                        cache: 'no-store'
+                    });
+                    if (!respR.ok) {
+                        throw new Error(await responseError(respR, 'Regelhistorie nicht verfügbar'));
+                    }
+                    {
+                        const jd = await respR.json();
+                        regelnDaten = (jd.data || []).sort((a, b) => {
+                            const ta = new Date(a.timestamp).getTime();
+                            const tb = new Date(b.timestamp).getTime();
+                            return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+                        });
+                    }
+                } catch (e) { console.warn('Regel-Historie nicht verfuegbar:', e); }
+
+                const namenZuIdx = new Map();
+                const idxZuFarbe = [];
+                function regelFarbe(name) {
+                    if (name === 'Keine' || !name) return 'rgba(128,128,128,0.15)';
+                    let h = 0;
+                    for (let i = 0; i < name.length; i++) { h = (h * 31 + name.charCodeAt(i)) % 360; }
+                    return 'hsla(' + h + ',70%,55%,0.35)';
+                }
+
+                historyData.data.forEach(point => {
+                    const timestamp = new Date(point.timestamp);
+                    const timeStr = hours <= 24
+                        ? timestamp.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+                        : timestamp.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' +
+                          timestamp.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+
+                    temperatureHistory.timestamps.push(timeStr);
+                    temperatureHistory.oben.push(point.t_oben);
+                    temperatureHistory.mittig.push(point.t_mittig);
+                    temperatureHistory.unten.push(point.t_unten);
+                    temperatureHistory.verdampfer.push(point.t_verd);
+                    // Sollwerte direkt aus CSV (Einschaltpunkt-Spalte)
+                    temperatureHistory.sollwerte.push(point.einschaltpunkt);
+                });
+
+                // Regelverlauf auf die Temperatur-Timestamps abbilden:
+                // je Punkt die zuletzt bekannte gewinnende Regel.
+                let zeigerR = 0;
+                let letzteRegel = 'Keine';
+                let letzteOverride = null;
+                const parseTs = (s) => new Date(s).getTime();
+                historyData.data.forEach(point => {
+                    const tsPunkt = parseTs(point.timestamp);
+                    while (zeigerR < regelnDaten.length &&
+                           parseTs(regelnDaten[zeigerR].timestamp) <= tsPunkt) {
+                        letzteRegel = regelnDaten[zeigerR].regel;
+                        letzteOverride = regelnDaten[zeigerR].handlung_override || null;
+                        zeigerR++;
+                    }
+                    if (!namenZuIdx.has(letzteRegel)) {
+                        namenZuIdx.set(letzteRegel, namenZuIdx.size);
+                    }
+                    temperatureHistory.regelIdx.push(namenZuIdx.get(letzteRegel));
+                    temperatureHistory.regelFarben.push(regelFarbe(letzteRegel));
+                    temperatureHistory.regelTooltip.push(letzteRegel);
+                    // Override-Hinweis (A2): nennt den Grund, wenn die Handlung
+                    // von der Regel-Empfehlung abwich (Mindestlaufzeit/-pause,
+                    // Debounce, Sicherheit) - statt eines widerspruechlichen
+                    // "-> AUS" bei laufender WP.
+                    temperatureHistory.regelOverride.push(letzteOverride);
+                });
+                window._regelnLegende = Array.from(namenZuIdx.keys());
+
+                // Chart mit den geladenen Daten neu erstellen
+                createChart();
+                updateSollwertLabel();
+                highlightActiveSensor();
+            } catch (error) {
+                // Ein abgebrochener Request ist kein Fehler: der Nutzer hat
+                // ein anderes Zeitfenster gewaehlt, dessen Request laeuft
+                // bereits. Da darf kein leerer Chart den gerade geladenen
+                // ueberschreiben.
+                if (error.name !== 'AbortError') {
+                    console.error('Fehler beim Laden der Historie:', error);
+                    // Sichtbar UND ins Steuerungs-Log (1.10.29): Ohne die
+                    // Historie bleibt der Verlauf leer - das sieht wie "keine
+                    // Daten" aus, obwohl /status Werte liefert.
+                    zeigeJsFehler('Historie: ' + (error.message || 'unbekannter Fehler'), 'historie');
+                    // Fallback: leeren Chart erstellen falls API fehlschlaegt
+                    if (!chart) createChart();
+                }
+            } finally {
+                clearTimeout(timeoutId);
+                isLoadingHistory = false;
+                if (historyAbortController === controller) historyAbortController = null;
+            }
+        }
+
+                function updateSollwertLabel() {
+            if (!statusData || !chart) return;
+            const mode = statusData.mode;
+            const sensorName = mode.active_rule_sensor || '?';
+            chart.data.datasets[4].label = 'Einschaltpunkt (' + sensorName + ')';
+            chart.update('none');
+        }
+
+        function highlightActiveSensor() {
+            if (!statusData || !chart) return;
+            const activeSensor = (statusData.mode.active_rule_sensor || '').toLowerCase();
+            const sensorMap = { 'oben': 0, 'mittig': 1, 'mitte': 1, 'unten': 2 };
+            const sensorColors = { 'oben': '#00d4ff', 'mittig': '#51cf66', 'mitte': '#51cf66', 'unten': '#ffa94d' };
+            const sensorColorsBright = { 'oben': '#33e0ff', 'mittig': '#7adf85', 'mitte': '#7adf85', 'unten': '#ffb870' };
+
+            // Alle Boiler-Sensoren zuruecksetzen (gedimmt)
+            for (let i = 0; i <= 2; i++) {
+                chart.data.datasets[i].borderWidth = 1.5;
+                chart.data.datasets[i].pointRadius = 0;
+                chart.data.datasets[i].borderColor = Object.values(sensorColors)[i];
+                chart.data.datasets[i].order = 2;
+            }
+
+            // Aktiven Sensor hervorheben (dick, leuchtend, in front)
+            const idx = sensorMap[activeSensor];
+            if (idx !== undefined) {
+                chart.data.datasets[idx].borderWidth = 3;
+                chart.data.datasets[idx].borderColor = sensorColorsBright[activeSensor];
+                chart.data.datasets[idx].order = 1;
+            } else {
+                for (let i = 0; i <= 2; i++) {
+                    chart.data.datasets[i].borderWidth = 2;
+                }
+            }
+
+            chart.update('none');
+        }
+
+                function updateChartSollwert() {
+                    // Sollwerte kommen jetzt direkt aus der CSV - nichts zu tun
+                    // Label wird in updateSollwertLabel() gesetzt
+                }
+
+                function addToHistory(temps) {
+            if (currentHistoryHours > 2) return;  // Nur im Live-Modus
+
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString('de-DE', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit'
+            });
+
+            const sollwert = statusData?.setpoints?.einschaltpunkt ?? null;
+
+            temperatureHistory.timestamps.push(timeStr);
+            temperatureHistory.oben.push(temps.oben);
+            temperatureHistory.mittig.push(temps.mittig);
+            temperatureHistory.unten.push(temps.unten);
+            temperatureHistory.verdampfer.push(temps.verdampfer);
+            temperatureHistory.sollwerte.push(sollwert);
+
+            // Nur die letzten MAX_DATA_POINTS behalten
+            if (temperatureHistory.timestamps.length > MAX_DATA_POINTS) {
+                temperatureHistory.timestamps.shift();
+                temperatureHistory.oben.shift();
+                temperatureHistory.mittig.shift();
+                temperatureHistory.unten.shift();
+                temperatureHistory.verdampfer.shift();
+                temperatureHistory.sollwerte.shift();
+            }
+
+            if (chart) {
+                updateChart();
+            }
+        }
+
+                function getBoilerRange() {
+                    let min = Infinity, max = -Infinity;
+                    const series = [temperatureHistory.oben, temperatureHistory.mittig, temperatureHistory.unten];
+                    series.forEach(arr => {
+                        arr.forEach(v => {
+                            if (v !== null && v !== undefined && !isNaN(v)) { min = Math.min(min, v); max = Math.max(max, v); }
+                        });
+                    });
+                    if (min === Infinity) { min = 0; max = 60; }
+                    const pad = Math.max((max - min) * 0.15, 3);
+                    return { min: Math.floor(min - pad), max: Math.ceil(max + pad) };
+                }
+                function getVerdampferRange() {
+                    let min = Infinity, max = -Infinity;
+                    temperatureHistory.verdampfer.forEach(v => {
+                        if (v !== null && v !== undefined && !isNaN(v)) { min = Math.min(min, v); max = Math.max(max, v); }
+                    });
+                    if (min === Infinity) { min = -10; max = 15; }
+                    const pad = Math.max((max - min) * 0.15, 3);
+                    return { min: Math.floor(min - pad), max: Math.ceil(max + pad) };
+                }
+        function showChartUnavailable(text) {
+            const box = document.getElementById('chart-unavailable');
+            if (!box) return;
+            box.textContent = text;
+            box.style.display = '';
+        }
+
+        function hideChartUnavailable() {
+            const box = document.getElementById('chart-unavailable');
+            if (box) box.style.display = 'none';
+        }
+
+        function createChart() {
+                    const ctx = document.getElementById('tempChart');
+                    if (!ctx) return;
+                    // Chart.js kommt vom CDN. Faellt das CDN aus (WLAN/Pi-
+                    // Offline), waere der Chart sonst stillschweigend leer -
+                    // ohne jede Meldung an den Nutzer. Deshalb explizit
+                    // pruefen und sichtbar hinweisen.
+                    if (typeof Chart === 'undefined') {
+                        showChartUnavailable('Chart-Bibliothek nicht geladen '
+                            + '(kein Internet?). Temperaturen und KPI bleiben '
+                            + 'sichtbar, der Temperaturverlauf fehlt.');
+                        return;
+                    }
+                    // Zoom-Plugin registrieren
+                    if (typeof Chart.register === 'function') {
+                        try { Chart.register(chartjsPluginZoom); } catch(e) {}
+                    }
+                    hideChartUnavailable();
+                    if (chart) chart.destroy();
+                    chart = new Chart(ctx, {
+                        type: 'line',
+                        data: {
+                            labels: temperatureHistory.timestamps,
+                            datasets: [
+                                { label: 'Oben', data: temperatureHistory.oben, borderColor: '#00d4ff', borderWidth: 2, pointRadius: 0, tension: 0.3 },
+                                { label: 'Mitte', data: temperatureHistory.mittig, borderColor: '#51cf66', borderWidth: 2, pointRadius: 0, tension: 0.3 },
+                                { label: 'Unten', data: temperatureHistory.unten, borderColor: '#ffa94d', borderWidth: 2, pointRadius: 0, tension: 0.3 },
+                                { label: 'Verdampfer', data: temperatureHistory.verdampfer, borderColor: '#ff6b6b', borderWidth: 2, pointRadius: 0, tension: 0.3, yAxisID: 'y1' },
+                                { label: 'Einschaltpunkt', data: temperatureHistory.sollwerte, borderColor: '#b197fc', borderWidth: 2, borderDash: [8, 4], pointRadius: 0, tension: 0, fill: false, spanGaps: true },
+                                ...(temperatureHistory.regelIdx && temperatureHistory.regelIdx.length ? [{
+                                    label: 'Aktive Regel',
+                                    data: temperatureHistory.regelIdx,
+                                    yAxisID: 'yR',
+                                    stepped: true,
+                                    pointRadius: 0,
+                                    borderWidth: 0,
+                                    fill: true,
+                                    backgroundColor: temperatureHistory.regelFarben,
+                                    tooltipContent: temperatureHistory.regelTooltip,
+                                    tooltipOverride: temperatureHistory.regelOverride
+                                }] : [])
+                            ]
+                        },
+                        options: {
+                            responsive: true, maintainAspectRatio: false,
+                            plugins: {
+                                 zoom: {
+                                            pan: { enabled: true, mode: 'x', threshold: 5 },
+                                            zoom: {
+                                                wheel: { enabled: true, speed: 0.05 },
+                                                pinch: { enabled: true },
+                                                drag: { enabled: true, backgroundColor: 'rgba(0,212,255,0.08)', borderColor: 'rgba(0,212,255,0.4)', borderWidth: 1 },
+                                                mode: 'x'
+                                            }
+                                        },
+                                        legend: { display: true, position: 'top', labels: { color: '#a0a0c0', font: { size: 11 }, usePointStyle: true } },
+                                tooltip: { mode: 'index', intersect: false, backgroundColor: 'rgba(22, 33, 62, 0.95)', titleColor: '#fff', bodyColor: '#a0a0c0', borderColor: 'rgba(0, 212, 255, 0.3)', borderWidth: 1,
+                                    callbacks: {
+                                        label: function(ctx) {
+                                            if (ctx.dataset.label === 'Aktive Regel' && ctx.dataset.tooltipContent) {
+                                                const regel = 'Regel: ' + ctx.dataset.tooltipContent[ctx.dataIndex];
+                                                const ov = ctx.dataset.tooltipOverride
+                                                    ? ctx.dataset.tooltipOverride[ctx.dataIndex] : null;
+                                                return ov ? [regel, '⚠ ' + ov] : regel;
+                                            }
+                                            return ctx.dataset.label + ': ' + ctx.parsed.y;
+                                        }
+                                    }
+                                }
+                            },
+                            scales: {
+                                y: { min: getBoilerRange().min, max: getBoilerRange().max, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#a0a0c0', callback: v => v + ' °C' }, title: { display: true, text: 'Boiler (°C)', color: '#a0a0c0' } },
+                                y1: { position: 'right', min: getVerdampferRange().min, max: getVerdampferRange().max, grid: { display: false }, ticks: { color: '#ff6b6b', callback: v => v + ' °C' }, title: { display: true, text: 'Verdampfer (°C)', color: '#ff6b6b' } },
+                                x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#a0a0c0', maxRotation: 45, minRotation: 45, maxTicksLimit: 20 } },
+                                yR: { display: false, min: 0, beginAtZero: true }
+                            },
+                            interaction: { mode: 'nearest', axis: 'x', intersect: false }
+                        }
+                    });
+                }
+
+                function updateChart() {
+                    if (!chart) return;
+                    chart.data.labels = temperatureHistory.timestamps;
+                    chart.data.datasets[0].data = temperatureHistory.oben;
+                    chart.data.datasets[1].data = temperatureHistory.mittig;
+                    chart.data.datasets[2].data = temperatureHistory.unten;
+                    chart.data.datasets[3].data = temperatureHistory.verdampfer;
+                    chart.data.datasets[4].data = temperatureHistory.sollwerte;
+                    const yR = getBoilerRange();
+                    chart.options.scales.y.min = yR.min;
+                    chart.options.scales.y.max = yR.max;
+                    const y1R = getVerdampferRange();
+                    chart.options.scales.y1.min = y1R.min;
+                    chart.options.scales.y1.max = y1R.max;
+                    chart.update('none');
+                }
+
+                function updateHeader() {
+            if (!statusData) return;
+            const { compressor, mode } = statusData;
+            const isRunning = compressor.status === 'EIN';
+            const hComp = document.getElementById('header-compressor');
+            if (hComp) {
+                hComp.textContent = isRunning ? 'Kompressor EIN' : 'Kompressor AUS';
+                hComp.className = 'status-badge badge-compressor' + (isRunning ? '' : ' off');
+            }
+            const hNight = document.getElementById('header-nightsperre');
+            if (hNight) hNight.style.display = mode.nightsperre_active ? '' : 'none';
+            const hRule = document.getElementById('header-rule');
+            if (hRule) {
+                if (mode.active_rule) { hRule.textContent = mode.active_rule; hRule.style.display = ''; }
+                else { hRule.style.display = 'none'; }
+            }
+        }
+
+        function updateQuickStatus() {
+            if (!statusData) return;
+            const { temperatures, compressor, mode, energy, system } = statusData;
+            const set = (id, value, state = '') => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.textContent = value;
+                el.className = 'quick-status-value' + (state ? ' ' + state : '');
+            };
+            const running = compressor.status === 'EIN';
+            set('quick-compressor', running ? 'EIN' : 'AUS', running ? 'is-on' : 'is-off');
+            set('quick-rule', mode.active_rule || NO_DATA);
+            set('quick-mode', mode.current || 'Normal');
+            set('quick-solar', energy.solar_stale ? 'Daten veraltet'
+                : (isFiniteNumber(energy.pv_generation_w) ? Math.round(Math.max(0, energy.pv_generation_w)) + ' W' : NO_DATA),
+                energy.solar_stale ? 'is-warning' : '');
+            if (healthData && healthData.status !== 'ok') {
+                document.getElementById('connection-status')?.replaceChildren(document.createTextNode('API ok · Steuerung eingeschränkt'));
+            }
+            set('quick-boiler', isFiniteNumber(temperatures.boiler) ? temperatures.boiler.toFixed(1) + ' °C' : NO_DATA);
+            set('quick-soc', isFiniteNumber(energy.soc) ? Math.round(energy.soc) + ' %' : NO_DATA,
+                isFiniteNumber(energy.soc) && energy.soc < 20 ? 'is-warning' : '');
+            set('quick-feedin', isFiniteNumber(energy.feed_in) ? Math.round(energy.feed_in) + ' W' : NO_DATA,
+                isFiniteNumber(energy.feed_in) && energy.feed_in > 0 ? 'is-on' : '');
+            const ageText = Number.isFinite(system.last_update_age_s)
+                ? formatAge(system.last_update_age_s)
+                : (system.last_update || NO_DATA);
+            set('quick-updated', ageText, Number.isFinite(system.last_update_age_s) && system.last_update_age_s > 30 ? 'is-warning' : '');
+        }
+
+        function updateConnectionStatus(connected) {
+            const statusEl = document.getElementById('connection-status');
+            const dotEl = document.querySelector('.status-dot');
+            if (connected) {
+                statusEl.textContent = healthData && healthData.status !== 'ok'
+                    ? 'API ok · Steuerung eingeschränkt'
+                    : 'Verbunden';
+                dotEl.style.background = 'var(--accent-success)';
+            } else {
+                statusEl.textContent = 'Verbindung unterbrochen';
+                dotEl.style.background = 'var(--accent-secondary)';
+            }
+        }
+
+        function showControlFeedback(text, isError = false) {
+            const el = document.getElementById('control-feedback');
+            if (!el) return;
+            el.textContent = text;
+            el.className = 'status-badge ' + (isError ? 'badge-compressor off' : 'badge-info');
+            el.style.display = '';
+            window.clearTimeout(showControlFeedback.timer);
+            showControlFeedback.timer = window.setTimeout(() => { el.style.display = 'none'; }, 8000);
+        }
+
+        async function sendControl(command, params = {}) {
+            try {
+                const response = await fetch(`${API_BASE}/control?ts=${Date.now()}`, {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ command, params })
+                });
+                let result;
+                try {
+                    result = await response.json();
+                } catch (_parseError) {
+                    result = null;
+                }
+                if (!response.ok) {
+                    throw new Error(result?.detail || result?.message || ('API-Fehler ' + response.status));
+                }
+                const beendetDienst = (command === 'notaus' || command === 'notaus_aus');
+                if (beendetDienst) {
+                    const hinweis = command === 'notaus'
+                        ? 'Not-Aus ausgefuehrt. Der Dienst beendet sich, WebApp und Telegram gehen offline. '
+                          + 'Wieder annehmen: systemctl restart wpsteuerung, danach die Sperre loesen.'
+                        : 'Not-Aus geloest, die Steuerung heizt wieder.';
+                    showControlFeedback(hinweis, command !== 'notaus_aus');
+                    if (command === 'notaus') return;
+                } else {
+                    showControlFeedback(result?.status === 'queued'
+                        ? 'Befehl eingereiht, der Main-Loop verarbeitet ihn.'
+                        : 'Befehl angenommen.');
+                }
+                await fetchStatus();
+            } catch (error) {
+                console.error('Fehler beim Senden des Befehls:', error);
+                // Ins Steuerungs-Log (1.10.29): Ein gescheiterter Befehl ist
+                // die wichtigste Fehlerklasse ueberhaupt - der Nutzer denkt,
+                // er haette geschaltet, und es ist nichts passiert.
+                meldeAnServer('Steuerbefehl: ' + (error.message || 'Unbekannter API-Fehler'), 'befehl');
+                showControlFeedback(error.message || 'Unbekannter API-Fehler', true);
+                const errorPanel = document.getElementById('error-panel');
+                const errorMsg = document.getElementById('error-message');
+                if (errorPanel && errorMsg) {
+                    errorMsg.textContent = error.message || 'Unbekannter API-Fehler';
+                    errorPanel.style.display = 'block';
+                }
+            }
+        }
+
+        // Visualisiert SOC und Energiefluss (PV / Hausverbrauch / Netzbezug)
+        // als Balkendiagramm. Rein informativ - die Regel-Engine rechnet
+        // unabhaengig hiervon. Die Balken-Skala ist DYNAMISCH: mindestens
+        // 5000 W Grundskala, wird aber automatisch auf den groessten der
+        // drei Werte hochgezogen (z. B. 13.000 W bei einer 13-kW-PV-Anlage).
+        function updateEnergieBalken(energy) {
+            if (!energy) return;
+
+            // SOC-Balken (0..100 %).
+            const socBalken = document.getElementById('energy-soc-bar');
+            if (socBalken) {
+                const soc = isFiniteNumber(energy.soc) ? Math.max(0, Math.min(100, Number(energy.soc))) : 0;
+                socBalken.style.width = soc.toFixed(1) + '%';
+                socBalken.className = 'temp-bar-fill' + (soc < 20 ? ' is-danger' : (soc < 40 ? ' is-warning' : ''));
+            }
+
+            // Energiefluss-Werte (PV, Hausverbrauch, Netzbezug) zuerst lesen,
+            // damit die Skala aus dem groessten Wert gebildet werden kann.
+            const feed = isFiniteNumber(energy.feed_in) ? Number(energy.feed_in) : 0;
+            const netzbezug = feed < 0 ? Math.abs(feed) : 0;
+            const pvW = isFiniteNumber(energy.pv_generation_w) ? Math.max(0, Number(energy.pv_generation_w)) : 0;
+            const hausW = isFiniteNumber(energy.hausverbrauch_w) ? Math.max(0, Number(energy.hausverbrauch_w)) : 0;
+
+            // Dynamische Skala: mindestens 5000 W, sonst der groesste Wert.
+            const maxW = Math.max(5000, pvW, hausW, netzbezug);
+
+            // Energiefluss-Balken (PV, Hausverbrauch, Netzbezug).
+            const setzeFluss = (id, wert) => {
+                const balken = document.getElementById('energy-flow-' + id);
+                const wertEl = document.getElementById('energy-flow-' + id + '-val');
+                if (!balken) return;
+                const w = isFiniteNumber(wert) ? Math.max(0, Number(wert)) : 0;
+                const pct = Math.max(0, Math.min(100, (w / maxW) * 100));
+                balken.style.width = pct.toFixed(1) + '%';
+                if (wertEl) wertEl.textContent = isFiniteNumber(wert) ? Math.round(wert) + ' W' : NO_DATA;
+            };
+            setzeFluss('pv', energy.pv_generation_w);
+            setzeFluss('haus', energy.hausverbrauch_w);
+            setzeFluss('grid', netzbezug);
+        }
+
+        // Visualisiert den Abstand der Ist-Temperatur zum Einschaltpunkt
+        // als Fortschrittsbalken (0 % = weit weg, 100 % = erreicht) und
+        // zeigt einen kompakten Sollwert-Hinweis ("noch X K bis Einschalten").
+        // Rein informativ - die Regel-Engine rechnet unabhaengig hiervon.
+        function updateTemperaturBalken(temperatures, setpoints) {
+            if (!temperatures) return;
+            const ziel = isFiniteNumber(setpoints?.einschaltpunkt) ? Number(setpoints.einschaltpunkt) : null;
+            const minC = 20.0;   // linke Skala (kalt)
+            const maxC = 65.0;   // rechte Skala (heiss, Legionellen)
+
+            const setzeBalken = (sensorId, istId, wert) => {
+                const balken = document.getElementById('temp-bar-' + sensorId);
+                if (!balken) return;
+                if (!isFiniteNumber(wert)) { balken.style.width = '0%'; return; }
+                // Prozentuale Position auf der Skala (20..65 C).
+                const pct = Math.max(0, Math.min(100, ((wert - minC) / (maxC - minC)) * 100));
+                balken.style.width = pct.toFixed(1) + '%';
+                // Farbe: nah am Ziel -> gruen, darueber -> orange, weit weg -> blau.
+                balken.className = 'temp-bar-fill';
+                if (ziel !== null) {
+                    if (wert >= ziel) balken.classList.add('is-warning');
+                    else if (wert >= ziel - 3.0) balken.classList.add('is-warning');
+                }
+            };
+
+            setzeBalken('oben', 'temp-oben', temperatures.oben);
+            setzeBalken('mittig', 'temp-mittig', temperatures.mittig);
+            setzeBalken('unten', 'temp-unten', temperatures.unten);
+
+            // Sollwert-Hinweis: Abstand des unteren Fuehlers (Regelfuehler)
+            // zum Einschaltpunkt. Nur, wenn beide Werte bekannt sind.
+            const hinweis = document.getElementById('temp-target-hint');
+            if (hinweis) {
+                const unten = temperatures.unten;
+                if (isFiniteNumber(unten) && ziel !== null) {
+                    const delta = ziel - unten;
+                    if (delta <= 0) {
+                        hinweis.textContent = '✓ Einschaltpunkt erreicht (' + ziel.toFixed(1) + ' °C)';
+                        hinweis.style.color = 'var(--accent-success)';
+                    } else {
+                        hinweis.textContent = 'noch ' + delta.toFixed(1) + ' K bis Einschalten (' + ziel.toFixed(1) + ' °C)';
+                        hinweis.style.color = 'var(--text-secondary)';
+                    }
+                } else {
+                    hinweis.textContent = '';
+                }
+            }
+        }
+
+                function updateValues() {
+            if (!statusData) return;
+
+            const { temperatures, compressor, mode, energy, system, setpoints, priority } = statusData;
+            const isRunning = compressor.status === 'EIN';
+
+            // Kompressor
+            // setClass/setText statt direktem Zugriff: fehlt ein Element
+            // (alter Cache, umbenannte id, nicht gerendertes Card), waere der
+            // direkte Zugriff ein TypeError auf null - und der wuerde den Rest
+            // von updateValues abbrechen. Genau so blieb die Anzeige
+            // unvollstaendig, waehrend die Verbindung "verbunden" blieb.
+            setClass('compressor-status', 'badge ' + (isRunning ? 'badge-success' : 'badge-danger'));
+            setText('compressor-status', isRunning ? 'AKTIV' : 'AUS');
+            setText('runtime-today', compressor.runtime_today);
+            const rcr = document.getElementById('runtime-current-row');
+            if (isRunning) {
+                if (!rcr) {
+                    const row = document.createElement('div');
+                    row.className = 'info-row'; row.id = 'runtime-current-row';
+                    // Nur statisches Markup, der Wert kommt per textContent.
+                    const label = document.createElement('span');
+                    label.className = 'info-label';
+                    label.textContent = 'Aktuelle Laufzeit';
+                    const wert = document.createElement('span');
+                    wert.className = 'info-value'; wert.id = 'runtime-current';
+                    wert.textContent = compressor.runtime_current;
+                    row.append(label, wert);
+                    insertAfter('runtime-today-row', row);
+                } else {
+                    setText('runtime-current', compressor.runtime_current);
+                }
+            } else if (rcr) { rcr.remove(); }
+            setClass('compressor-btn', 'btn ' + (isRunning ? 'btn-danger' : 'btn-primary'));
+            setText('compressor-btn', isRunning ? 'Ausschalten' : 'Einschalten');
+            const btn = document.getElementById('compressor-btn');
+            if (btn) btn.onclick = function() { sendControl(isRunning ? 'force_off' : 'force_on'); };
+
+            // Not-Aus: Ausloesen OH Rueckfrage - im Ernstfall darf keine
+            // Bestaetigung den Kompressor weiterlaufen lassen. Das Aufheben
+            // verlangt dagegen eine Rueckfrage, weil es die Sperre entfernt.
+            const notausAktiv = !!(mode && mode.notaus_aktiv);
+            const nb = document.getElementById('notaus-btn');
+            const nr = document.getElementById('notaus-row');
+            const ng = document.getElementById('notaus-reset-group');
+            if (nb) {
+                nb.style.display = notausAktiv ? 'none' : '';
+                nb.onclick = function() { sendControl('notaus', { grund: 'WebApp' }); };
+            }
+            if (nr) {
+                nr.style.display = notausAktiv ? '' : 'none';
+                const ni = document.getElementById('notaus-info');
+                if (ni) {
+                    ni.textContent = (mode.notaus_grund ? mode.notaus_grund : '—')
+                        + (mode.notaus_ts ? ' (' + mode.notaus_ts + ')' : '');
+                }
+            }
+            if (ng) {
+                ng.style.display = notausAktiv ? '' : 'none';
+                const rb = document.getElementById('notaus-reset-btn');
+                if (rb) {
+                    rb.onclick = function() {
+                        if (confirm('Not-Aus aufheben? Die Steuerung heizt wieder.')) {
+                            sendControl('notaus_aus');
+                        }
+                    };
+                }
+            }
+            // Bei gesperrtem Zustand darf der normale Einschaltknopf nicht
+            // als sinnvolle Alternative erscheinen.
+            if (btn) btn.disabled = notausAktiv;
+
+            // Temperaturen
+            setText('temp-boiler', temperatures.boiler?.toFixed(1) || NO_DATA);
+            setText('temp-oben', temperatures.oben?.toFixed(1) || NO_DATA);
+            setText('temp-mittig', temperatures.mittig?.toFixed(1) || NO_DATA);
+            setText('temp-unten', temperatures.unten?.toFixed(1) || NO_DATA);
+            setText('temp-verdampfer', temperatures.verdampfer?.toFixed(1) || NO_DATA);
+            updateTemperaturBalken(temperatures, setpoints);
+
+            // Sollwerte
+            setText('setpoint-ein', setpoints?.einschaltpunkt ?? NO_DATA);
+            setText('setpoint-aus', setpoints?.ausschaltpunkt ?? NO_DATA);
+            setText('setpoint-sicherheit', setpoints?.sicherheits_temp ?? NO_DATA);
+            setText('setpoint-verdampfer', setpoints?.verdampfertemperatur ?? NO_DATA);
+
+            // Aktive Regel
+            const ruleName = mode.active_rule || 'Keine';
+            setText('rule-name', ruleName);
+            setText('rule-requested', mode.requested_rule || '—');
+            setText('rule-source', mode.source_at_start || mode.effective_source || '—');
+            setText('rule-source-current', mode.source_current || mode.effective_source || '—');
+            setText('rule-sensor', mode.active_rule_sensor ? 'Fuehler: ' + mode.active_rule_sensor : '');
+            const rd = document.getElementById('rule-decision');
+            // Normalzustand vs. Stoerung kommt aus der API (`blocking_kind`):
+            // "boiler_bereits_warm" und "boiler_max_erreicht" (planmaessiger
+            // Abschluss bzw. Kuehlphase danach) sind Info, die harte
+            // Boiler-Maximum-Abschaltung bleibt Warnung. Der Code-Vergleich
+            // ist nur noch der Rueckfall fuer aeltere API-Antworten.
+            const bk = mode.blocking_code || '';
+            const bkKind = mode.blocking_kind
+                || (bk === 'boiler_bereits_warm' ? 'info' : 'alarm');
+            if (mode.blocking_reason) {
+                setText('rule-decision', mode.blocking_reason);
+                setClass('rule-decision', bkKind === 'info' ? 'badge badge-info' : 'badge badge-warning');
+            }
+            else if (mode.soll_einschalten) { setText('rule-decision', 'EINSCHALTEN empfohlen'); setClass('rule-decision', 'badge badge-success'); }
+            else { setText('rule-decision', 'AUS - kein Bedarf'); setClass('rule-decision', 'badge badge-danger'); }
+
+                        // Prioritaeten-Regeln aktualisieren (sortiert nach Prioritaet)
+            if (priority && priority.regeln) {
+                const container = document.getElementById('rules-list');
+                if (container) {
+                    const regelnSortiert = priority.regeln.slice().sort(function(a, b) { return b.prio - a.prio; });
+                    container.innerHTML = regelnSortiert.map(function(r, idx) {
+                        const isWinner = ruleName === r.name;
+                        let detail = '';
+                        let etappenHtml = '';
+                        if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
+                        else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
+                        else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
+                        else if (r.typ === 'abweichung') detail = 'Sensor: ' + r.sensor + ' | Soll ' + r.soll + 'C | +' + r.ein + 'K / -' + r.aus + 'K';
+                        else if (r.typ === 'wochenende') detail = 'Aktiv: ' + (r.aktiv ? 'Ja' : 'Nein') + ' | Fruehestens ' + r.fruehestens_uhr + ' Uhr';
+                        else if (r.typ === 'forecast') detail = 'Vorheiz ' + r.vorheiz_c + 'C | max ' + r.max_c + 'C | schlecht<=' + r.schlecht_wmq + ' | gut>=' + r.gut_wmq + ' Wh/qm';
+                        else if (r.typ === 'adaptivepv') detail = 'Basis ' + r.basis_w + 'W | Sensor: ' + r.sensor + ' | max ' + r.max_c + 'C';
+                        else if (r.typ === 'calcstart') {
+                            const calcErg = statusData && statusData.regel_ergebnisse
+                                ? statusData.regel_ergebnisse.find(e => e.name === r.name)
+                                : null;
+                            const calc = calcErg && calcErg.regel_dict;
+                            const planned = calc ? ' | geplant: ' + formatCalcHour(calc.planned_start_hour) : '';
+                            const latest = calc ? ' | spätestens: ' + formatCalcHour(calc.spaetester_start_hour) : '';
+                            const needed = calc && Number.isFinite(Number(calc.hours_needed)) ? ' | Heizzeit: ' + Number(calc.hours_needed).toFixed(1) + ' h' : '';
+                            // Weicht die Zielzeit von der Konfiguration ab, ist es die
+                            // GELERNTE Zapfzeit (z. B. Abend 18:53 statt 17:00).
+                            const zielGelernt = calc && r.ziel_uhr != null
+                                && Math.abs(Number(calc.target_hour) - Number(r.ziel_uhr)) > 0.01;
+                            const zielHinweis = zielGelernt ? ' (gelernt)' : '';
+                            const etappen = calc && Array.isArray(calc.etappen) ? calc.etappen : [];
+                            if (etappen.length) {
+                                // Mehrere Bedarfszeitpunkte (Nutzerentscheidung
+                                // 05.11.2026): der Plan steht in
+                                // regel_dict.etappen - je Etappe Zielzeit,
+                                // berechnete Startzeit (Ziel minus Heizzeit)
+                                // und Restpuffer. Die dringendste Etappe
+                                // bestimmt die aktuelle Entscheidung.
+                                // Nutzerwunsch 09.11.2026: Die BERECHNETE
+                                // Startzeit steht jetzt auch im Detailtext
+                                // ("Mittag Start 10:30 -> 12:00").
+                                // `planned`/`latest` gelten NUR fuer die
+                                // Ein-Ziel-Rechnung und zeigen
+                                // `max(jetzt, ...)` - bei Etappen sind die
+                                // Etappenwerte (Start/spaetestens/Puffer)
+                                // die massgebliche Auskunft.
+                                // BUGFIX 11.11.2026: Der Etappen-Puffer
+                                // enthaelt seit dieser Fassung denselben
+                                // Mittagsstromtief-Aufschlag wie die Entscheidung
+                                // (vorher zeigte er "Puffer 1.4 h", waehrend
+                                // die Regel "ZU SPAET" meldete).
+                                detail = 'Etappen: ' + etappen.map(e => escapeHtml(e.name) + ' Start ' + formatCalcHour(e.start_uhr) +
+                                    ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + ')').join(' &middot; ');
+                                etappenHtml = '<div class="rule-etappen" style="margin-top:4px">' +
+                                    etappen.map(function(e) {
+                                        const puffer = Number(e.puffer_h);
+                                        const pufferTxt = Number.isFinite(puffer)
+                                            ? (puffer >= 0 ? 'Puffer ' + puffer.toFixed(1) + ' h' : 'ZU SP&Auml;T ' + Math.abs(puffer).toFixed(1) + ' h')
+                                            : '';
+                                        const farbe = !Number.isFinite(puffer) ? 'var(--text-secondary)'
+                                            : (puffer < 0 ? '#e57373' : (puffer < 0.5 ? '#ffa726' : '#4caf50'));
+                                        // Mittagsstromtief-Aufschlag offen ausweisen - er
+                                        // steckt im Puffer und erklaert ein "ZU SPAET".
+                                        const dip = Number(e.dip_aufschlag_h);
+                                        const dipTxt = (Number.isFinite(dip) && dip > 0)
+                                            ? ' <span style="color:#ffa726">(Mittagsstromtief' +
+                                              (e.dip_label ? ' ' + escapeHtml(e.dip_label) : '') +
+                                              ': Start ' + dip.toFixed(1) + ' h fr&uuml;her)</span>'
+                                            : '';
+                                        return '<div class="rule-etappe" style="display:flex;gap:10px;flex-wrap:wrap;font-size:0.75rem;color:var(--text-secondary);' +
+                                            (e.dringendste ? 'font-weight:600;color:var(--text-primary);' : '') + '">' +
+                                            '<span style="min-width:64px">' + (e.dringendste ? '&rarr; ' : '') + escapeHtml(e.name) + '</span>' +
+                                            '<span>Start ' + formatCalcHour(e.start_uhr) + ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + '</span>' +
+                                            '<span>' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + '</span>' +
+                                            '<span style="color:' + farbe + '">' + pufferTxt + dipTxt + '</span>' +
+                                            (e.erreichbar === false ? '<span style="color:#e57373">Ziel kaum erreichbar</span>' : '') +
+                                            '</div>';
+                                    }).join('') + '</div>';
+                            } else {
+                                detail = 'Soll ' + r.soll_c + 'C um ' + r.ziel_uhr + ':00 | max ' + r.max_c + 'C' + planned + latest + needed;
+                            }
+                        }
+                        else if (r.typ === 'mindesttemp') detail = 'Sensor: ' + r.sensor + ' | >= ' + r.min_c + ' C | ' + r.start + '-' + r.ende + ' Uhr' + (r.nachtsperre_ueberschreiben === false ? ' | respektiert Nachtsperre (kein Nacht-Heizen)' : '');
+                        else if (r.typ === 'batterie') detail = 'SOC >= ' + r.min_soc + '% | Netzbezug-Grenze ' + r.max_netzbezug_w + ' W';
+                        else if (r.typ === 'einspeisung') detail = 'Einspeisung >= ' + r.grenze_w + ' W | Weiterlauf ab ' + r.weiterlauf_w + ' W | Aus bei ' + r.aus_c + ' C';
+                        else if (r.typ === 'ueberschuss') detail = 'Einspeisung >= ' + r.schwelle_w + ' W (Ueberschuss), im Sommer >= ' + r.schwelle_w_sommer + ' W | Batterie laedt >= ' + r.batterie_w + ' W (dann nur bis ' + r.batterie_aus_c + ' C) | Weiterlauf ab ' + r.weiterlauf_w + ' W | Sensor: ' + r.sensor + ' | ' + r.ein + '-' + r.aus + ' C';
+
+                        // Entscheidungsdetails aus regel_ergebnisse
+                        let decisionHtml = '';
+                        let erg = null;
+                        if (statusData && statusData.regel_ergebnisse) {
+                            erg = statusData.regel_ergebnisse.find(e => e.name === r.name);
+                        }
+                        if (erg) {
+                            let statusClass = 'decision-keine';
+                            let statusText = 'Keine Aktion';
+                            if (erg.einschalten === true) { statusClass = 'decision-ein'; statusText = 'EINSCHALTEN'; }
+                            else if (erg.einschalten === false) { statusClass = 'decision-aus'; statusText = 'AUSSCHALTEN'; }
+                            decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
+                                '<div>Status: <span class="' + statusClass + '">' + statusText + '</span>' +
+                                ' &middot; Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') +
+                                (isWinner ? ' &middot; <b>GEWINNER</b>' : '') + '</div>' +
+                                '<div class="rule-grund">' + (erg.grund || '') + '</div></div>';
+                        }
+
+                        let stateClass = isWinner ? 'winner' : 'loser';
+                        if (!isWinner && erg && !erg.aktiv) stateClass = 'inactive';
+
+                        return '<div class="rule-card ' + stateClass + '" onclick="toggleRuleDetail(' + idx + ')">' +
+                            '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + r.name + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
+                            '<div class="rule-detail">' + detail + '</div>' +
+                            etappenHtml +
+                            decisionHtml + '</div>';
+                    }).join('') + calcStartUebersichtHtml(statusData && statusData.regel_ergebnisse);
+                }
+            }
+
+            // Entscheidungs-Zusammenfassung ueber der Regelliste
+            const sumEl = document.getElementById('rules-summary');
+            if (sumEl && statusData && statusData.regel_ergebnisse) {
+                const aktive = statusData.regel_ergebnisse.filter(e => e.aktiv);
+                const einsCnt = aktive.filter(e => e.einschalten === true).length;
+                const ausCnt = aktive.filter(e => e.einschalten === false).length;
+                sumEl.textContent = aktive.length + ' Regeln bewerten aktiv · ' + einsCnt +
+                    ' wollen heizen · ' + ausCnt + ' sagen AUS' +
+                    (ruleName && ruleName !== 'Keine' ? ' · Gewinner: ' + ruleName : '');
+            }
+
+            // Selbstlernen anzeigen
+            const lrn = statusData.learning || {};
+            // BUGFIX (22.10.2026): LERNSTAND anzeigen - wie viele Rohdaten
+            // vorliegen und wie weit das Gelernte fortgeschritten ist.
+            (() => {
+                const stand = lrn.lernstand || {};
+                const setze = (id, text, farbe) => {
+                    const el = document.getElementById(id);
+                    if (!el) return;
+                    el.textContent = text;
+                    if (farbe) el.style.color = farbe;
+                };
+                if (!Object.keys(stand).length) {
+                    setze('learn-stand', 'keine Daten (Neuinstallation?)');
+                    return;
+                }
+                // Gesamt-Fortschritt: die drei Lernziele und ihre Schwellen.
+                const ziele = [
+                    { name: 'Stundenprofil', wert: stand.stundenprofil_stunden || 0, ziel: 24 },
+                    // Fuer die Tagesbilanz zaehlt die aktuelle SAISON -
+                    // nur dann kennt die Steuerung den Verbrauch des
+                    // jeweiligen Tages in dieser Jahreszeit.
+                    { name: 'Tagesbilanz', wert: stand.tagesbilanz_wochentage_saison || 0, ziel: 7 },
+                    { name: 'Prognose-Korrektur', wert: stand.korrektur_stunden || 0, ziel: 12 },
+                ];
+                const fertig = ziele.filter(z => z.wert >= z.ziel).length;
+                const farbe = fertig === 3 ? '#4caf50' : (fertig > 0 ? '#ffa726' : 'var(--text-secondary)');
+                setze('learn-stand', fertig + '/3 Ziele vollstaendig', farbe);
+
+                const tage = stand.stundenprofil_tage || 0;
+                setze('learn-stand-stunden',
+                    (stand.stundenprofil_stunden || 0) + ' von 24 Stunden'
+                    + (tage ? ' (ueber ' + tage + ' Tage)' : ''),
+                    (stand.stundenprofil_stunden || 0) >= 24 ? '#4caf50' : '');
+
+                const wtag = stand.tagesbilanz_wochentage_saison || 0;
+                const saison = stand.saison || '';
+                setze('learn-stand-bilanz',
+                    wtag + ' von 7 Wochentagen'
+                    + (saison ? ' (' + saison + ')' : '')
+                    + (stand.tagesbilanz_tage ? ', ' + stand.tagesbilanz_tage + ' Tage' : ''),
+                    wtag >= 7 ? '#4caf50' : '');
+
+                // BUGFIX (22.10.2026): Wenn noch kein Ziel erreicht ist,
+                // erklaeren, dass das KEIN Fehler ist - die Steuerung
+                // nutzt dann noch die Standardwerte. Ohne den Hinweis
+                // wirkt die Anzeige wie eine Stoerung.
+                const hinweisRow = document.getElementById('learn-stand-hinweis-row');
+                const hinweisEl = document.getElementById('learn-stand-hinweis');
+                if (hinweisRow && hinweisEl) {
+                    if (fertig === 0) {
+                        hinweisRow.style.display = '';
+                        hinweisEl.textContent = 'Noch kein Ziel erreicht - die Steuerung nutzt'
+                            + ' aktuell Standardwerte. Das ist normal nach einem Neustart'
+                            + ' und behebt sich mit den Betriebstagen.';
+                    } else if (fertig < 3) {
+                        hinweisRow.style.display = '';
+                        hinweisEl.textContent = 'Ziel noch nicht erreicht - die betroffene'
+                            + ' Regel nutzt bis dahin einen Mittelwert statt des'
+                            + ' Tagesprofils.';
+                    } else {
+                        hinweisRow.style.display = 'none';
+                        hinweisEl.textContent = '';
+                    }
+                }
+
+                const korr = stand.korrektur_stunden || 0;
+                setze('learn-stand-korrektur',
+                    korr + ' von 12 Stunden',
+                    korr >= 12 ? '#4caf50' : '');
+            })();
+            const ltEl = document.getElementById('learn-target');
+            if (ltEl) {
+                if (lrn.learned_target_hour != null) {
+                    const hh = Math.floor(lrn.learned_target_hour);
+                    const mm = Math.round((lrn.learned_target_hour - hh) * 60);
+                    ltEl.textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') +
+                        ' (' + (lrn.target_hour_samples ?? 0) + ' Zapfungen)';
+                }
+                const fw = lrn.learned_evening_window;
+                setText('learn-fenster', (fw && fw.length === 2)
+                    ? fw[0].toFixed(1).replace('.', ',') + ' - ' + fw[1].toFixed(1).replace('.', ',') + ' Uhr'
+                    : 'noch nicht gelernt (<4 Zapfungen)');
+                [['winter', 'learn-rate-winter'], ['transition', 'learn-rate-transition'], ['summer', 'learn-rate-summer']].forEach(function(p) {
+                    const hr = (lrn.heat_rates || {})[p[0]] || {};
+                    setText(p[1], (hr.avg != null ? Number(hr.avg).toFixed(2) + ' °C/h' : NO_DATA) +
+                        ' (n=' + (hr.count ?? 0) + ')');
+                });
+                                setText('learn-counts', (lrn.total_cycles ?? 0) + ' Heizzyklen / ' + (lrn.total_usage_events ?? 0) + ' Zapfungen');
+            }
+
+            // Morgen-Zielzeit
+            const moEl = document.getElementById('learn-morgen');
+            if (moEl) {
+                const mSamples = lrn.morning_target_hour_samples ?? 0;
+                if (mSamples > 0 && lrn.learned_morning_target_hour != null) {
+                    const mh = Math.floor(lrn.learned_morning_target_hour);
+                    const mm2 = Math.round((lrn.learned_morning_target_hour - mh) * 60);
+                    moEl.textContent = String(mh).padStart(2, '0') + ':' + String(mm2).padStart(2, '0')
+                        + ' (' + mSamples + ' Zapfungen)';
+                } else {
+                    // Noch keine Morgen-Zapfung gelernt -> aussagekraeftiger Hinweis
+                    const mDef = lrn.learned_morning_target_hour ?? 7.0;
+                    const mh = Math.floor(mDef);
+                    const mm2 = Math.round((mDef - mh) * 60);
+                    moEl.textContent = 'Default ' + String(mh).padStart(2, '0') + ':' + String(mm2).padStart(2, '0')
+                        + ' (noch <3 Morgen-Zapfungen)';
+                    moEl.style.color = 'var(--text-secondary)';
+                }
+            }
+
+            // Forecast-Kalibrierung (Baustein B)
+            const fcEl = document.getElementById('learn-fc-ratio');
+            if (fcEl) {
+                const nFc = lrn.forecast_ratio_samples ?? 0;
+                const rFc = Number(lrn.forecast_ratio ?? 1.0);
+                if (nFc >= 3 && Math.abs(rFc - 1.0) > 0.005) {
+                    fcEl.textContent = 'x' + rFc.toFixed(2).replace('.', ',') + ' (' + nFc + ' Tage)';
+                    fcEl.style.color = rFc < 0.9 ? '#ffa726' : (rFc > 1.1 ? '#66bb6a' : '');
+                } else if (nFc > 0) {
+                    fcEl.textContent = 'sammelt Daten (' + nFc + '/3 Tage)';
+                    fcEl.style.color = 'var(--text-secondary)';
+                } else {
+                    // Noch keine Kalibrierungsdaten -> verständlicher Hinweis
+                    fcEl.textContent = 'noch keine Daten (ab 3 Tagen)';
+                    fcEl.style.color = 'var(--text-secondary)';
+                }
+            }
+
+            // Forecast-Kalibrierung: Separate Dashboard-Karte ebenfalls befuellen.
+            // Ohne diesen Block bleiben die Kalibrierungswerte leer.
+            const calibFactorEl = document.getElementById('calib-factor');
+            const calibSamplesEl = document.getElementById('calib-samples');
+            const calibStatusEl = document.getElementById('calib-status');
+            const calibStatusRow = document.getElementById('calib-status-row');
+            if (calibFactorEl && calibSamplesEl) {
+                const nCalib = Math.max(0, Number(lrn.forecast_ratio_samples) || 0);
+                const rCalib = Number(lrn.forecast_ratio);
+                const gültig = Number.isFinite(rCalib) && rCalib > 0;
+                const faktorText = gültig
+                    ? rCalib.toFixed(2).replace('.', ',')
+                    : '1,00';
+                if (nCalib >= 3) {
+                    calibFactorEl.textContent = 'x' + faktorText;
+                    if (calibStatusEl) calibStatusEl.textContent = 'aktiv';
+                } else if (nCalib > 0) {
+                    calibFactorEl.textContent = 'x' + faktorText + ' (sammelt)';
+                    if (calibStatusEl) calibStatusEl.textContent = nCalib + '/3 Tage';
+                } else {
+                    calibFactorEl.textContent = 'x' + faktorText + ' (Default)';
+                    if (calibStatusEl) calibStatusEl.textContent = 'wartet auf 20-Uhr-Daten';
+                }
+                calibSamplesEl.textContent = nCalib + '/3 Tage';
+                if (calibStatusEl && calibStatusRow) {
+                    calibStatusRow.style.display = 'flex';
+                }
+            }
+
+            // Quellen-Split (Baustein A)
+            const qEl = document.getElementById('learn-quellen');
+            if (qEl) {
+                const rt = ((lrn.quellen || {}).runtime_sec) || {};
+                const total = Object.values(rt).reduce((a, b) => a + (Number(b) || 0), 0);
+                if (total > 0) {
+                    const pct = k => Math.round((Number(rt[k]) || 0) / total * 100);
+                    qEl.textContent = 'PV ' + pct('pv') + '% \u00b7 Batt ' + pct('batterie') + '%'
+                        + ' \u00b7 Gemischt ' + pct('gemischt') + '% \u00b7 Netz ' + pct('netz') + '%';
+                    qEl.style.color = (pct('netz') >= 20 || pct('gemischt') >= 30) ? '#ff6b6b' : '';
+                } else {
+                    qEl.textContent = 'noch keine Zyklen';
+                }
+            }
+
+            // Zu-frueh-Events
+            const zfEl = document.getElementById('learn-zufrueh');
+            if (zfEl) {
+                const z14 = (lrn.quellen || {}).zu_frueh_14d;
+                if (z14 != null) {
+                    zfEl.textContent = z14 + 'x in 14 Tagen';
+                    zfEl.style.color = z14 > 3 ? '#ff6b6b' : '';
+                }
+            }
+
+            // Letzte Zapfung anzeigen
+                        const lzEl = document.getElementById('learn-letzte-zapfung');
+                        if (lzEl && lrn.letzte_zapfung) {
+                            const ev = lrn.letzte_zapfung;
+                            const ts = ev.timestamp ? ev.timestamp.slice(11, 16) : '?';
+                            const drop = Number(ev.drop_gesamt_k || 0).toFixed(1);
+                            const nutzen = Math.round(drop * 0.5 * 10) / 10;
+                            lzEl.textContent = ts + ' Uhr &rarr; Abfall ' + drop + 'K (gew.), CalcStart-Einsparung ~' + nutzen + 'h';
+                            lzEl.title = 'Temp-Verlauf: unten ' + (ev.drop_unten_k ?? '?') + 'K, mitte ' + (ev.drop_mitte_k ?? '?') + 'K, oben ' + (ev.drop_oben_k ?? '?') + 'K';
+                        } else if (lzEl) {
+                            lzEl.textContent = 'keine erkannte Zapfung';
+                        }
+
+                        // Zapfungs-Vorhaltung (BUGFIX 22.10.2026): Nach einer
+                        // Zapfung bleibt "unten" sonst kalt. Die Vorhaltung
+                        // hebt den Sollwert an, damit die Reserve VOR der
+                        // Zapfung im Speicher liegt. Der Endpunkt liefert
+                        // die gelernte Menge je Wochentag und die daraus
+                        // berechnete Vorhaltung.
+                        (() => {
+                            const vEl = document.getElementById('learn-zapf-vorhaltung');
+                            const hEl = document.getElementById('learn-zapf-hinweis');
+                            if (!vEl) return;
+                            fetch(`${API_BASE}/debug/zapfvorhaltung?ts=${Date.now()}`, {
+                                cache: 'no-store', headers: apiHeaders()
+                            }).then(r => r.json()).then(d => {
+                                if (!d || !d.verfuegbar) {
+                                    vEl.textContent = 'nicht verfuegbar';
+                                    if (hEl) hEl.textContent = d && d.grund ? d.grund : '';
+                                    return;
+                                }
+                                const vh = Number(d.vorhaltung_peak_k || 0);
+                                if (vh <= 0) {
+                                    vEl.textContent = 'inaktiv (noch keine Zapfungen gelernt)';
+                                    vEl.style.color = 'var(--text-secondary)';
+                                } else {
+                                    vEl.textContent = '+' + vh.toFixed(1) + 'K  (Soll ' +
+                                        Number(d.sollwert_c).toFixed(0) + 'C \u2192 ' +
+                                        Number(d.soll_mit_vorhaltung_c).toFixed(1) + 'C)';
+                                    const warn = Number(d.soll_mit_vorhaltung_c) > Number(d.boiler_max_c);
+                                    vEl.style.color = warn ? '#ff6b6b' : 'var(--accent,#3b82f6)';
+                                }
+                                if (hEl) {
+                                    hEl.textContent = d.hinweis || '';
+                                    const namen = ['Mo','Di','Mi','Do','Fr','Sa','So'];
+                                    const teile = [];
+                                    for (const nm of namen) {
+                                        const e = (d.je_wochentag || {})[nm];
+                                        if (!e || !e.menge_l) continue;
+                                        teile.push(nm + ' ' + Number(e.menge_l).toFixed(0) + 'l' +
+                                            (e.samples ? ' (n=' + e.samples + ')' : ''));
+                                    }
+                                    if (teile.length) {
+                                        hEl.textContent += ' | Mengen: ' + teile.join(', ');
+                                    }
+                                }
+                            }).catch(() => {
+                                vEl.textContent = 'nicht erreichbar';
+                                if (hEl) hEl.textContent = 'Der Endpunkt /debug/zapfvorhaltung antwortet nicht.';
+                            });
+                        })();
+
+                        // PV-Ueberschuss-Profil (Balkendiagramm)
+                        const spWrap = document.getElementById('surplus-bars');
+            if (spWrap) {
+                const prof = statusData.learning && statusData.learning.surplus_profil || {};
+                // Tages-Haushaltsbilanz je Wochentag (BUGFIX 21.10.2026).
+                // Gelernte Prognose-Korrektur je Stunde (BUGFIX 21.10.2026).
+                (() => {
+                    const korr = document.getElementById('prognose-korrektur');
+                    if (!korr) return;
+                    const lrn = statusData.learning || {};
+                    const faktoren = lrn.stunden_korrekturfaktor || {};
+                    const anzahl = lrn.stunden_abweichung_anzahl || 0;
+                    const eintraege = Object.entries(faktoren)
+                        .map(([h, f]) => ({ h: Number(h), f: Number(f) }))
+                        .filter(x => Number.isFinite(x.h) && Number.isFinite(x.f))
+                        .sort((a, b) => a.h - b.h);
+                    if (!eintraege.length) {
+                        korr.innerHTML = '<span style="color:var(--text-secondary)">'
+                            + 'Prognose-Korrektur: noch keine Daten'
+                            + (anzahl ? ' (' + anzahl + ' Messpunkte, braucht 3 je Stunde)' : '')
+                            + '</span>';
+                        return;
+                    }
+                    let html = '<div style="color:var(--text-secondary);margin-bottom:3px">'
+                        + 'Prognose-Korrektur je Stunde (gelernt): Faktor auf die Wetterprognose</div>'
+                        + '<div style="display:flex;gap:3px;align-items:flex-end;height:30px">';
+                    for (const e of eintraege) {
+                        // 1.0 = Prognose passt, 0.5 = halb so viel wie prognostiziert
+                        const abw = Math.abs(1 - e.f);
+                        const h = Math.max(3, Math.round(abw * 30));
+                        const farbe = e.f >= 0.95 ? '#4caf50' : (e.f >= 0.6 ? '#ffa726' : '#ff6b6b');
+                        html += '<div style="flex:1;text-align:center">'
+                            + '<div title="' + e.h + ' Uhr: Faktor ' + e.f.toFixed(2)
+                            + ' (Prognose ' + (e.f < 1 ? 'zu optimistisch' : 'zu pessimistisch') + ')"'
+                            + ' style="height:' + h + 'px;background:' + farbe
+                            + ';border-radius:2px;opacity:0.85"></div>'
+                            + '<div style="font-size:0.6rem;color:var(--text-secondary)">'
+                            + String(e.h).padStart(2, '0') + '</div></div>';
+                    }
+                    html += '</div><div style="font-size:0.65rem;color:var(--text-secondary);margin-top:3px">'
+                        + 'Gr&uuml;n = passt, Orange/Rot = Prognose zu optimistisch. '
+                        + 'Der Faktor korrigiert das PV-Fenster-Ende.</div>';
+                    korr.innerHTML = html;
+                })();
+
+                (() => {
+                    const hw = document.getElementById('haushalt-wochentage');
+                    if (!hw) return;
+                    const lrnD = statusData.learning || {};
+                    const profil = lrnD.haushalt_je_wochentag || {};
+                    const namen = ['Mo','Di','Mi','Do','Fr','Sa','So'];
+                    const saison = lrnD.saison || '';
+                    // Schluessel entweder "wd" oder "wd-saison".
+                    const teile = [];
+                    const nurWochentag = [];
+                    for (const [k, w] of Object.entries(profil)) {
+                        const teileKey = String(k).split('-');
+                        const wd = Number(teileKey[0]);
+                        const sais = teileKey.length > 1 ? teileKey[1] : '';
+                        const eintrag = { nm: namen[wd] || k, w: Number(w) || 0, sais: sais };
+                        teile.push(eintrag);
+                        if (!sais) nurWochentag.push(eintrag);
+                    }
+                    const n = lrnD.haushalt_tage_erfasst || 0;
+                    if (!teile.length) {
+                        hw.innerHTML = '<span style="color:var(--text-secondary)">Haushalt je Wochentag: noch keine Daten'
+                            + (n ? ' (' + n + ' Tage erfasst, braucht 2 je Wochentag und Saison)' : ' (sammelt ab dem naechsten Tag)') + '</span>';
+                        return;
+                    }
+                    // Bevorzugt die Werte der aktuellen Saison zeigen.
+                    const aktuell = teile.filter(x => x.sais === saison);
+                    const gezeigt = aktuell.length ? aktuell : nurWochentag;
+                    const hinweis = aktuell.length
+                        ? 'Haushalt je Wochentag (' + saison + ', Tagesbilanz, Median):'
+                        : 'Haushalt je Wochentag (Tagesbilanz, Median) - noch keine Werte fuer ' + saison + ':';
+                    const maxW = Math.max(1, ...gezeigt.map(x => x.w));
+                    hw.innerHTML = '<div style="color:var(--text-secondary);margin-bottom:3px">' + escapeHtml(hinweis) + '</div>'
+                        + '<div style="display:flex;gap:4px;align-items:flex-end;height:34px">'
+                        + gezeigt.map(x => {
+                            const h = Math.max(4, Math.round(x.w / maxW * 30));
+                            return '<div style="flex:1;text-align:center">'
+                                + '<div title="' + escapeHtml(x.nm) + ' (' + escapeHtml(x.sais || 'alle') + '): ' + Math.round(x.w) + ' Wh" style="height:' + h
+                                + 'px;background:var(--accent,#3b82f6);border-radius:2px"></div>'
+                                + '<div style="font-size:0.65rem;color:var(--text-secondary)">' + escapeHtml(x.nm) + '</div>'
+                                + '</div>';
+                        }).join('')
+                        + '</div>'
+                        + (aktuell.length === 0 && nurWochentag.length
+                            ? '<div style="font-size:0.65rem;color:var(--text-secondary);margin-top:3px">Zeigt die Werte ohne Saisontrennung.</div>'
+                            : '');
+                })();
+                const stunden = Object.keys(prof).map(Number).sort((a, b) => a - b);
+                if (!stunden.length) {
+                    spWrap.innerHTML = '<div style="font-size:0.75rem;color:var(--text-secondary)">Noch nicht gelernt - sammelt stuendlichen Hausverbrauch (braucht einige Tage Betrieb).</div>';
+                } else {
+                    const maxW = Math.max(500, ...stunden.map(h => Number(prof[h]) || 0));
+                    let barsHtml = '';
+                    for (const h of stunden) {
+                        const w = Number(prof[h]) || 0;
+                        const hPct = Math.max(4, Math.round(w / maxW * 100));
+                        // BUGFIX (21.10.2026): Das Profil misst jetzt den
+                        // HAUSVERBRAUCH. Eine Verbrauchsspitze (z.B.
+                        // Kochen) ist ein HOHER Wert - vorher galt umgekehrt
+                        // ein niedriger Wert als Tief.
+                        const tief = w > 800;
+                        const farbe = tief ? '#ff6b6b' : '#4caf50';
+                        barsHtml += '<div style="flex:1;min-width:18px;display:flex;flex-direction:column;align-items:center;gap:2px">'
+                            + '<div style="width:100%;height:64px;display:flex;align-items:flex-end">'
+                            + '<div title="' + h + ' Uhr: ca. ' + Math.round(w) + ' W" style="width:100%;height:' + hPct + '%;background:' + farbe + ';border-radius:2px 2px 0 0;opacity:0.85"></div></div>'
+                            + '<div style="font-size:0.6rem;color:' + farbe + '">' + String(h).padStart(2, '0') + '</div>'
+                            + '</div>';
+                    }
+                    spWrap.innerHTML = '<div style="display:flex;gap:3px;align-items:flex-end">' + barsHtml + '</div>';
+                }
+            }
+
+            // Solar-Stale-Warnung
+            const staleRow = document.getElementById('energy-stale-row');
+            if (staleRow) staleRow.style.display = energy.solar_stale ? '' : 'none';
+
+            // Energiebilanz (KPIs)
+            const kpi = statusData.kpi || {};
+            const heute = kpi.heute || {};
+            const woche = kpi.sieben_tage || {};
+            const el = (id) => document.getElementById(id);
+            if (el('kpi-heute-kwh')) {
+                el('kpi-heute-kwh').textContent = (heute.energie_kwh ?? 0).toFixed(1);
+                el('kpi-heute-pv').textContent = heute.anteil_pv_batterie_prozent != null
+                    ? heute.anteil_pv_batterie_prozent + ' %' : NO_DATA;
+                el('kpi-heute-netz').textContent = (heute.netz_kwh ?? 0).toFixed(2) + ' kWh';
+                el('kpi-heute-kosten').textContent = (heute.kosten_netz_eur ?? 0).toFixed(2) + ' EUR';
+                el('kpi-heute-laufzeit').textContent = Math.round(heute.laufzeit_min ?? 0) + ' min';
+                el('kpi-woche-pv').textContent = woche.anteil_pv_batterie_prozent != null
+                    ? woche.anteil_pv_batterie_prozent + ' % (' + (woche.energie_kwh ?? 0).toFixed(1) + ' kWh)' : NO_DATA;
+                el('kpi-woche-kosten').textContent = (woche.kosten_netz_eur ?? 0).toFixed(2) + ' EUR';
+                // Aufschluesselung der Solarquelle + "unklar"-Anteil. Ohne diesen
+                // Hinweis war der Solaranteil systematisch zu hoch: frueher wurden
+                // Laufzeiten ohne PV-/Batterie-Nachweis pauschal als Solarstrom
+                // verbucht (100 % statt ~79 %).
+                if (el('kpi-heute-quellen')) {
+                    const pvK = heute.pv_kwh ?? 0, battK = heute.batterie_kwh ?? 0,
+                          netzK = heute.netz_kwh ?? 0, unklarK = heute.unklar_kwh ?? 0;
+                    el('kpi-heute-quellen').textContent =
+                        'PV ' + pvK.toFixed(2) + ' | Batt ' + battK.toFixed(2) +
+                        ' | Netz ' + netzK.toFixed(2) + ' | unklar ' + unklarK.toFixed(2) + ' kWh';
+                }
+                if (el('kpi-heute-unklar')) {
+                    const unklarMin = heute.unklar_laufzeit_min ?? 0;
+                    const unklarPct = heute.anteil_unklar_prozent;
+                    el('kpi-heute-unklar').textContent = unklarMin > 0
+                        ? Math.round(unklarMin) + ' min / ' + unklarPct + ' % ohne PV-Nachweis'
+                        : 'keine';
+                }
+            }
+
+            // --- Boiler-Vorrat (Punkt A) ---
+            const boiler = statusData.boiler || {};
+            if (el('boiler-liter')) {
+                el('boiler-liter').textContent = Math.round(boiler.liter_warm ?? 0);
+                el('boiler-anteil').textContent = boiler.anteil_prozent != null
+                    ? boiler.anteil_prozent.toFixed(1) + ' % von ' + Math.round(boiler.volumen_l ?? 150) + ' L' : NO_DATA;
+                el('boiler-bar').style.width = Math.min(boiler.anteil_prozent ?? 0, 100) + '%';
+            }
+
+            // --- Taktschutz (Punkt D) ---
+            const takt = statusData.taktschutz || {};
+            if (el('takt-wechsel')) {
+                el('takt-wechsel').textContent = takt.wechsel_pro_stunde ?? 0;
+                el('takt-grenze').textContent = takt.max_wechsel ?? 8;
+                const aktiv = (takt.wechsel_pro_stunde ?? 0) >= (takt.max_wechsel ?? 8);
+                el('takt-status').textContent = !takt.aktiv_cfg ? 'Aus'
+                    : aktiv ? '⚠ Ruhephase' : 'OK';
+                el('takt-status').style.color = aktiv ? '#ff9800' : '';
+            }
+
+            // --- Komfort-Verletzungen (Punkt B) ---
+            const komfort = statusData.komfort || {};
+            if (el('learn-komfort')) {
+                const v7 = komfort.verletzungen_7d ?? 0;
+                el('learn-komfort').textContent = v7 + '/7T'
+                    + (komfort.bonus_vorlauf_h > 0 ? ' (+0.5h Vorlauf)' : '');
+                el('learn-komfort').style.color = v7 > 2 ? '#ff6b6b' : '';
+            }
+
+            // --- PV-Profil (Punkt E) ---
+            const pvp = statusData.pv_profil || {};
+            if (el('pv-peak') && pvp.stunden) {
+                const peak = pvp.peak_wm2 ?? pvp.peak_watt ?? 0;
+                el('pv-peak').textContent = peak.toFixed(0) + ' W/m²';
+                const stunden = pvp.stunden;
+                el('pv-mittag').textContent = stunden['12'] != null ? stunden['12'].toFixed(0) + ' W/m²' : NO_DATA;
+                el('pv-abend').textContent = stunden['17'] != null ? stunden['17'].toFixed(0) + ' W/m²' : NO_DATA;
+                
+                // Forecast-Daten anzeigen (falls verfügbar)
+                if (pvp.forecast_stunden) {
+                    const forecastValues = Object.values(pvp.forecast_stunden);
+                    const forecastSum = forecastValues.reduce((a,b) => a+b, 0);
+                    const forecastPeak = Math.max(...forecastValues);
+                    el('pv-forecast').textContent =
+                        `Summe: ${forecastSum.toFixed(0)} Wh/m², Peak: ${forecastPeak.toFixed(0)} W/m²`;
+                    el('forecast-info-row').style.display = 'flex';
+                }
+                
+                zeichnePvProfil(stunden, pvp.forecast_stunden);
+            }
+
+            // PV-Profil-Minichart (gelernt vs Forecast)
+            function zeichnePvProfil(stunden, forecastStunde = null) {
+                const canvas = document.getElementById('pv-profil-chart');
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                const w = canvas.width, h = canvas.height;
+                let maxV = 0;
+                for (const k in stunden) { if (stunden[k] > maxV) maxV = stunden[k]; }
+                if (forecastStunde) {
+                    for (const k in forecastStunde) { if (forecastStunde[k] > maxV) maxV = forecastStunde[k]; }
+                }
+                if (maxV <= 0) return;
+                const bw = w / 24;
+                for (let i = 0; i < 24; i++) {
+                    // Historisches Profil (orange - links)
+                    const histV = stunden[String(i)] ?? 0;
+                    const histBh = (histV / maxV) * (h - 14);
+                    const histGrad = ctx.createLinearGradient(0, h, 0, h - histBh);
+                    histGrad.addColorStop(0, '#ff9800');
+                    histGrad.addColorStop(1, '#ffc107');
+                    ctx.fillStyle = histGrad;
+                    ctx.fillRect(i * bw + 1, h - 10 - histBh, (bw - 2) / 2, histBh);
+
+                    // Forecast (blau - rechts)
+                    if (forecastStunde) {
+                        const forecastV = forecastStunde[String(i)] ?? 0;
+                        const forecastBh = (forecastV / maxV) * (h - 14);
+                        const forecastGrad = ctx.createLinearGradient(0, h, 0, h - forecastBh);
+                        forecastGrad.addColorStop(0, '#22b8cf');
+                        forecastGrad.addColorStop(1, '#4dabf7');
+                        ctx.fillStyle = forecastGrad;
+                        ctx.fillRect(i * bw + 1 + (bw - 2) / 2, h - 10 - forecastBh, (bw - 2) / 2, forecastBh);
+                    }
+
+                    if (i % 6 === 0) {
+                        ctx.fillStyle = '#888';
+                        ctx.font = '9px sans-serif';
+                        ctx.fillText(i, i * bw + 2, h - 1);
+                    }
+                }
+            }
+
+            // Letzte Entscheidungen
+            const entEl = document.getElementById('entscheidungen-liste');
+            if (entEl && statusData.entscheidungen) {
+                const liste = statusData.entscheidungen;
+                if (!liste.length) {
+                    entEl.replaceChildren(Object.assign(
+                        document.createElement('div'),
+                        { textContent: 'Noch keine Eintraege', style: 'color:var(--text-secondary)' }
+                    ));
+                } else {
+                    // SICHERHEIT: pro DOM-Element aufbauen statt innerHTML.
+                    // `gewinner`/`grund` stammen aus dem Entscheidungslog
+                    // (Regeltexte aus der Konfiguration) und sind fremde Daten -
+                    // per innerHTML koennte ein Regelname HTML einschleusen.
+                    const frag = document.createDocumentFragment();
+                    liste.forEach(function(e) {
+                        const zeit = (e.ts || '').split('T')[1] || e.ts;
+                        const farbe = e.laeuft ? '#51cf66' : 'var(--text-secondary)';
+                        const zeile = document.createElement('div');
+                        zeile.style.marginBottom = '5px';
+                        zeile.style.borderBottom = '1px solid rgba(255,255,255,0.06)';
+                        zeile.style.paddingBottom = '4px';
+                        const zeitB = document.createElement('b');
+                        zeitB.style.color = farbe;
+                        zeitB.textContent = String(zeit).slice(0, 5);
+                        const regelB = document.createElement('b');
+                        regelB.textContent = e.gewinner || 'Keine';
+                        const zustand = document.createElement('span');
+                        zustand.className = e.soll_einschalten ? 'decision-ein' : 'decision-aus';
+                        zustand.textContent = e.soll_einschalten ? 'EIN' : 'AUS';
+                        const grund = document.createElement('div');
+                        grund.style.fontSize = '0.72rem';
+                        grund.style.color = 'var(--text-secondary)';
+                        grund.style.whiteSpace = 'nowrap';
+                        grund.style.overflow = 'hidden';
+                        grund.style.textOverflow = 'ellipsis';
+                        grund.textContent = e.grund || '';
+                        grund.title = e.grund || '';
+                        zeile.append(zeitB, ' ', regelB, ' ', zustand, grund);
+                        frag.appendChild(zeile);
+                    });
+                    entEl.replaceChildren(frag);
+                    entEl.scrollTop = entEl.scrollHeight;
+                }
+            }
+
+            // Modi
+            setText('mode-current', mode.current || 'Normal');
+            setClass('switch-bath', 'switch' + (mode.bath_active ? ' active' : ''));
+            setClass('switch-holiday', 'switch' + (mode.holiday_active ? ' active' : ''));
+            setClass('switch-solar', 'switch' + (mode.solar_active ? ' active' : ''));
+            setClass('switch-night', 'switch' + (mode.nightsperre_active ? ' active' : ''));
+            setClass('switch-sommer', 'switch' + (mode.sommer_modus_aktiv ? ' active' : ''));
+            setText('sommer-info', mode.sommer_modus_aktiv
+                ? 'Temp-Offset: ' + mode.sommer_modus_offset_c + '°C (' + mode.sommer_modus_tage_ueber + '/' + mode.sommer_modus_benoetigte + ' Tage) | PV-Überschuss erst ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W'
+                : 'Inaktiv (PV-Überschuss ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W)');
+
+            // Legionellenprophylaxe (Planung / Status)
+            const lgInfo = document.getElementById('legionellen-info');
+            const lgDetail = document.getElementById('legionellen-detail');
+            const lg = statusData.legionellen;
+            if (lgInfo && lg) {
+                if (lg.aktiv) {
+                    lgInfo.textContent = '🔄 aktiv (Ziel ' + (lg.target_temp_c ?? '60') + '°C)';
+                    setText('legionellen-detail', 'Legionellenfahrt laeuft gerade');
+                } else if (lg.planned_day) {
+                    lgInfo.textContent = '⏰ geplant: ' + lg.planned_day + ' ' + (lg.planned_time || '');
+                    setText('legionellen-detail', lg.planned_reason ? ('Start am besten Forecast-Tag · ' + lg.planned_reason) : '');
+                } else if (lg.last_done) {
+                    lgInfo.textContent = '✓ erledigt: ' + lg.last_done;
+                    setText('legionellen-detail', 'Diese Woche abgeschlossen');
+                } else {
+                    lgInfo.textContent = '— keine Planung';
+                    setText('legionellen-detail', '');
+                }
+            }
+
+            // Energie
+            const fmtForecast = value => {
+                if (value == null || value === '') return NO_DATA;
+                const number = Number(value);
+                return Number.isFinite(number) ? number.toFixed(2) + ' kWh/m²' : NO_DATA;
+            };
+            // setText statt getElementById(...).textContent: fehlt ein Element
+            // (alter Cache, umbenannte id, nicht gerendertes Card), waere der
+            // direkte Zugriff ein TypeError auf null - und der wuerde den Rest
+            // von updateValues abbrechen.
+            setText('energy-soc', energy.soc ?? 0);
+            setText('energy-battery', energy.battery_power ?? 0);
+            setText('energy-feedin', energy.feed_in ?? 0);
+            setText('energy-ac', energy.ac_power ?? NO_DATA);
+            // PV-Erzeugung und Hausverbrauch kommen aus der Gleichstromseite
+            // bzw. aus der Bilanz. Ohne diese Zeilen bleiben die Felder nach
+            // dem ersten Rendern stehen.
+            // BUGFIX: Ein negativer pv_generation_w ist keine echte PV-Erzeugung
+            // (Messfehler / Netzbezug). Die Anzeige zeigt dann 0 W + Hinweis.
+            const pvWert = isFiniteNumber(energy.pv_generation_w) ? Number(energy.pv_generation_w) : null;
+            if (pvWert !== null && pvWert < 0) {
+                setText('energy-pv', '0 (Messfehler: ' + Math.round(pvWert) + ' W)');
+            } else {
+                setText('energy-pv', pvWert !== null ? Math.round(pvWert) : NO_DATA);
+            }
+            setText('energy-haus', energy.hausverbrauch_w ?? NO_DATA);
+            updateEnergieBalken(energy);
+            // Datenalter der Solax-Livedaten (B4b): zeigt die ~5-min-Granularitaet
+            // des Wechselrichters, auch wenn solar_stale noch False ist.
+            setText('energy-age', formatAge(energy.solar_age_s));
+            setText('energy-forecast-today', fmtForecast(energy.forecast_today));
+            setText('energy-forecast-tomorrow', fmtForecast(energy.forecast_tomorrow));
+            setText('energy-forecast-day2', fmtForecast(energy.forecast_day2));
+            // Wochenendprognose (Fr/Sa/So) fuer die Legionellenwahl.
+            (() => {
+                const el = document.getElementById('energy-forecast-wochenende');
+                if (!el) return;
+                const tage = energy.forecast_tage_wh_m2 || {};
+                const namen = ['So','Mo','Di','Mi','Do','Fr','Sa'];
+                const teile = Object.entries(tage).map(([d, w]) => {
+                    const dt = new Date(d + 'T12:00:00');
+                    return { nm: namen[dt.getDay()], w: Number(w) || 0 };
+                }).filter(x => x.nm === 'Fr' || x.nm === 'Sa' || x.nm === 'So')
+                  .sort((a, b) => a.nm.localeCompare(b.nm));
+                el.textContent = teile.length
+                    ? teile.map(x => x.nm + ' ' + Math.round(x.w)).join(' / ') + ' Wh'
+                    : NO_DATA;
+            })();
+
+            // System
+            setText('system-update', system.last_update || NO_DATA);
+            setText('system-sunrise', energy.sunrise || NO_DATA);
+            setText('system-sunset', energy.sunset || NO_DATA);
+            if (priority) {
+                setText('system-wp-leistung', (priority.wp_leistung || 0) + ' W');
+                setText('system-nachtsperre', priority.nachtsperre_aktiv ? (priority.nachtsperre_start || '') + ' - ' + (priority.nachtsperre_ende || '') : 'Inaktiv');
+            }
+            const errEl = document.getElementById('exclusion-reason-row');
+            if (system.exclusion_reason) {
+                if (!errEl) {
+                    const row = document.createElement('div');
+                    row.className = 'info-row'; row.id = 'exclusion-reason-row';
+                    // Statisches Markup, Sperrgrund per textContent (fremder Text).
+                    const lbl = document.createElement('span');
+                    lbl.className = 'info-label';
+                    lbl.textContent = 'Fehler';
+                    const val = document.createElement('span');
+                    val.className = 'info-value badge badge-warning';
+                    val.id = 'exclusion-reason';
+                    val.textContent = system.exclusion_reason;
+                    row.append(lbl, val);
+                    insertAfter('system-update-row', row);
+                } else {
+                    setText('exclusion-reason', system.exclusion_reason);
+                }
+            } else if (errEl) { errEl.remove(); }
+        }
+
+                function renderApp() {
+            if (!statusData) return;
+            const { temperatures, compressor, mode, energy, system, setpoints, priority } = statusData;
+            const isRunning = compressor.status === 'EIN';
+
+                        const regelnHtml = (priority && priority.regeln) ? priority.regeln.map((r, idx) => {
+                const isWinner = mode.active_rule === r.name;
+                let detail = '';
+                if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
+                else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
+                else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | Sensor: ' + (r.sensor || 'mitte') + ' | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
+                else if (r.typ === 'abweichung') detail = 'Sensor: ' + r.sensor + ' | Soll ' + r.soll + 'C | +' + r.ein + 'K / -' + r.aus + 'K';
+                else if (r.typ === 'wochenende') detail = 'Aktiv: ' + (r.aktiv ? 'Ja' : 'Nein') + ' | Fruehestens ' + r.fruehestens_uhr + ' Uhr';
+                else if (r.typ === 'forecast') detail = 'Vorheiz ' + r.vorheiz_c + 'C | max ' + r.max_c + 'C | schlecht<=' + r.schlecht_wmq + ' | gut>=' + r.gut_wmq + ' Wh/qm';
+                else if (r.typ === 'adaptivepv') detail = 'Basis ' + r.basis_w + 'W | Sensor: ' + r.sensor + ' | max ' + r.max_c + 'C';
+                else if (r.typ === 'calcstart') detail = 'Soll ' + r.soll_c + 'C um ' + r.ziel_uhr + ':00 | max ' + r.max_c + 'C';
+                else if (r.typ === 'ueberschuss') detail = 'Einspeisung >= ' + r.schwelle_w + ' W (Ueberschuss), im Sommer >= ' + r.schwelle_w_sommer + ' W | Batterie laedt >= ' + r.batterie_w + ' W (dann nur bis ' + r.batterie_aus_c + ' C) | Weiterlauf ab ' + r.weiterlauf_w + ' W | Sensor: ' + r.sensor + ' | ' + r.ein + '-' + r.aus + ' C';
+
+                // Entscheidungsdetails aus regel_ergebnisse
+                let decisionHtml = '';
+                if (statusData && statusData.regel_ergebnisse) {
+                    const erg = statusData.regel_ergebnisse.find(e => e.name === r.name);
+                    if (erg) {
+                        let statusClass = 'decision-keine';
+                        let statusText = 'Keine Aktion';
+                        if (erg.einschalten === true) { statusClass = 'decision-ein'; statusText = 'EINSCHALTEN'; }
+                        else if (erg.einschalten === false) { statusClass = 'decision-aus'; statusText = 'AUSSCHALTEN'; }
+                        decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
+                            '<div>Status: <span class="' + statusClass + '">' + statusText + '</span></div>' +
+                            '<div>Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') + '</div>' +
+                              '<div class="rule-grund">' + (erg.grund || '') + '</div>' +
+                            '<div style="margin-top:4px">' + (erg.grund || '') + '</div></div>';
+                    }
+                }
+
+                let stateClass = isWinner ? 'winner' : 'loser';
+                if (!isWinner && (!statusData || !statusData.regel_ergebnisse)) stateClass = 'loser';
+                if (!isWinner && statusData && statusData.regel_ergebnisse) {
+                    const erg = statusData.regel_ergebnisse.find(e => e.name === r.name);
+                    if (erg && !erg.aktiv) stateClass = 'inactive';
+                }
+
+                return '<div class="rule-card ' + stateClass + '" onclick="toggleRuleDetail(' + idx + ')">' +
+                    '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + r.name + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
+                    '<div class="rule-detail">' + detail + '</div>' +
+                    decisionHtml + '</div>';
+            }).join('') : '<div class="rule-detail">Keine Konfiguration geladen</div>';
+
+            const nachtsperreTxt = priority ? (priority.nachtsperre_start || '') + ' - ' + (priority.nachtsperre_ende || '') : '—';
+
+                        setAppHtml(`
+                <div class="grid grid-wide">
+                    <div class="card">
+                        <div class="chart-header-row">
+                            <div style="display:flex; align-items:center; gap:12px">
+                                <div class="card-icon blue">📈</div>
+                                <div class="card-title">Temperaturverlauf</div>
+                            </div>
+                            <div class="chart-toolbar" style="padding:4px 0">
+                                <button class="btn-icon" id="btn-zoom-reset" title="Zoom zurücksetzen" onclick="resetChartZoom()">⟲</button>
+                                <button class="btn-icon" id="btn-horizontal" title="Horizontal-Modus" onclick="toggleHorizontal()">↔</button>
+                                <button class="btn-icon" id="btn-fullscreen" title="Vollbild" onclick="toggleFullscreen()">⬖</button>
+                            </div>
+                            <div class="time-range-group">
+                                <button class="time-btn${currentHistoryHours === 1 ? ' active' : ''}" data-hours="1" onclick="loadHistory(1)">1h</button>
+                                <button class="time-btn${currentHistoryHours === 6 ? ' active' : ''}" data-hours="6" onclick="loadHistory(6)">6h</button>
+                                <button class="time-btn${currentHistoryHours === 12 ? ' active' : ''}" data-hours="12" onclick="loadHistory(12)">12h</button>
+                                <button class="time-btn${currentHistoryHours === 24 ? ' active' : ''}" data-hours="24" onclick="loadHistory(24)">24h</button>
+                                <button class="time-btn${currentHistoryHours === 48 ? ' active' : ''}" data-hours="48" onclick="loadHistory(48)">2T</button>
+                                <button class="time-btn${currentHistoryHours === 72 ? ' active' : ''}" data-hours="72" onclick="loadHistory(72)">3T</button>
+                                <button class="time-btn${currentHistoryHours === 168 ? ' active' : ''}" data-hours="168" onclick="loadHistory(168)">7T</button>
+                            </div>
+                        </div>
+                        <div class="chart-wrapper" id="chart-wrapper">
+                            <div class="chart-scroll-hint">Chart horizontal scrollen</div>
+                            <div class="chart-info">
+                                <kbd>Mausrad</kbd> zoomen &middot; <kbd>Ziehen</kbd> pan &middot; <kbd>⟲</kbd> reset
+                            </div>
+                            <div id="history-quality" class="chart-info" aria-live="polite"></div>
+                            <div id="chart-unavailable" class="chart-info" role="status"
+                                 style="display: none; color: var(--accent-warning);"></div>
+                            <div class="chart-inner">
+                                <div style="height: 300px;"><canvas id="tempChart"></canvas></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid">
+                    <!-- Kompressor -->
+                    <div class="card" id="compressor-card">
+                        <div class="card-header">
+                            <div class="card-icon ${isRunning ? 'green' : 'red'}">⚡</div>
+                            <div class="card-title">Kompressor</div>
+                        </div>
+                        <div class="temp-display">
+                            <span class="badge ${isRunning ? 'badge-success' : 'badge-danger'}" id="compressor-status">${isRunning ? 'AKTIV' : 'AUS'}</span>
+                        </div>
+                        <div class="info-row" id="runtime-today-row">
+                            <span class="info-label">Laufzeit heute</span>
+                            <span class="info-value" id="runtime-today">${compressor.runtime_today}</span>
+                        </div>
+                        ${isRunning ? '<div class="info-row" id="runtime-current-row"><span class="info-label">Aktuelle Laufzeit</span><span class="info-value" id="runtime-current">' + compressor.runtime_current + '</span></div>' : ''}
+                        <div class="button-group">
+                            <button class="btn ${isRunning ? 'btn-danger' : 'btn-primary'}" id="compressor-btn">${isRunning ? 'Ausschalten' : 'Einschalten'}</button>
+                            <button class="btn btn-notaus" id="notaus-btn">🛑 NOT-AUS</button>
+                        </div>
+                        <div class="info-row" id="notaus-row" style="display:none;">
+                            <span class="info-label">Not-Aus aktiv</span>
+                            <span class="info-value" id="notaus-info">—</span>
+                        </div>
+                        <div class="button-group" id="notaus-reset-group" style="display:none;">
+                            <button class="btn btn-primary" id="notaus-reset-btn">🟢 Not-Aus aufheben</button>
+                        </div>
+                    </div>
+
+                    <!-- Temperaturen -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon orange">🌡️</div>
+                            <div class="card-title">Temperaturen</div>
+                        </div>
+                        <div class="temp-display">
+                            <span class="temp-value" id="temp-boiler">${temperatures.boiler?.toFixed(1) || NO_DATA}</span>
+                            <span class="temp-unit">°C</span>
+                        </div>
+                        <div class="temp-label">Boiler oben</div>
+                        <div class="temp-target" id="temp-target-hint"></div>
+                        <div class="info-row"><span class="info-label">Oben</span><span class="info-value"><span id="temp-oben">${temperatures.oben?.toFixed(1) || NO_DATA}</span> °C</span></div>
+                        <div class="temp-bar-row"><div class="temp-bar"><div class="temp-bar-fill" id="temp-bar-oben"></div></div></div>
+                        <div class="info-row"><span class="info-label">Mitte</span><span class="info-value"><span id="temp-mittig">${temperatures.mittig?.toFixed(1) || NO_DATA}</span> °C</span></div>
+                        <div class="temp-bar-row"><div class="temp-bar"><div class="temp-bar-fill" id="temp-bar-mittig"></div></div></div>
+                        <div class="info-row"><span class="info-label">Unten</span><span class="info-value"><span id="temp-unten">${temperatures.unten?.toFixed(1) || NO_DATA}</span> °C</span></div>
+                        <div class="temp-bar-row"><div class="temp-bar"><div class="temp-bar-fill" id="temp-bar-unten"></div></div></div>
+                        <div class="info-row"><span class="info-label">Verdampfer</span><span class="info-value"><span id="temp-verdampfer">${temperatures.verdampfer?.toFixed(1) || NO_DATA}</span> °C</span></div>
+                    </div>
+                </div>
+
+                <!-- Eigene Zeile: Die Energiekarte stand vorher im selben Grid
+                     wie Kompressor/Temperaturen und wurde auf breiten
+                     Bildschirmen neben statt unter der Temperaturkarte
+                     angezeigt. -->
+                <div class="grid">
+                    <!-- Energie & Solar -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon green">🔋</div>
+                            <div class="card-title">Energie & Solar</div>
+                        </div>
+                        <div class="temp-display">
+                            <span class="temp-value" id="energy-soc">${energy.soc ?? 0}</span>
+                            <span class="temp-unit">%</span>
+                        </div>
+                        <div class="temp-label">Batterie</div>
+                        <div class="temp-bar-row"><div class="temp-bar"><div class="temp-bar-fill" id="energy-soc-bar"></div></div></div>
+                        <div class="energy-flow" id="energy-flow">
+                            <div class="energy-flow-row"><span class="energy-flow-label">PV-Erzeugung</span><div class="temp-bar"><div class="temp-bar-fill is-pv" id="energy-flow-pv"></div></div><span class="energy-flow-value" id="energy-flow-pv-val">—</span></div>
+                            <div class="energy-flow-row"><span class="energy-flow-label">Hausverbrauch</span><div class="temp-bar"><div class="temp-bar-fill is-home" id="energy-flow-haus"></div></div><span class="energy-flow-value" id="energy-flow-haus-val">—</span></div>
+                            <div class="energy-flow-row"><span class="energy-flow-label">Netzbezug</span><div class="temp-bar"><div class="temp-bar-fill is-grid" id="energy-flow-grid"></div></div><span class="energy-flow-value" id="energy-flow-grid-val">—</span></div>
+                        </div>
+                        <div class="info-row"><span class="info-label">Batterie-Leistung</span><span class="info-value"><span id="energy-battery">${energy.battery_power ?? 0}</span> W</span></div>
+                        <div class="info-row"><span class="info-label">Einspeisung</span><span class="info-value"><span id="energy-feedin">${energy.feed_in ?? 0}</span> W</span></div>
+                        <div class="info-row"><span class="info-label" title="Tatsächliche Erzeugung der Strings (Gleichstromseite)">PV-Erzeugung</span><span class="info-value"><span id="energy-pv">${energy.pv_generation_w ?? NO_DATA}</span> W</span></div>
+                        <div class="info-row"><span class="info-label" title="Alter der Solax-Livedaten. Der Wechselrichter aktualisiert nur etwa alle 5 Minuten (API-Rate-Limit) - Regelentscheidungen nutzen daher bis zu ~5 min alte Werte. Der Stale-Schutz greift erst bei 15 min.">Datenalter (Solar)</span><span class="info-value" id="energy-age">${NO_DATA}</span></div>
+                        <div class="info-row"><span class="info-label" title="Was das Haus aktuell aufnimmt">Hausverbrauch</span><span class="info-value"><span id="energy-haus">${energy.hausverbrauch_w ?? NO_DATA}</span> W</span></div>
+                        <div class="info-row"><span class="info-label" title="Wechselrichter-Ausgang = Haus + Netz. Nachts rund 250 W, obwohl die Sonne nichts liefert - nicht mit der PV-Erzeugung verwechseln.">Wechselrichter-Ausgang (AC)</span><span class="info-value"><span id="energy-ac">${energy.ac_power ?? NO_DATA}</span> W</span></div>
+                        <div class="info-row" id="energy-stale-row" style="display:none;color:#ff6b6b"><span class="info-label">⚠ Solar-Daten</span><span class="info-value">veraltet -> PV-Regeln pausiert</span></div>
+                        <div class="info-row"><span class="info-label">Prognose Heute</span><span class="info-value" id="energy-forecast-today">${energy.forecast_today != null ? Math.round(energy.forecast_today) + ' Wh' : NO_DATA}</span></div>
+                        <div class="info-row"><span class="info-label">Prognose Morgen</span><span class="info-value" id="energy-forecast-tomorrow">${energy.forecast_tomorrow != null ? Math.round(energy.forecast_tomorrow) + ' Wh' : NO_DATA}</span></div>
+                        <div class="info-row"><span class="info-label">Prognose Uebermorgen</span><span class="info-value" id="energy-forecast-day2">${energy.forecast_day2 != null ? Math.round(energy.forecast_day2) + ' Wh' : NO_DATA}</span></div>
+                    </div>
+                </div>
+
+                <div class="grid">
+                    <!-- Aktive Regel (Pareto) -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon purple">🎯</div>
+                            <div class="card-title">Aktive Regel</div>
+                        </div>
+                        <div class="temp-display">
+                            <span class="temp-value" style="font-size:1.5rem" id="rule-name">${mode.active_rule || 'Keine'}</span>
+                        </div>
+                        <div class="info-row"><span class="info-label">Gewünschte Regel</span><span class="info-value" id="rule-requested">${mode.requested_rule || '—'}</span></div>
+                        <div class="info-row"><span class="info-label">Quelle beim Start</span><span class="info-value" id="rule-source">${mode.source_at_start || mode.effective_source || '—'}</span></div>
+                        <div class="info-row"><span class="info-label">Aktuell verfügbare Quelle</span><span class="info-value" id="rule-source-current">${mode.source_current || mode.effective_source || '—'}</span></div>
+                        <div class="info-row"><span class="info-label">Fuehler</span><span class="info-value" id="rule-sensor">${mode.active_rule_sensor || ''}</span></div>
+                        <div class="info-row"><span class="info-label">Entscheidung</span><span class="info-value" id="rule-decision"></span></div>
+                        <div class="info-row"><span class="info-label">Einschaltpunkt</span><span class="info-value"><span id="setpoint-ein">${setpoints?.einschaltpunkt ?? NO_DATA}</span> °C</span></div>
+                        <div class="info-row"><span class="info-label">Ausschaltpunkt</span><span class="info-value"><span id="setpoint-aus">${setpoints?.ausschaltpunkt ?? NO_DATA}</span> °C</span></div>
+                        <div class="info-row"><span class="info-label">Sicherheit</span><span class="info-value"><span id="setpoint-sicherheit">${setpoints?.sicherheits_temp ?? NO_DATA}</span> °C</span></div>
+                        <div class="info-row"><span class="info-label">Min. Verdampfer</span><span class="info-value"><span id="setpoint-verdampfer">${setpoints?.verdampfertemperatur ?? NO_DATA}</span> °C</span></div>
+                    </div>
+
+                                        <!-- Prioritaets-Regeln -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon yellow">🏆</div>
+                            <div class="card-title">Prioritaeten</div>
+                            <span style="font-size:0.7rem; color:var(--text-secondary)">Klick = Details</span>
+                        </div>
+                        <div class="info-row" id="rules-summary" style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:6px"></div>
+<div id="rules-list">${regelnHtml}</div>
+                    </div>
+
+                    <!-- Betriebsmodi -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon blue">🎛️</div>
+                            <div class="card-title">Betriebsmodi</div>
+                        </div>
+                        <div class="info-row"><span class="info-label">Modus</span><span class="info-value" id="mode-current">${mode.current || 'Normal'}</span></div>
+                        <div class="toggle-switch" onclick="toggleMode('bademodus', ${mode.bath_active})">
+                            <span class="toggle-label">Bademodus</span>
+                            <div class="switch ${mode.bath_active ? 'active' : ''}" id="switch-bath"></div>
+                        </div>
+                        <div class="toggle-switch" onclick="toggleMode('urlaubsmodus', ${mode.holiday_active})">
+                            <span class="toggle-label">Urlaubsmodus</span>
+                            <div class="switch ${mode.holiday_active ? 'active' : ''}" id="switch-holiday"></div>
+                        </div>
+                        <div class="toggle-switch">
+                            <span class="toggle-label">Solar Ueberschuss</span>
+                            <div class="switch ${mode.solar_active ? 'active' : ''}" id="switch-solar"></div>
+                        </div>
+                        <div class="toggle-switch">
+                            <span class="toggle-label">Nachtsperre</span>
+                            <div class="switch ${mode.nightsperre_active ? 'active' : ''}" id="switch-night"></div>
+                        </div>
+                        <div class="toggle-switch">
+                            <span class="toggle-label">Sommer-Modus</span>
+                            <div class="switch ${mode.sommer_modus_aktiv ? 'active' : ''}" id="switch-sommer"></div>
+                        <div class="info-row" style="font-size:0.8rem;color:var(--text-secondary)" id="sommer-info">${mode.sommer_modus_aktiv ? 'Temp-Offset: ' + mode.sommer_modus_offset_c + '°C (' + mode.sommer_modus_tage_ueber + '/' + mode.sommer_modus_benoetigte + ' Tage) | PV-Überschuss erst ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W' : 'Inaktiv (PV-Überschuss ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W)'}</div>
+                        </div>
+                        <!-- Legionellenprophylaxe-Planung (aus state.legionellen_planned_*) -->
+                        <div class="info-row"><span class="info-label">🦠 Legionellen</span><span class="info-value" id="legionellen-info">${(statusData.legionellen && statusData.legionellen.aktiv) ? '🔄 aktiv (Ziel ' + (statusData.legionellen.target_temp_c ?? '60') + '°C)' : (statusData.legionellen && statusData.legionellen.planned_day ? '⏰ geplant: ' + statusData.legionellen.planned_day + ' ' + (statusData.legionellen.planned_time || '') : (statusData.legionellen && statusData.legionellen.last_done ? '✓ KW ' + statusData.legionellen.last_done.split('-')[1] : '— keine Planung'))}</span></div>
+                        <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="legionellen-detail">${(statusData.legionellen && statusData.legionellen.aktiv) ? '' : (statusData.legionellen && statusData.legionellen.planned_reason ? ('Start am besten Forecast-Tag · ' + statusData.legionellen.planned_reason) : '')}</div>
+                        <!-- Wochenendprognose (BUGFIX 21.10.2026): die Tagesprognose der kommenden
+                             Tage. Sie entscheidet, welcher der drei Tage Freitag/Samstag/Sonntag
+                             fuer die Legionellenprophylaxe gewaehlt wird - nach UEBERSCHUSS
+                             (Prognose minus Hausverbrauch), nicht nach roher Prognose. -->
+                        <div class="info-row" title="Tagesprognose der kommenden Tage. Die Legionellenplanung waehlt daraus den Tag mit dem groessten Ueberschuss (Prognose minus Hausverbrauch)."><span class="info-label">Wochenendprognose</span><span class="info-value" id="energy-forecast-wochenende">${(() => { const t = energy.forecast_tage_wh_m2 || {}; const namen = ['So','Mo','Di','Mi','Do','Fr','Sa']; const teile = Object.entries(t).map(([d,w]) => { const dt = new Date(d + 'T12:00:00'); const nm = namen[dt.getDay()]; return nm + ' ' + Math.round(w); }).filter(x => /^(Fr|Sa|So) /.test(x)); return teile.length ? teile.join(' / ') + ' Wh' : NO_DATA; })()}</span></div>
+                    </div>
+
+                    <!-- Letzte Entscheidungen -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon yellow">📜</div>
+                            <div class="card-title">Letzte Entscheidungen</div>
+                        </div>
+                        <div id="entscheidungen-liste" style="font-size:0.78rem;max-height:260px;overflow-y:auto">
+                            <div style="color:var(--text-secondary)">Noch keine Eintraege</div>
+                        </div>
+                    </div>
+
+                    <!-- Energiebilanz -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon green">🌱</div>
+                            <div class="card-title">Ernte (Energiebilanz)</div>
+                        </div>
+                        <div class="temp-display">
+                            <span class="temp-value" id="kpi-heute-kwh">0.0</span>
+                            <span class="temp-unit">kWh</span>
+                        </div>
+                        <div class="temp-label">WP-Energie heute</div>
+                        <div class="info-row"><span class="info-label">Anteil PV/Batterie</span><span class="info-value" id="kpi-heute-pv">—</span></div>
+                        <div class="info-row"><span class="info-label">Netzanteil heute</span><span class="info-value" id="kpi-heute-netz">0.00 kWh</span></div>
+                        <div class="info-row"><span class="info-label">Netzkosten heute</span><span class="info-value" id="kpi-heute-kosten">0.00 EUR</span></div>
+                        <div class="info-row"><span class="info-label">Laufzeit heute</span><span class="info-value" id="kpi-heute-laufzeit">0 min</span></div>
+                        <div class="info-row"><span class="info-label">7 Tage: PV/Batterie-Anteil</span><span class="info-value" id="kpi-woche-pv">—</span></div>
+                        <div class="info-row"><span class="info-label">7 Tage: Netzkosten</span><span class="info-value" id="kpi-woche-kosten">0.00 EUR</span></div>
+                        <div class="info-row"><span class="info-label">Quellen heute</span><span class="info-value" id="kpi-heute-quellen">—</span></div>
+                        <div class="info-row"><span class="info-label">Ohne PV-Nachweis</span><span class="info-value" id="kpi-heute-unklar">—</span></div>
+                    </div>
+
+                    <!-- Selbstlernen -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon blue">🧠</div>
+                            <div class="card-title">Selbstlernen</div>
+                        </div>
+                        <div class="info-row"><span class="info-label">Gelernte Zapf-Zeit</span><span class="info-value" id="learn-target">—</span></div>
+                        <div class="info-row"><span class="info-label">Abend-Fenster (gelernt)</span><span class="info-value" id="learn-fenster">—</span></div>
+                        <div class="info-row"><span class="info-label">Heizrate Winter</span><span class="info-value" id="learn-rate-winter">—</span></div>
+                        <div class="info-row"><span class="info-label">Heizrate Uebergang</span><span class="info-value" id="learn-rate-transition">—</span></div>
+                        <div class="info-row"><span class="info-label">Heizrate Sommer</span><span class="info-value" id="learn-rate-summer">N/A</span></div>
+                        <div class="info-row"><span class="info-label">Lern-Basis</span><span class="info-value" id="learn-counts">-</span></div>
+                        <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)">CalcStart richtet die Vorheizung an der gelernten Zapf-Zeit aus; MinTemp-Fenster folgen dem gelernten Abend-Fenster.</div>
+                        <div class="info-row"><span class="info-label">Komfort-Verletzungen (7T)</span><span class="info-value" id="learn-komfort">—</span></div>
+                        <div class="info-row"><span class="info-label">Morgen-Zapf-Zeit (gelernt)</span><span class="info-value" id="learn-morgen">—</span></div>
+                        <div class="info-row"><span class="info-label">Forecast-Kalibrierung</span><span class="info-value" id="learn-fc-ratio">—</span></div>
+                        <div class="info-row"><span class="info-label">WW-Quellen (Laufzeit)</span><span class="info-value" id="learn-quellen" style="font-size:0.75rem">—</span></div>
+                        <div class="info-row"><span class="info-label">Zu fr&uuml;h geheizt (14T)</span><span class="info-value" id="learn-zufrueh">—</span></div>
+                                                <div class="info-row"><span class="info-label">Letzte Zapfung</span><span class="info-value" id="learn-letzte-zapfung" style="font-size:0.75rem">—</span></div>
+                                                <div class="info-row"><span class="info-label">Zapfungs-Vorhaltung</span><span class="info-value" id="learn-zapf-vorhaltung" style="font-size:0.75rem">&mdash;</span></div>
+                                                <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="learn-zapf-hinweis"></div>
+<!-- BUGFIX (22.10.2026): Der LERNSTAND - wie viele Rohdaten vorliegen
+                             und wie weit das Gelernte fortgeschritten ist. Ohne das ist
+                             nicht erkennbar, ob die Steuerung wirklich lernt oder
+                             auf Defaults faehrt. -->
+<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border-color,rgba(128,128,128,0.25))">
+<div class="info-row"><span class="info-label">Lernstand</span><span class="info-value" id="learn-stand" style="font-size:0.75rem">&mdash;</span></div>
+<div class="info-row"><span class="info-label">Stundenprofil</span><span class="info-value" id="learn-stand-stunden" style="font-size:0.75rem">&mdash;</span></div>
+<div class="info-row"><span class="info-label">Tagesbilanz (Wochentage)</span><span class="info-value" id="learn-stand-bilanz" style="font-size:0.75rem">&mdash;</span></div>
+<div class="info-row"><span class="info-label">Prognose-Korrektur</span><span class="info-value" id="learn-stand-korrektur" style="font-size:0.75rem">&mdash;</span></div>
+<div class="info-row" id="learn-stand-hinweis-row" style="display:none">
+<span class="info-label" style="font-size:0.75rem;color:var(--text-secondary)">Hinweis</span>
+<span class="info-value" id="learn-stand-hinweis" style="font-size:0.75rem;color:var(--text-secondary)"></span>
+</div>
+</div>
+                                            </div>
+
+                    <!-- PV-Ueberschuss-Profil (gelernt) -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon green">&#128202;</div>
+                            <div class="card-title">&Uuml;berschuss-Profil (gelernt)</div>
+                        </div>
+                        <div id="surplus-bars" style="margin:6px 0"></div>
+                        <!-- BUGFIX (21.10.2026): Tages-Haushaltsbilanz je
+                             Wochentag. Das Profil oben (stuendliche
+                             Netzeinspeisung) unterscheidet KEINE Wochentage
+                             und ist kein Tagesprofil - die Legionellenwahl
+                             stuetzt sich deshalb auf diese Bilanz. -->
+                        <div id="haushalt-wochentage" style="margin:8px 0;font-size:0.8rem"></div>
+                        <!-- BUGFIX (21.10.2026): Die gelernten Korrekturfaktoren
+                             je Stunde machen sichtbar, OB und WIE stark die
+                             Wetterprognose von der Realitaet abweicht. -->
+                        <div id="prognose-korrektur" style="margin:10px 0;font-size:0.8rem"></div>
+                        <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)">HAUSVERBRAUCH je Stunde (gelernt, bei ausgeschalteter WP). BUGFIX 21.10.2026: Das Profil misst jetzt den Hausverbrauch, nicht die Netzeinspeisung - die ist nachts 0 und beschreibt den PV-&Uuml;berschuss, nicht den Haushalt. Rote Balken sind Verbrauchsspitzen (&gt;800 W, z.&nbsp;B. Kochen) - sie verfr&uuml;hen den CalcStart-Sp&auml;test-Start.</div>
+                    </div>
+
+                    <!-- Boiler-Fuellstand (Punkt A) -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon orange">🛁</div>
+                            <div class="card-title">Boiler-Vorrat</div>
+                        </div>
+                        <div class="temp-display">
+                            <span class="temp-value" id="boiler-liter">0</span>
+                            <span class="temp-unit">L</span>
+                        </div>
+                        <div class="temp-label">Warmwasser &gt; 40&deg;C</div>
+                        <div class="info-row"><span class="info-label">Fuellstand</span><span class="info-value" id="boiler-anteil">—</span></div>
+                        <div class="progress-bar" style="height:10px;background:#333;border-radius:5px;overflow:hidden;margin-top:8px">
+                            <div id="boiler-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#ff9800,#ffc107);transition:width .5s"></div>
+                        </div>
+                    </div>
+
+                    <!-- Taktschutz + Komfort (Punkte B/D) -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon purple">🛡️</div>
+                            <div class="card-title">Taktschutz</div>
+                        </div>
+                        <div class="info-row"><span class="info-label">Wechsel / Stunde</span><span class="info-value" id="takt-wechsel">0</span></div>
+                        <div class="info-row"><span class="info-label">Grenzwert</span><span class="info-value" id="takt-grenze">8</span></div>
+                        <div class="info-row"><span class="info-label">Status</span><span class="info-value" id="takt-status">OK</span></div>
+                    </div>
+
+                    <!-- PV-Profil (Punkt E) -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon green">☀️</div>
+                            <div class="card-title">PV-Profil (gelernt vs Forecast)</div>
+                        </div>
+                        <div class="info-row"><span class="info-label">Peak-Leistung (&empty;)</span><span class="info-value" id="pv-peak">—</span></div>
+                        <div class="info-row"><span class="info-label">Mittags-Erwartung</span><span class="info-value" id="pv-mittag">—</span></div>
+                        <div class="info-row"><span class="info-label">Abend-Erwartung (17h)</span><span class="info-value" id="pv-abend">—</span></div>
+                        <div class="info-row" id="forecast-info-row" style="display:none">
+                            <span class="info-label">Forecast (stundenscharf)</span>
+                            <span class="info-value" id="pv-forecast">—</span>
+                        </div>
+                        <canvas id="pv-profil-chart" height="90" style="margin-top:8px"></canvas>
+                        <div class="info-row" style="margin-top:8px;">
+                            <span class="info-label">Legende</span>
+                            <span class="info-value">
+                                <span style="display:inline-block;width:10px;height:10px;background:#ff9800;margin-right:4px;"></span>gelernt 
+                                <span style="display:inline-block;width:10px;height:10px;background:#22b8cf;margin-left:8px;margin-right:4px;"></span>Forecast
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Forecast-Kalibrierung -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon green">📊</div>
+                            <div class="card-title">Forecast-Kalibrierung</div>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Kalibrierungsfaktor</span>
+                            <span class="info-value" id="calib-factor">—</span>
+                        </div>
+                        <div class="info-row">
+                            <span class="info-label">Samples</span>
+                            <span class="info-value" id="calib-samples">—</span>
+                        </div>
+                        <div class="info-row" id="calib-status-row" style="display:none">
+                            <span class="info-label">Status</span>
+                            <span class="info-value" id="calib-status">—</span>
+                        </div>
+                        <div class="info-row" id="calib-deviation-row" style="display:none">
+                            <span class="info-label">Abweichung (heute)</span>
+                            <span class="info-value" id="calib-deviation">—</span>
+                        </div>
+                    </div>
+
+                    <!-- Analyse-Qualität -->
+                    <div class="card" id="analysis-quality-card">
+                        <div class="card-header">
+                            <div class="card-icon green">🧪</div>
+                            <div class="card-title">Analyse-Qualität</div>
+                        </div>
+                        <div class="info-row"><span class="info-label">Status</span><span class="info-value" id="analysis-quality-status">Noch kein Bericht</span></div>
+                        <div class="info-row"><span class="info-label">Erstellt</span><span class="info-value" id="analysis-quality-generated">—</span></div>
+                        <div class="info-row"><span class="info-label">Umfang</span><span class="info-value" id="analysis-quality-summary">—</span></div>
+                        <div class="info-row"><span class="info-label">Szenarien</span><span class="info-value" id="analysis-quality-scenarios">—</span></div>
+                        <div class="info-row"><span class="info-label">Revision</span><span class="info-value" id="analysis-quality-revision">—</span></div>
+                    </div>
+
+                    <!-- System Info -->
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="card-icon blue">ℹ️</div>
+                            <div class="card-title">System</div>
+                        </div>
+                        <div class="info-row" id="system-update-row"><span class="info-label">Letztes Update</span><span class="info-value" id="system-update">${system.last_update || NO_DATA}</span></div>
+                        <div class="info-row"><span class="info-label">Sonnenaufgang</span><span class="info-value" id="system-sunrise">${energy.sunrise || NO_DATA}</span></div>
+                        <div class="info-row"><span class="info-label">Sonnenuntergang</span><span class="info-value" id="system-sunset">${energy.sunset || NO_DATA}</span></div>
+                        <div class="info-row"><span class="info-label">WP Leistung</span><span class="info-value" id="system-wp-leistung">${priority?.wp_leistung || 0} W</span></div>
+                        <div class="info-row"><span class="info-label">Nachtsperre</span><span class="info-value" id="system-nachtsperre">${nachtsperreTxt}</span></div>
+                    </div>
+                </div>
+            `);
+            // Chart wird jetzt in loadHistory() erstellt, sobald CSV-Daten da sind
+            setTimeout(() => { if (!chart) createChart(); }, 5000);
+        }
+
+                function toggleMode(modeName, currentState) {
+            sendControl('set_mode', { mode: modeName, active: !currentState });
+        }
+
+        function toggleRuleDetail(ruleId) {
+            const el = document.getElementById('rule-decision-' + ruleId);
+            if (el) {
+                el.classList.toggle('visible');
+            }
+        }
+
+                // ===== Zoom / Horizontal / Fullscreen Funktionen =====
+        function resetChartZoom() {
+            if (chart) {
+                chart.resetZoom();
+            }
+        }
+
+        function toggleHorizontal() {
+            const wrapper = document.getElementById('chart-wrapper');
+            const btn = document.getElementById('btn-horizontal');
+            wrapper.classList.toggle('horizontal-mode');
+            btn.classList.toggle('active');
+            if (chart) chart.resize();
+        }
+
+        function toggleFullscreen() {
+            const wrapper = document.getElementById('chart-wrapper');
+            const btn = document.getElementById('btn-fullscreen');
+            wrapper.classList.toggle('fullscreen');
+            btn.classList.toggle('active');
+            if (chart) chart.resize();
+            if (wrapper.classList.contains('fullscreen')) {
+                document.addEventListener('keydown', _fsEscapeHandler);
+            } else {
+                document.removeEventListener('keydown', _fsEscapeHandler);
+            }
+        }
+
+        function _fsEscapeHandler(e) {
+            if (e.key === 'Escape') {
+                const wrapper = document.getElementById('chart-wrapper');
+                if (wrapper.classList.contains('fullscreen')) {
+                    wrapper.classList.remove('fullscreen');
+                    document.getElementById('btn-fullscreen').classList.remove('active');
+                    if (chart) chart.resize();
+                    document.removeEventListener('keydown', _fsEscapeHandler);
+                }
+            }
+        }
+
+        function startAnalysisPolling(delay = ANALYSIS_INTERVAL_MS) {
+            window.clearTimeout(analysisPollTimer);
+            // Gleiches Muster wie startStatusPolling: ohne finally kann ein
+            // Fehler in fetchAnalysis die Schleife beenden - die Analysekarte
+            // bliebe dann bei ihrem letzten Stand stehen.
+            analysisPollTimer = window.setTimeout(async () => {
+                if (document.hidden || !navigator.onLine) {
+                    startAnalysisPolling();
+                    return;
+                }
+                try {
+                    await fetchAnalysis(true);
+                } catch (err) {
+                    console.error('Analyseabruf abgebrochen, Schleife laeuft weiter:', err);
+                } finally {
+                    startAnalysisPolling();
+                }
+            }, delay);
+        }
+
+        function startStatusPolling(delay = STATUS_INTERVAL_MS) {
+            window.clearTimeout(statusPollTimer);
+            if (document.hidden || !navigator.onLine) {
+                showOfflineState(navigator.onLine);
+                // WICHTIG: hier NEU PLANEN und nicht einfach returnen.
+                // navigator.onLine ist false, sobald das Geraet kein Internet
+                // hat - die WebApp laeuft aber ueber Tailscale/Cloudflare
+                // oder das lokale WLAN sehr wohl erreichbar. Ohne Neuplanung
+                // stirbt die Schleife hier endgueltig: die Anzeige bleibt beim
+                // letzten Stand stehen und aktualisiert sich nie wieder.
+                // (startAnalysisPolling verhielt sich schon richtig.)
+                // Im Hintergrund/Offline reicht der lange Takt: es wird kein
+                // Request gemacht, nur seltener nachgesehen.
+                // Backlog-Punkt 3: Nach > 1 h versteckt die Schleife ganz
+                // aussetzen (keine weiteren Timer-Wakeups). `visibilitychange`
+                // startet sie beim Sichtbarwerden sofort neu.
+                if (document.hidden && hiddenSince === null) {
+                    hiddenSince = Date.now();
+                }
+                if (document.hidden && hiddenSince !== null
+                    && (Date.now() - hiddenSince) >= HIDDEN_STOP_AFTER_MS) {
+                    statusPollTimer = null;
+                    return;
+                }
+                statusPollTimer = window.setTimeout(
+                    () => startStatusPolling(), HIDDEN_POLL_INTERVAL_MS);
+                return;
+            }
+            // try/finally ist hier Pflicht, nicht Kosmetik. Ein Fehler in
+            // fetchStatus - etwa ein fehlendes DOM-Element, an dem dessen
+            // eigener catch-Block dann ebenfalls scheitert - wuerde sonst
+            // startStatusPolling nie erreichen. Die Schleife stirbt, die
+            // Anzeige bleibt bei ihrem letzten guten Stand stehen und
+            // meldet weiter "verbunden". Beobachtet: WebApp zeigte
+            // Verbindung, aber keine weiteren Werte mehr.
+            statusPollTimer = window.setTimeout(async () => {
+                try {
+                    await fetchStatus();
+                } catch (err) {
+                    console.error('Statusabruf abgebrochen, Schleife laeuft weiter:', err);
+                } finally {
+                    startStatusPolling();
+                }
+            }, delay);
+        }
+
+        // Auto-refresh with visibility/offline awareness (after DOM ready)
+        document.addEventListener('DOMContentLoaded', () => {
+            // Initial load mit Fehlerbehandlung
+            fetchStatus().catch(error => {
+                console.error('Initial fetch failed:', error);
+                const fehlerText = 'Initial load failed: ' + (error.message || 'Unbekannter Fehler');
+                // Ins Steuerungs-Log (1.10.29): Der Startabruf ist der
+                // einzige, den der Nutzer als "App laedt nicht" erlebt.
+                meldeAnServer(fehlerText, 'status');
+                // Zeige Fehler auf der Seite an
+                const errorPanel = document.getElementById('error-panel');
+                const errorMsg = document.getElementById('error-message');
+                if (errorPanel && errorMsg) {
+                    errorMsg.textContent = fehlerText;
+                    errorPanel.style.display = 'block';
+                }
+            }).then(() => {
+                // Nach dem ersten Fetch Historie, Analyse und Fehler laden
+                loadHistory(currentHistoryHours);
+                fetchAnalysis(true);
+                fetchErrors(true);
+            });
+
+            startStatusPolling();
+            startAnalysisPolling();
+
+            // Fehlerhistorie: Karten-Button oeffnet/schliesst die Liste.
+            const btnHisto = document.getElementById('btn-error-history');
+            if (btnHisto) btnHisto.addEventListener('click', () => toggleErrorHistory());
+            const btnHistoClose = document.getElementById('btn-error-history-close');
+            if (btnHistoClose) btnHistoClose.addEventListener('click', () => toggleErrorHistory(false));
+            const btnHistoRefresh = document.getElementById('btn-error-history-refresh');
+            if (btnHistoRefresh) {
+                btnHistoRefresh.addEventListener('click', () => fetchErrors(true).then(renderErrorHistory));
+            }
+            const selLimit = document.getElementById('error-history-limit');
+            if (selLimit) selLimit.addEventListener('change', () => fetchErrors(true).then(renderErrorHistory));
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                // W1 (24.10.2026): Beim Verstecken sofort auf den langen
+                // Hintergrund-Takt umplanen - sonst laeuft der 5-s-Timer
+                // noch bis zu einmal weiter, bevor er auf 30 s umstellt.
+                // Backlog-Punkt 3: Zeitpunkt merken, ab dem der Poll nach
+                // > 1 h Inaktivitaet ausgesetzt wird.
+                hiddenSince = Date.now();
+                startStatusPolling();
+                startAnalysisPolling();
+                return;
+            }
+            // Tab wieder sichtbar: Inaktivitaets-Timer zuruecksetzen und die
+            // Schleife sofort neu starten (auch nach > 1 h Inaktivitaet).
+            hiddenSince = null;
+            if (navigator.onLine) {
+                fetchStatus();
+                startStatusPolling();
+                startAnalysisPolling();
+                fetchErrors();
+            }
+        });
+        window.addEventListener('online', () => {
+            fetchStatus();
+            startStatusPolling();
+            startAnalysisPolling();
+            fetchErrors(true);
+        });
+        window.addEventListener('offline', () => {
+            showOfflineState(false);
+            // Sofort auf den langen Takt umplanen (kein Request solange offline).
+            startStatusPolling();
+        });
+
+        // Register service worker for PWA
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('service-worker.js')
+                .catch(err => {
+                    console.error('Service Worker registration failed:', err);
+                    // Ins Steuerungs-Log (1.10.29): Ohne Service Worker fehlt
+                    // die Offline-Huelle - die App bleibt offline leer, ohne
+                    // dass im Betriebslog ein Grund steht.
+                    meldeAnServer('Service-Worker-Registrierung: '
+                        + (err && err.message ? err.message : String(err)), 'sw');
+                });
+        }

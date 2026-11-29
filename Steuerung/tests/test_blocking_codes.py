@@ -354,7 +354,7 @@ def test_statuszeile_sagt_info_statt_blocking():
 
 
 def test_webapp_stellt_normalzustand_als_info_dar():
-    html = (PROJEKT / "webapp" / "index.html").read_text(encoding="utf-8")
+    html = ((PROJEKT / "webapp" / "index.html").read_text(encoding="utf-8") + (PROJEKT / "webapp" / "app.js").read_text(encoding="utf-8") + (PROJEKT / "webapp" / "app.css").read_text(encoding="utf-8"))
     assert "boiler_bereits_warm" in html
     assert "mode.blocking_code" in html
 

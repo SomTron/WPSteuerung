@@ -18,8 +18,13 @@ WEBAPP = os.path.join(
 
 
 def _html() -> str:
+    basis = os.path.dirname(WEBAPP)
     with open(WEBAPP, encoding="utf-8") as f:
-        return f.read()
+        text = f.read()
+    for name in ("app.js", "app.css"):
+        with open(os.path.join(basis, name), encoding="utf-8") as f:
+            text += f.read()
+    return text
 
 
 def test_fehlerleiste_existiert_im_markup():

@@ -28,12 +28,14 @@
 // waehrend die Regel schon "ZU SPAET" meldet.
 // v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
 // unter der Temperaturkarte - die Huelle muss neu geladen werden.
-const CACHE_NAME = 'wp-webapp-shell-v26';
-// v26 (28.11.2026): P95-Antwortzeit des /status als Header-Badge sichtbar
-// (Backlog-Punkt 2, 1.10.45) - die Huelle muss neu geladen werden.
+const CACHE_NAME = 'wp-webapp-shell-v27';
+// v27 (28.11.2026): CSS/JS aus index.html in app.css/app.js ausgelagert
+// (1.10.46) - die Huelle muss neu geladen werden, sonst fehlt die Datei.
 const APP_SHELL = [
     './',
     './index.html',
+    './app.css',
+    './app.js',
     './manifest.json',
     // Chart.js + Zoom-Plugin liegen lokal im Repo (webapp/vendor/). Sie
     // gehoeren zur Huelle: ohne sie fehlt der Temperaturverlauf, und ein
@@ -118,7 +120,8 @@ self.addEventListener('fetch', event => {
     // liegen lokal im Repo und aendern sich nur mit dem Deployment - dafuer
     // sorgt der Cache-Name. Ohne diesen Zweig waeren sie offline nicht
     // verfuegbar und der Temperaturverlauf fehlte.
-    if (url.pathname.startsWith('/vendor/')) {
+    if (url.pathname.startsWith('/vendor/') ||
+        url.pathname === '/app.css' || url.pathname === '/app.js') {
         event.respondWith(
             caches.match(event.request).then(cached => {
                 if (cached) return cached;

@@ -26,8 +26,13 @@ API = os.path.join(ROOT, 'Steuerung', 'api_status.py')
 
 
 def _webapp():
+    basis = os.path.dirname(WEBAPP)
     with open(WEBAPP, encoding='utf-8') as fh:
-        return fh.read()
+        text = fh.read()
+    for name in ('app.js', 'app.css'):
+        with open(os.path.join(basis, name), encoding='utf-8') as fh:
+            text += fh.read()
+    return text
 
 
 def _api():
