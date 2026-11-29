@@ -105,7 +105,7 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.46';
+        const APP_VERSION = '1.10.47';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -260,6 +260,12 @@
         // setzt den Grundaufbau der App. Bricht renderApp() hier ab, wird
         // ueberhaupt nichts gerendert - deshalb der Hinweis statt eines
         // stillen Abbruchs.
+        // Letzter gerenderter Template-Inhalt. Verhindert DOM-Thrash: der
+        // Status-Poll laeuft alle 5 s, ein identisches Template (nachts/stabil)
+        // wuerde sonst bei jedem Poll DOM, Fokus und Scroll-Position zerstoeren
+        // und auf dem Pi CPU kosten. Der Vergleich nutzt den INPUT (nicht
+        // el.innerHTML, das der Browser normalisiert und daher nie gleich ist).
+        let lastAppHtml = null;
         function setAppHtml(html) {
             const el = document.getElementById('app');
             if (!el) {
@@ -269,7 +275,9 @@
                 meldeAnServer('renderApp: Container #app nicht gefunden', 'ui');
                 return false;
             }
+            if (html === lastAppHtml) return true;
             el.innerHTML = html;
+            lastAppHtml = html;
             return true;
         }
 

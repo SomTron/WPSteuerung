@@ -28,9 +28,9 @@
 // waehrend die Regel schon "ZU SPAET" meldet.
 // v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
 // unter der Temperaturkarte - die Huelle muss neu geladen werden.
-const CACHE_NAME = 'wp-webapp-shell-v27';
-// v27 (28.11.2026): CSS/JS aus index.html in app.css/app.js ausgelagert
-// (1.10.46) - die Huelle muss neu geladen werden, sonst fehlt die Datei.
+const CACHE_NAME = 'wp-webapp-shell-v28';
+// v28 (28.11.2026): setAppHtml rendert nur bei geaendertem Template neu
+// (DOM-Thrash/Fokus-Verlust alle 5 s vermieden, 1.10.47) - Huelle neu laden.
 const APP_SHELL = [
     './',
     './index.html',
