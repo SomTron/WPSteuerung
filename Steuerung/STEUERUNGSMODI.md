@@ -40,18 +40,27 @@ main.run_logic_step()
   └─ Legionellen-Lifecycle-Tracking
 ```
 
-> **Refactoring 11/2026:** `determine_mode_and_setpoints` war ein 850-Zeilen-Monolith.
-> Drei klar abgrenzbare Blöcke sind ausgelagert und einzeln testbar:
+> **Refactoring 11/2026:** `determine_mode_and_setpoints` war ein ~850-Zeilen-Monolith
+> und ist jetzt auf **~345 Zeilen** geschrumpft. Die klar abgrenzbaren Blöcke sind
+> ausgelagert und einzeln testbar:
 >
-> | Funktion | Zweck | Tests |
-> |---|---|---|
-> | `_baue_effektive_config(state)` | Config-Kopie mit Bademodus- (+), Urlaubs- (−), Sommer-Offset (−) | `test_sommer_pv_cap.py` |
-> | `_hole_gelernte_werte(...)` | `learning_engine.update(...)` + alle `get_learned_*`-Abfragen (9 Rückgabewerte) | indirekt via `test_learning_engine.py` |
-> | `_berechne_pv_fenster(...)` | PV-Fenster-Berechnung + Quellen-Gate (fail-open ohne Prognose) | `test_pv_fenster.py` |
+> | Funktion | Zweck |
+> |---|---|
+> | `_baue_effektive_config(state)` | Config-Kopie mit Bademodus- (+), Urlaubs- (−), Sommer-Offset (−) |
+> | `_hole_gelernte_werte(...)` | `learning_engine.update(...)` + alle `get_learned_*`-Abfragen |
+> | `_berechne_pv_fenster(...)` | PV-Fenster-Berechnung + Quellen-Gate (fail-open ohne Prognose) |
+> | `_pruefe_calcstart_nachtsperre(...)` | CalcStart-Zielzeit vs. Nachtsperre (Warnung) |
+> | `_logge_bewertung(...)` | kompakte Regel-Bewertung loggen |
+> | `_schreibe_setpoints(...)` | Gewinner + Ein-/Ausschaltpunkte in State |
+> | `_ziehe_notfall_nach(...)` | Notfall-Lauf (Prio 110) nachziehen |
+> | `_baue_ergebnis_objekt(...)` | Rückgabe-Dict bauen |
+> | `_debounce_und_bestaetige(...)` | Debounce + Mindesthaltezeit + Bestätigung |
+> | `_schreibe_entscheidungslog(...)` | Entscheidungslog (JSONL) schreiben |
 >
-> Die verbleibenden Blöcke (Gewinner-Logik, Setpoints, Entscheidungslog) sind
-> intern stark verwoben bzw. extern abgesichert (`inspect.getsource`-Vertrag in
-> `test_entscheidungs_log.py`) und bleiben bewusst in der Funktion.
+> Die Schalt-Entscheidung (`handle_compressor_on/off`) ist ebenfalls in
+> Schutz-Helfer zerlegt: `_pruefe_boiler_max_off`, `_pruefe_boiler_max_naehe`,
+> `_pruefe_start_antizipation`. In der Hauptfunktion verbleiben nur die stark
+> verwobenen Teile (Regel-Engine-Aufruf, Schichtungs-/PV-Logik).
 
 ---
 
@@ -170,9 +179,10 @@ class RegelErgebnis:
 
 ### 3.3 Ablauf von `bewerte_alle_regeln` (Schritt für Schritt)
 
-Die Funktion (Signatur in `priority_control.py:1404`) bekommt die **effektive
-Config** (inkl. Bad-/Urlaub-/Sommer-Offsets), Sensorwerte, Solardaten, Lernwerte
-und Flags.
+Die Funktion bekommt ihre Eingaben als **`RuleContext`-Dataclass** (in
+`priority_control.py`); der öffentliche `bewerte_alle_regeln`-Wrapper baut sie
+aus den bisherigen Keyword-Argumenten. Sie erhält die **effektive Config**
+(inkl. Bad-/Urlaub-/Sommer-Offsets), Sensorwerte, Solardaten, Lernwerte und Flags.
 
 Ablauf:
 
@@ -310,7 +320,7 @@ in `state.control._soll_einschalten` und ruft je nach Kompressor-Status:
    (`blocking_reason="Zieltemp erreicht"`).
 7. Sonst: Einschalten (`set_kompressor_status(True)`) und Verifizierungs-
    Startwerte (t_verd/t_unten) für die Kompressor-Verifikation speichern.
-6. **`bewerte_alle_regeln(...)`** aufrufen und das **Gewinner-Ergebnis** greifen.
+
 ### 3.6 Setpoint-Extraktion (`_extract_einschaltpunkt` / `_extract_ausschaltpunkt`)
 
 Die Setpoints werden **nicht von der Engine berechnet**, sondern pro
