@@ -10,6 +10,7 @@ wirksam bleiben.
 import logging
 
 import main
+import start_stop_watchdog
 
 
 async def _run_data_phase(session, state) -> bool:
@@ -91,6 +92,14 @@ async def _run_control_phase(session, state, data_update_ok: bool, befehle=None)
                 )
             except Exception:
                 logging.exception("Fail-safe-Ausschalten nach Regelungsfehler fehlgeschlagen")
+
+    # Start-/Stopp-Watchdog: erkennt einen "haengenden" Kompressor (EIN, aber
+    # keine Temperaturänderung ueber WPS_WATCHDOG_MIN_MIN). Rein lesend und
+    # defensiv - er greift nie in die Regelung ein und wirft nie.
+    try:
+        start_stop_watchdog.pruefe_start_stop(state)
+    except Exception:
+        logging.debug("Start/Stopp-Watchdog fehlgeschlagen", exc_info=True)
 
 
 async def _run_logging_phase(state) -> None:
