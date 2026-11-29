@@ -443,6 +443,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 _LIVE_NO_STORE_PATHS = {
     "/status", "/health", "/history", "/history/regeln",
     "/control", "/command", "/config", "/config/export", "/debug/csv", "/analysis/quality",
+    "/metrics",
 }
 
 
@@ -1833,3 +1834,7 @@ app.routes.extend(_control_router.routes)
 
 # --- Status-Builder (Router-Split) ---
 from api_status import _status_daten  # noqa: E402, F401
+
+# --- Metrik-Endpunkt (Router-Split) ---
+from api_metrics import metrics, router as _metrics_router  # noqa: E402, F401
+app.routes.extend(_metrics_router.routes)
