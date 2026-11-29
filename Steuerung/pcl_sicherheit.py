@@ -24,6 +24,18 @@ def _zyklus_id(state) -> str:
 #: lassen aber genug Zeit fuer drei Messungen.
 RATE_MESSFENSTER_MIN: float = 30.0
 
+#: Konfidenz-Stufen der Planungsrate. 0.1 = Fallback (keine Quelle),
+#: 0.3 = Saisonmittel, 0.4 = gelernte Rate; pro frischer Live-Messung kommen
+#: 0.2 dazu (bis 1.0). Vorher als Literale ueber die Funktion verstreut.
+RATE_CONFIDENCE_FALLBACK: float = 0.1
+RATE_CONFIDENCE_SAISON: float = 0.3
+RATE_CONFIDENCE_GELERNT: float = 0.4
+RATE_CONFIDENCE_PRO_LIVEMESSUNG: float = 0.2
+
+#: Fallback-Heizrate (C/h), wenn weder Live-Messung noch Lern-Engine eine
+#: brauchbare Rate liefern. Ein Default statt drei gleicher Literale.
+RATE_FALLBACK_C_H: float = 12.0
+
 
 def _planungsraten_grenzen(state):
     """(lern_min_minuten, rate_max_c_h) aus der Lern-Konfiguration.
@@ -118,7 +130,7 @@ def _rate_fuer_entscheidung(state, t_unten):
         n = len(werte)
         middle = n // 2
         rate = werte[middle] if n % 2 else (werte[middle - 1] + werte[middle]) / 2.0
-        confidence = min(1.0, 0.4 + 0.2 * n)
+        confidence = min(1.0, RATE_CONFIDENCE_GELERNT + RATE_CONFIDENCE_PRO_LIVEMESSUNG * n)
     else:
         engine = getattr(state, "learning_engine", None)
         data = getattr(engine, "data", None)
@@ -152,7 +164,7 @@ def _rate_fuer_entscheidung(state, t_unten):
             and learned > 0
         ):
             rate = float(learned)
-            confidence = 0.4
+            confidence = RATE_CONFIDENCE_GELERNT
         else:
             # Kein brauchbarer letzter Zyklus: Das SAISONMITTEL der
             # Learning-Engine ist die naechstbeste Quelle - dieselbe, die
@@ -172,15 +184,15 @@ def _rate_fuer_entscheidung(state, t_unten):
                 and saison > 0
             ):
                 rate = float(saison)
-                confidence = 0.3
+                confidence = RATE_CONFIDENCE_SAISON
             else:
                 cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
-                fallback = getattr(cfg, "rate_fallback_c_h", 12.0)
+                fallback = getattr(cfg, "rate_fallback_c_h", RATE_FALLBACK_C_H)
                 try:
-                    rate = float(fallback) if float(fallback) > 0 else 12.0
+                    rate = float(fallback) if float(fallback) > 0 else RATE_FALLBACK_C_H
                 except (TypeError, ValueError, OverflowError):
-                    rate = 12.0
-                confidence = 0.1
+                    rate = RATE_FALLBACK_C_H
+                confidence = RATE_CONFIDENCE_FALLBACK
 
     # Physikalische Obergrenze fuer ALLE Quellen. Laeuft der untere Knoten
     # sichtbar schneller als der ganze Speicher (oben bereits warm,
