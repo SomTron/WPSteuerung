@@ -1154,7 +1154,9 @@ def test_pcl_reicht_mittelfuehler_und_setpoints_an():
     """Vertrag: die Aufrufstelle fuettert die neuen Felder wirklich."""
     import inspect
     import priority_control_logic as pcl
-    quelle = inspect.getsource(pcl.determine_mode_and_setpoints)
+    # Nach dem Refactor schreibt _schreibe_entscheidungslog den Eintrag;
+    # determine_mode_and_setpoints reicht die Werte an diesen Helper weiter.
+    quelle = inspect.getsource(pcl._schreibe_entscheidungslog)
     assert 't_mitte=getattr(state.sensors, "t_mittig"' in quelle
     assert 't_verdampfer=getattr(state.sensors, "t_verd"' in quelle
     assert 'setpoint_ein=getattr(state.control, "aktueller_einschaltpunkt"' in quelle
@@ -1162,6 +1164,9 @@ def test_pcl_reicht_mittelfuehler_und_setpoints_an():
     # CalcStart-Nachrechnung: Prognose, erlernte Zielzeit und Kalibrierung
     assert '"forecast_today_wh_qm": forecast_today_wh' in quelle
     assert '"learned_target_hour": gelernte_zielzeit' in quelle
+    # Die Aufrufstelle in determine_mode_and_setpoints nutzt den Helper.
+    aufruf = inspect.getsource(pcl.determine_mode_and_setpoints)
+    assert "_schreibe_entscheidungslog(" in aufruf
 
 
 # --- 8-Tage-Fenster (Manager-Option 15) + Lese-Cache ---------------------

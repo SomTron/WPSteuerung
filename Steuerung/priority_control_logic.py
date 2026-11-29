@@ -297,6 +297,249 @@ def _gelerntes_morgenfenster(learning_engine):
 # `pcl_pv.py` (Router-Split). Re-Export am Ende dieser Datei.
 
 
+def _pruefe_calcstart_nachtsperre(state, gelernte_zielzeit):
+    """Konfigurations-Guard: CalcStart-Zielzeit vs. Nachtsperre (Abschnitt 4).
+
+    Eine Zielzeit innerhalb/hinter der Sperre macht die Regel stumm - einmal
+    pro Konfigurations-/Lernstand-Aenderung warnen, damit der Betreiber den
+    Konflikt sieht statt sich ueber kaltes Wasser zu wundern.
+    """
+    try:
+        ziel_pruefung = (
+            gelernte_zielzeit
+            if gelernte_zielzeit is not None
+            else float(state.priority_config.calculated_start.target_uhr)
+        )
+        calc_tot, _, calc_hinweis = calcstart_nachtsperre_konflikt(
+            float(ziel_pruefung),
+            state.priority_config.sicherheit.nachtsperre_start,
+            state.priority_config.sicherheit.nachtsperre_ende,
+        )
+        signatur = (calc_tot, round(float(ziel_pruefung), 2))
+        if (calc_tot or calc_hinweis) and getattr(
+            state, "_calcstart_warn_signatur", None
+        ) != signatur:
+            state._calcstart_warn_signatur = signatur
+            if calc_tot:
+                logging.error(f"CalcStart-Konflikt: {calc_hinweis}")
+            else:
+                logging.warning(f"CalcStart-Hinweis: {calc_hinweis}")
+    except (TypeError, ValueError):
+        pass  # ungueltige Lernwerte: Regel-Engine faengt das selbst ab
+
+
+def _logge_bewertung(state, alle_ergebnisse):
+    """Regel-Bewertung kompakt loggen (nur bei Aenderung) - Abschnitt 7."""
+    if _soll_priority_loggen(state, alle_ergebnisse):
+        stale_marker = "[STALE] " if _solar_daten_veraltet(state) else ""
+        logging.info(
+            f"Regel-Bewertung {stale_marker}({len(alle_ergebnisse)} Regeln):\n"
+            f"{formatiere_ergebnisse(alle_ergebnisse)}"
+        )
+
+
+def _ziehe_notfall_nach(state, alle_ergebnisse, effektive_config):
+    """Notfall-Lauf (Prio 110) nachziehen - Abschnitt 9.
+
+    Der Notfallschutz darf seine Abschalt-Hysterese nur auf den Lauf anwenden,
+    den er selbst gestartet hat. Sonst wuerde er bei warmem `oben` jeden Lauf
+    einer anderen Regel (Prio 60/47/78) ueber den Hysterese-Zweig mit Prio 110
+    abwuergen.
+    """
+    _notfall_erg = next((e for e in alle_ergebnisse if e.name == "Notfallschutz"), None)
+    if _notfall_erg is None:
+        return
+    vorher = bool(getattr(state.control, "notfall_aktiv", False))
+    if _notfall_erg.einschalten is True:
+        # Notfall laeuft (frisch gestartet ODER per Hysterese fortgesetzt)
+        nachher = True
+    elif _notfall_erg.einschalten is False:
+        # Der Notfallschutz beendet seinen eigenen Lauf -> Zustand loeschen
+        nachher = False
+    else:
+        # Stumm: Zustand unveraendert, solange der Kompressor laeuft.
+        nachher = vorher and bool(state.control.kompressor_ein)
+    state.control.notfall_aktiv = nachher
+    if vorher != nachher:
+        logging.info(
+            f"Notfallschutz-Lauf {'gestartet' if nachher else 'beendet'} "
+            f"(Fühler-Schwelle {effektive_config.notfallschutz.einschalten_bei_c}"
+            f"-{effektive_config.notfallschutz.ausschalten_bei_c}C)"
+        )
+
+
+def _baue_ergebnis_objekt(state, gewinner, alle_ergebnisse, regelfuehler,
+                          solar_ueberschuss_aktiv, should_on):
+    """Ergebnis-Objekt (Rueckgabe-Wert) bauen - Abschnitt 13."""
+    return {
+        "modus": gewinner.name if gewinner else "Keine Regel aktiv",
+        "einschaltpunkt": state.control.aktueller_einschaltpunkt,
+        "ausschaltpunkt": state.control.aktueller_ausschaltpunkt,
+        "regelfuehler": regelfuehler,
+        "solar_ueberschuss_aktiv": solar_ueberschuss_aktiv,
+        "soll_einschalten": should_on,
+        "gewinner_ergebnis": gewinner,
+        "alle_ergebnisse": alle_ergebnisse,
+    }
+
+
+def _schreibe_setpoints(state, gewinner, alle_ergebnisse, effektive_config):
+    """Gewinner + Ein-/Ausschaltpunkte in State schreiben (Abschnitt 8).
+
+    `requested_rule_name` darf eine wartende Regel sein; die `effective_*`-Felder
+    beschreiben dagegen ausschliesslich einen laufenden Hardware-Zyklus und
+    werden bei AUS nicht aus dem letzten Modus geerbt.
+    """
+    if not state.control.kompressor_ein:
+        state.control.active_rule_sensor = None
+    if gewinner is None:
+        waiting = _wartende_quellenregel(alle_ergebnisse)
+        state.control.requested_rule_name = waiting.name if waiting else None
+    else:
+        state.control.requested_rule_name = gewinner.name
+
+    state.control.source_current = _aktuelle_quellenbezeichnung(state)
+    if state.control.kompressor_ein:
+        state.control.effective_rule_name = (
+            getattr(state.control, "effective_rule_name", None)
+            or getattr(state.control, "_lauf_start_regel", None)
+            or getattr(state.control, "previous_modus", None)
+        )
+        state.control.active_rule_name = state.control.effective_rule_name
+        state.control.effective_source = (
+            getattr(state.control, "source_at_start", None)
+            or state.control.source_current
+        )
+    else:
+        state.control.effective_rule_name = None
+        state.control.active_rule_name = None
+        state.control.effective_source = None
+        state.control.source_at_start = None
+
+    if gewinner is not None:
+        if gewinner.name == state.control.effective_rule_name:
+            # Sensor-Name aus der aktuell bestaetigten Regel ermitteln.
+            if "mitte" in gewinner.grund.lower():
+                state.control.active_rule_sensor = "Mittig"
+            elif "unten" in gewinner.grund.lower():
+                state.control.active_rule_sensor = "Unten"
+            elif "oben" in gewinner.grund.lower():
+                state.control.active_rule_sensor = "Oben"
+
+        # WICHTIG: effektive_config (mit Bademodus-/Urlaubs-Offsets) verwenden,
+        # nicht state.priority_config - sonst melden die Setpoints einen anderen
+        # Sollwert, als die Regeln tatsaechlich ausgewertet haben.
+        eps = _extract_einschaltpunkt(gewinner, effektive_config)
+        ausp = _extract_ausschaltpunkt(gewinner, effektive_config)
+        if gewinner.einschalten is True:
+            state.control.aktueller_einschaltpunkt = eps
+            state.control.aktueller_ausschaltpunkt = _begrenze_ohne_pv(
+                gewinner, ausp, state, effektive_config
+            )
+        else:
+            # Regel sagt AUS: korrekte Setpoints extrahieren, damit
+            # handle_compressor_off() den Kompressor auch abschalten kann.
+            ausp = _begrenze_ohne_pv(gewinner, ausp, state, effektive_config)
+            # Einschaltpunkt hoch, damit kein Neueinschalten.
+            state.control.aktueller_einschaltpunkt = max(eps, ausp)
+            state.control.aktueller_ausschaltpunkt = ausp
+    else:
+        # Keine Regel will einschalten: Standard = ausschalten
+        state.control.aktueller_einschaltpunkt = (
+            state.priority_config.sicherheit.max_temp_c
+        )
+        state.control.aktueller_ausschaltpunkt = (
+            state.priority_config.sicherheit.max_temp_c
+            if _pv_quelle_aktiv(state)
+            else BASIS_COMFORT_TEMP_C
+        )
+
+    # Komfort-Einschaltstatus (fuer Komfort-Regel)
+    state.control.komfort_aktiv = any(
+        e.name == "Komfort" and e.aktiv and e.einschalten is True
+        for e in alle_ergebnisse
+    )
+
+
+def _schreibe_entscheidungslog(state, gewinner, soll_an_hardware, pv_leistung,
+                              t_unten, wechsel_grund, netz_warmstart,
+                              forecast_today_wh, gelernte_zielzeit, fc_ratio):
+    """Entscheidungs-Historie (JSONL) fuer Webapp/KPIs schreiben (Abschnitt 15).
+
+    Darf nie blockieren - Fehler werden geloggt, nicht verschluckt.
+    """
+    if entscheidungs_log is None:
+        return
+    try:
+        # Alter der Solax-Daten (STALE-Kennzeichnung fuer Analysen, 3.5)
+        stale_s = None
+        _last_call = getattr(state.solar, "last_api_call", None)
+        if _last_call is not None:
+            try:
+                stale_s = int(max(
+                    (_now_for_state(state) - _last_call).total_seconds(), 0,
+                ))
+            except (TypeError, ValueError):
+                stale_s = None
+        # Kein Gewinner heisst: keine Regel fordert Heizbetrieb. Der Idle-Fall
+        # wird zentral in entscheidungs_log.schreibe_eintrag erzeugt.
+        entscheidungs_log.schreibe_eintrag(
+            gewinner_name=gewinner.name if gewinner else None,
+            gewinner_grund=gewinner.grund if gewinner else "",
+            soll_einschalten=bool(soll_an_hardware),
+            kompressor_laeuft=bool(state.control.kompressor_ein),
+            feedin_watt=pv_leistung,
+            batpower_watt=getattr(state.solar, "batpower", None),
+            pv_acpower_watt=getattr(state.solar, "acpower", None),
+            pv_erzeugung_watt=getattr(state.solar, "pv_erzeugung", None),
+            hausverbrauch_watt=getattr(state.solar, "hausverbrauch", None),
+            pv_ueberschuss_watt=getattr(state.solar, "pv_ueberschuss", None),
+            soc=getattr(state.solar, "soc", None),
+            t_unten=t_unten,
+            t_oben=getattr(state.sensors, "t_oben", None),
+            t_mitte=getattr(state.sensors, "t_mittig", None),
+            t_verdampfer=getattr(state.sensors, "t_verd", None),
+            setpoint_ein=getattr(state.control, "aktueller_einschaltpunkt", None),
+            setpoint_aus=getattr(state.control, "aktueller_ausschaltpunkt", None),
+            stale_s=stale_s,
+            reason_code=getattr(gewinner, "reason_code", None) if gewinner else None,
+            regel_empfehlung=(
+                getattr(gewinner, "einschalten", None) if gewinner else None
+            ),
+            ts=_now_for_state(state),
+            diagnostics={
+                "reason_code": getattr(gewinner, "reason_code", None) if gewinner else None,
+                "requested_rule": getattr(state.control, "requested_rule_name", None),
+                "effective_rule": getattr(state.control, "effective_rule_name", None),
+                "source_at_start": getattr(state.control, "source_at_start", None),
+                "forecast_stale": bool(getattr(state, "forecast_stale", False)),
+                "forecast_age_s": getattr(state, "forecast_age_s", None),
+                "rate_confidence": getattr(state.control, "_rate_confidence", None),
+                "forecast_today_wh_qm": forecast_today_wh,
+                "learned_target_hour": gelernte_zielzeit,
+                "fc_ratio": fc_ratio,
+                "start_anticipation": getattr(state.control, "_last_start_anticipation", {}),
+                "blocking_reason": getattr(state.control, "blocking_reason", None),
+                "blocking_code": getattr(state.control, "blocking_code", None),
+                "regelwechsel_grund": wechsel_grund,
+                "schichtung_netz_warmstart": netz_warmstart,
+                "ausschluss_grund": getattr(state.control, "ausschluss_grund", None),
+                "sperrinfo": _sperrinfo_fuer_log(state),
+                "soll_einschalten_bestaetigt": bool(
+                    getattr(state.control, "_soll_einschalten_bestaetigt", False)
+                ),
+                "legionellen_aktiv": bool(getattr(state, "legionellen_aktiv", False)),
+                "legionellen_unvollstaendig": bool(
+                    getattr(state, "legionellen_unvollstaendig", False)
+                ),
+            },
+        )
+    except Exception as e:  # pragma: no cover
+        # Das Log ist das einzige Diagnosewerkzeug fuer die Regelentscheidungen -
+        # hier darf der Fehler nicht untergehen.
+        logging.warning(f"Entscheidungslog-Fehler: {e}")
+
+
 async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine=None):
     """
     Bestimmt den Betriebsmodus basierend auf den Prioritaeten-Regeln.
@@ -380,32 +623,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
 
 
     # === 4. Konfigurations-Guard (CalcStart vs. Nachtsperre) ===
-    # Konfigurations-Guard: CalcStart-Zielzeit vs. Nachtsperre.
-    # Eine Zielzeit innerhalb/hinter der Sperre macht die Regel stumm -
-    # einmal pro Konfigurations-/Lernstand-Aenderung warnen, damit der
-    # Betreiber den Konflikt sieht statt sich ueber kaltes Wasser zu wundern.
-    try:
-        ziel_pruefung = (
-            gelernte_zielzeit
-            if gelernte_zielzeit is not None
-            else float(state.priority_config.calculated_start.target_uhr)
-        )
-        calc_tot, _, calc_hinweis = calcstart_nachtsperre_konflikt(
-            float(ziel_pruefung),
-            state.priority_config.sicherheit.nachtsperre_start,
-            state.priority_config.sicherheit.nachtsperre_ende,
-        )
-        signatur = (calc_tot, round(float(ziel_pruefung), 2))
-        if (calc_tot or calc_hinweis) and getattr(
-            state, "_calcstart_warn_signatur", None
-        ) != signatur:
-            state._calcstart_warn_signatur = signatur
-            if calc_tot:
-                logging.error(f"CalcStart-Konflikt: {calc_hinweis}")
-            else:
-                logging.warning(f"CalcStart-Hinweis: {calc_hinweis}")
-    except (TypeError, ValueError):
-        pass  # ungueltige Lernwerte: Regel-Engine faengt das selbst ab
+    _pruefe_calcstart_nachtsperre(state, gelernte_zielzeit)
 
     # === 5. PV-Fenster + Quellen-Gate ===
     # PV-Fenster (Nutzerfrage 18.10.2026): "Sollte nicht nach dem
@@ -489,121 +707,13 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     )
 
     # === 7. Bewertung loggen (kompakt, nur bei Aenderung) ===
-    # Ergebnisse loggen - KOMPAKT-MODUS (Empfehlung "Logvolumen reduzieren"):
-    # Volle Bewertung nur bei Aenderung einer EIN/AUS-Entscheidung oder als
-    # staendlicher Snapshot (alle 60 min). Details: entscheidungs_log.jsonl.
-    if _soll_priority_loggen(state, alle_ergebnisse):
-        stale_marker = "[STALE] " if _solar_daten_veraltet(state) else ""
-        logging.info(
-            f"Regel-Bewertung {stale_marker}({len(alle_ergebnisse)} Regeln):\n{formatiere_ergebnisse(alle_ergebnisse)}"
-        )
+    _logge_bewertung(state, alle_ergebnisse)
 
     # === 8. Gewinner + Setpoints in State schreiben ===
-    # Gewinner-Regel in State speichern fuer Anzeige
-    if not state.control.kompressor_ein:
-        state.control.active_rule_sensor = None
-    # `requested_rule_name` darf eine wartende Regel sein. Die beiden
-    # `effective_*`-Felder beschreiben dagegen ausschließlich einen laufenden
-    # Hardware-Zyklus und werden bei AUS nicht aus dem letzten Modus geerbt.
-    if gewinner is None:
-        waiting = _wartende_quellenregel(alle_ergebnisse)
-        state.control.requested_rule_name = waiting.name if waiting else None
-    else:
-        state.control.requested_rule_name = gewinner.name
-
-    state.control.source_current = _aktuelle_quellenbezeichnung(state)
-    if state.control.kompressor_ein:
-        state.control.effective_rule_name = (
-            getattr(state.control, "effective_rule_name", None)
-            or getattr(state.control, "_lauf_start_regel", None)
-            or getattr(state.control, "previous_modus", None)
-        )
-        state.control.active_rule_name = state.control.effective_rule_name
-        state.control.effective_source = (
-            getattr(state.control, "source_at_start", None)
-            or state.control.source_current
-        )
-    else:
-        state.control.effective_rule_name = None
-        state.control.active_rule_name = None
-        state.control.effective_source = None
-        state.control.source_at_start = None
-
-    if gewinner is not None:
-        if gewinner.name == state.control.effective_rule_name:
-            # Sensor-Name aus der aktuell bestätigten Regel ermitteln.
-            if "mitte" in gewinner.grund.lower():
-                state.control.active_rule_sensor = "Mittig"
-            elif "unten" in gewinner.grund.lower():
-                state.control.active_rule_sensor = "Unten"
-            elif "oben" in gewinner.grund.lower():
-                state.control.active_rule_sensor = "Oben"
-
-        # Ein/Ausschaltpunkte aus Regel ermitteln.
-        # WICHTIG: effektive_config (mit Bademodus-/Urlaubs-Offsets) verwenden,
-        # nicht state.priority_config - sonst melden die Setpoints einen
-        # anderen Sollwert, als die Regeln tatsaechlich ausgewertet haben.
-        if gewinner.einschalten is True:
-            eps = _extract_einschaltpunkt(gewinner, effektive_config)
-            ausp = _extract_ausschaltpunkt(gewinner, effektive_config)
-            state.control.aktueller_einschaltpunkt = eps
-            state.control.aktueller_ausschaltpunkt = _begrenze_ohne_pv(
-                gewinner, ausp, state, effektive_config
-            )
-        else:
-            # Regel sagt AUS: korrekte Setpoints aus der Regel extrahieren,
-            # damit handle_compressor_off() den Kompressor auch abschalten kann.
-            # Wenn wir hier max_temp_c setzen, wuerde der Kompressor nie ausschalten,
-            # weil z.B. t_unten=43.2C < max_temp_c=48C.
-            eps = _extract_einschaltpunkt(gewinner, effektive_config)
-            ausp = _extract_ausschaltpunkt(gewinner, effektive_config)
-            ausp = _begrenze_ohne_pv(gewinner, ausp, state, effektive_config)
-            state.control.aktueller_einschaltpunkt = max(
-                eps, ausp
-            )  # hoch, damit kein Neueinschalten
-            state.control.aktueller_ausschaltpunkt = ausp
-    else:
-        # Keine Regel will einschalten: Standard = ausschalten
-        state.control.aktueller_einschaltpunkt = (
-            state.priority_config.sicherheit.max_temp_c
-        )
-        state.control.aktueller_ausschaltpunkt = (
-            state.priority_config.sicherheit.max_temp_c
-            if _pv_quelle_aktiv(state)
-            else BASIS_COMFORT_TEMP_C
-        )
-
-    # Komfort-Einschaltstatus (fuer Komfort-Regel)
-    state.control.komfort_aktiv = any(
-        e.name == "Komfort" and e.aktiv and e.einschalten is True
-        for e in alle_ergebnisse
-    )
+    _schreibe_setpoints(state, gewinner, alle_ergebnisse, effektive_config)
 
     # === 9. Notfall-Lauf (Prio 110) nachziehen ===
-    # Notfall-Lauf nachziehen (Prio 110): Der Notfallschutz darf seine
-    # Abschalt-Hysterese nur auf den Lauf anwenden, den er selbst gestartet
-    # hat. Sonst wuerde er bei warmem `oben` jeden Lauf einer anderen Regel
-    # (Prio 60/47/78) ueber den Hysterese-Zweig mit Prio 110 abwuergen.
-    _notfall_erg = next((e for e in alle_ergebnisse if e.name == "Notfallschutz"), None)
-    if _notfall_erg is not None:
-        vorher = bool(getattr(state.control, "notfall_aktiv", False))
-        if _notfall_erg.einschalten is True:
-            # Notfall laeuft (frisch gestartet ODER per Hysterese fortgesetzt)
-            nachher = True
-        elif _notfall_erg.einschalten is False:
-            # Der Notfallschutz beendet seinen eigenen Lauf -> Zustand loeschen
-            nachher = False
-        else:
-            # Stumm: Zustand unveraendert, solange der Kompressor laeuft.
-            # Beendet der Kompressor, wird der Zustand unten zurueckgesetzt.
-            nachher = vorher and bool(state.control.kompressor_ein)
-        state.control.notfall_aktiv = nachher
-        if vorher != nachher:
-            logging.info(
-                f"Notfallschutz-Lauf {'gestartet' if nachher else 'beendet'} "
-                f"(Fühler-Schwelle {effektive_config.notfallschutz.einschalten_bei_c}"
-                f"-{effektive_config.notfallschutz.ausschalten_bei_c}C)"
-            )
+    _ziehe_notfall_nach(state, alle_ergebnisse, effektive_config)
 
     # Alle Ergebnisse im State speichern fuer API/HTML-Anzeige
     state.control.alle_ergebnisse = alle_ergebnisse
@@ -691,16 +801,10 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         solar_ueberschuss_aktiv = False
 
     # === 13. Ergebnis-Objekt bauen ===
-    res = {
-        "modus": gewinner.name if gewinner else "Keine Regel aktiv",
-        "einschaltpunkt": state.control.aktueller_einschaltpunkt,
-        "ausschaltpunkt": state.control.aktueller_ausschaltpunkt,
-        "regelfuehler": regelfuehler,
-        "solar_ueberschuss_aktiv": solar_ueberschuss_aktiv,
-        "soll_einschalten": should_on,
-        "gewinner_ergebnis": gewinner,
-        "alle_ergebnisse": alle_ergebnisse,
-    }
+    res = _baue_ergebnis_objekt(
+        state, gewinner, alle_ergebnisse, regelfuehler,
+        solar_ueberschuss_aktiv, should_on,
+    )
 
     # === 14. Debounce + Mindesthaltezeit + Bestaetigung ===
     # Moduswechsel-Logging + Taktschutz-Tracking - erst nach Bestaetigung
@@ -773,105 +877,11 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     res["soll_einschalten"] = soll_an_hardware
 
     # === 15. Entscheidungslog (JSONL) ===
-    # Entscheidungs-Historie (JSONL) fuer Webapp/KPIs - darf nie blockieren
-    if entscheidungs_log is not None:
-        try:
-            # Alter der Solax-Daten (STALE-Kennzeichnung fuer Analysen, 3.5)
-            stale_s = None
-            _last_call = getattr(state.solar, "last_api_call", None)
-            if _last_call is not None:
-                try:
-                    stale_s = int(max(
-                        (_now_for_state(state) - _last_call).total_seconds(),
-                        0,
-                    ))
-                except (TypeError, ValueError):
-                    stale_s = None
-            # Kein Gewinner heisst: keine Regel fordert Heizbetrieb. Der Idle-
-            # Fall (Name "Idle" + Zustandsbegruendung) wird zentral in
-            # entscheidungs_log.schreibe_eintrag erzeugt - dort steht auch die
-            # Formatierung der Messwerte, hier bleibt der Aufruf schlicht.
-            entscheidungs_log.schreibe_eintrag(
-                gewinner_name=gewinner.name if gewinner else None,
-                gewinner_grund=gewinner.grund if gewinner else "",
-                soll_einschalten=bool(soll_an_hardware),
-                kompressor_laeuft=bool(state.control.kompressor_ein),
-                feedin_watt=pv_leistung,
-                batpower_watt=getattr(state.solar, "batpower", None),
-                pv_acpower_watt=getattr(state.solar, "acpower", None),
-                # Die tatsaechliche Erzeugung (DC-Seite). Ohne sie stand im Log
-                # immer null, obwohl state.solar.pv_erzeugung gefuellt war -
-                # PV-gestuetzte Freigaben liessen sich so nicht nachrechnen.
-                pv_erzeugung_watt=getattr(state.solar, "pv_erzeugung", None),
-                hausverbrauch_watt=getattr(state.solar, "hausverbrauch", None),
-                pv_ueberschuss_watt=getattr(state.solar, "pv_ueberschuss", None),
-                soc=getattr(state.solar, "soc", None),
-                t_unten=t_unten,
-                t_oben=getattr(state.sensors, "t_oben", None),
-                t_mitte=getattr(state.sensors, "t_mittig", None),
-                t_verdampfer=getattr(state.sensors, "t_verd", None),
-                setpoint_ein=getattr(state.control, "aktueller_einschaltpunkt", None),
-                setpoint_aus=getattr(state.control, "aktueller_ausschaltpunkt", None),
-                stale_s=stale_s,
-                reason_code=getattr(gewinner, "reason_code", None) if gewinner else None,
-                # Rohempfehlung der Gewinner-Regel (None, wenn die Regel keine
-                # EIN/AUS-Entscheidung trifft). Weicht sie von soll_einschalten
-                # ab, dokumentiert das Log den Override (Mindestlaufzeit etc.).
-                regel_empfehlung=(
-                    getattr(gewinner, "einschalten", None) if gewinner else None
-                ),
-                ts=_now_for_state(state),
-                diagnostics={
-                    "reason_code": getattr(gewinner, "reason_code", None) if gewinner else None,
-                    "requested_rule": getattr(state.control, "requested_rule_name", None),
-                    "effective_rule": getattr(state.control, "effective_rule_name", None),
-                    "source_at_start": getattr(state.control, "source_at_start", None),
-                    "forecast_stale": bool(getattr(state, "forecast_stale", False)),
-                    "forecast_age_s": getattr(state, "forecast_age_s", None),
-                    "rate_confidence": getattr(state.control, "_rate_confidence", None),
-                    # Prognose- und Zielwerte: ohne sie laesst sich die
-                    # CalcStart-Entscheidung nicht nachrechnen. Im Log
-                    # 18.09.-01.10.2026 stand "ZU SPAET! Zeitablauf
-                    # (-0.6h < 0.0h)" bei 14:50 Uhr und Ziel 17:00 - nur mit
-                    # learned_target_hour ist erkennbar, dass die erlernte
-                    # Zielzeit (nicht die konfigurierte) ueberschritten war.
-                    "forecast_today_wh_qm": forecast_today_wh,
-                    "learned_target_hour": gelernte_zielzeit,
-                    "fc_ratio": fc_ratio,
-                    "start_anticipation": getattr(state.control, "_last_start_anticipation", {}),
-                    # Warum blieb die WP trotz "soll_einschalten=True" aus?
-                    # Ohne diese Felder war im Log vom 22.09. nicht
-                    # auflösbar, warum die WP 87 min bei 6,6-7,7 kW PV
-                    # stand (PV-Shaping sagte EIN, Komfort sagte AUS).
-                    "blocking_reason": getattr(state.control, "blocking_reason", None),
-                    "blocking_code": getattr(state.control, "blocking_code", None),
-                    # Ursache, wenn ein Gewinnerwechsel zurueckgehalten wurde
-                    # (Debounce/Haltezeit). Ohne sie blieb `handlung_override`
-                    # ohne Detail ("Handlung AUS trotz Regel-EIN").
-                    "regelwechsel_grund": wechsel_grund,
-                    # V7: Schichtungs-Warmstart ohne PV/Batterie-Quelle
-                    # (Beobachtung, kein Eingriff).
-                    "schichtung_netz_warmstart": netz_warmstart,
-                    "ausschluss_grund": getattr(state.control, "ausschluss_grund", None),
-                    "sperrinfo": _sperrinfo_fuer_log(state),
-                    "soll_einschalten_bestaetigt": bool(
-                        getattr(state.control, "_soll_einschalten_bestaetigt", False)
-                    ),
-                    "legionellen_aktiv": bool(
-                        getattr(state, "legionellen_aktiv", False)
-                    ),
-                    "legionellen_unvollstaendig": bool(
-                        getattr(state, "legionellen_unvollstaendig", False)
-                    ),
-                },
-            )
-        except Exception as e:  # pragma: no cover
-            # `logging.debug` verschwand bei Journal-Level INFO vollstaendig:
-            # ein Fehler beim Aufbau des Entscheidungslogs war damit genauso
-            # unsichtbar wie der Schreibfehler in entscheidungs_log.py.
-            # Das Log ist das einzige Diagnosewerkzeug fuer die
-            # Regelentscheidungen - hier darf der Fehler nicht untergehen.
-            logging.warning(f"Entscheidungslog-Fehler: {e}")
+    _schreibe_entscheidungslog(
+        state, gewinner, soll_an_hardware, pv_leistung, t_unten,
+        wechsel_grund, netz_warmstart, forecast_today_wh,
+        gelernte_zielzeit, fc_ratio,
+    )
 
     # === 16. Rueckgabe ===
     return res
