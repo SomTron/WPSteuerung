@@ -555,6 +555,67 @@ def _schreibe_entscheidungslog(state, gewinner, soll_an_hardware, pv_leistung,
         logging.warning(f"Entscheidungslog-Fehler: {e}")
 
 
+def _debounce_und_bestaetige(state, modus, gewinner, should_on):
+    """Debounce + Mindesthaltezeit + Bestaetigung (Abschnitt 14).
+
+    `soll_einschalten` wird erst an die Hardware uebergeben, wenn der
+    Gewinner-Moduswechsel per Debounce bestaetigt ist. Solange ein neuer
+    Gewinner nur "pending" ist, gilt die letzte bestaetigte Empfehlung
+    (verhindert Hardware-Takten an Regel-Kanten).
+
+    Rueckgabe: (soll_an_hardware, wechsel_grund).
+    """
+    prev_modus = getattr(state.control, "previous_modus", None)
+    # Ursache, falls ein Wechsel zurueckgehalten wird (Debounce/Mindestthaltezeit).
+    wechsel_grund = None
+
+    if gewinner is not None and modus != prev_modus:
+        if _gewinner_debounce(state, modus):
+            ist_bestaetigt = True
+        else:
+            ist_bestaetigt = False
+            wechsel_grund = "Gewinnerwechsel noch nicht bestaetigt (Debounce)"
+    else:
+        # Kein Wechsel / keine Regel aktiv: sofort uebernehmen und einen
+        # ggf. pendelnden Pending-Zustand aufloesen.
+        ist_bestaetigt = True
+        try:
+            state.control._pending_modus = None
+        except (AttributeError, TypeError):
+            # Mock-/Alt-States ohne control-Attribut: defensiv ignorieren.
+            pass
+
+    # Mindesthaltezeit (D(c)): ein bestaetigter Wechsel wird zusaetzlich
+    # verzoegert, solange der zuletzt bestaetigte Gewinner noch nicht
+    # GEWINNER_MINDESTHALTE_MIN steht (Log 03.09.2026: Notfallschutz 40x/30min).
+    if ist_bestaetigt and _gewinner_haltezeit_blockiert(state, modus):
+        ist_bestaetigt = False
+        wechsel_grund = (
+            f"Mindesthaltezeit des Gewinners aktiv "
+            f"({GEWINNER_MINDESTHALTE_MIN:.0f} min)"
+        )
+
+    if ist_bestaetigt:
+        state.control.previous_modus = modus
+        # effective_rule_name/active_rule_name bleiben hier unveraendert; erst
+        # handle_compressor_on bestaetigt sie nach erfolgreichem Hardware-Start.
+        state.control._soll_einschalten_bestaetigt = bool(should_on)
+        if modus != prev_modus:
+            # Startzeitpunkt der Haltezeit erst nach der Haltezeit-Pruefung.
+            state.control._gewinner_bestaetigt_seit = _now_for_state(state)
+            logging.info(
+                f"Wechsel zu Regel: {modus} ({'EIN' if should_on else 'AUS'})"
+            )
+            _track_wechsel(state, modus)  # Taktschutz (Punkt D)
+        soll_an_hardware = bool(should_on)
+    else:
+        # Wechsel noch nicht bestaetigt: letzte bestaetigte Empfehlung behalten.
+        soll_an_hardware = bool(
+            getattr(state.control, "_soll_einschalten_bestaetigt", False)
+        )
+    return soll_an_hardware, wechsel_grund
+
+
 async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine=None):
     """
     Bestimmt den Betriebsmodus basierend auf den Prioritaeten-Regeln.
@@ -822,73 +883,9 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     )
 
     # === 14. Debounce + Mindesthaltezeit + Bestaetigung ===
-    # Moduswechsel-Logging + Taktschutz-Tracking - erst nach Bestaetigung
-    # durch das Debouncing (siehe _gewinner_debounce): Ein-Sensor-Ticks an
-    # Regel-Grenzen erzeugen weder Log-Zeilen noch Taktschutz-Zaehler.
-    #
-    # Debounce-Schaltverzug (Nutzeranforderung): `soll_einschalten` wird erst
-    # an die Hardware uebergeben, wenn der Gewinner-Moduswechsel per Debounce
-    # bestaetigt ist. Solange ein neuer Gewinner nur "pending" ist, gilt die
-    # letzte bestaetigte Schaltempfehlung (verhindert Hardware-Takten an
-    # Regel-Kanten).
-    modus = res["modus"]
-    prev_modus = getattr(state.control, "previous_modus", None)
-    # Ursache, falls ein Gewinnerwechsel zurueckgehalten wird (Debounce oder
-    # Mindesthaltezeit). Wandert als Override-Hinweis ins Entscheidungslog (A2).
-    wechsel_grund = None
-
-    if gewinner is not None and modus != prev_modus:
-        if _gewinner_debounce(state, modus):
-            ist_bestaetigt = True
-        else:
-            ist_bestaetigt = False
-            # Ursache fuer den Override-Hinweis im Entscheidungslog (A2).
-            wechsel_grund = "Gewinnerwechsel noch nicht bestaetigt (Debounce)"
-    else:
-        # Kein Wechsel / keine Regel aktiv: Empfehlung sofort uebernehmen und
-        # einen ggf. pendelnden Pending-Zustand aufloesen.
-        ist_bestaetigt = True
-        try:
-            state.control._pending_modus = None
-        except (AttributeError, TypeError):
-            # Mock-/Alt-States ohne control-Attribut: defensiv ignorieren.
-            pass
-
-    # Mindesthaltezeit des Gewinners (D(c)): Ein bestaetigter Wechsel wird
-    # zusaetzlich verzoegert, solange der zuletzt bestaetigte Gewinner noch
-    # keine GEWINNER_MINDESTHALTE_MIN steht. Damit pendelt die Wahl an scharfen
-    # Kanten nicht (Log 03.09.2026: Notfallschutz 40x/30 min bei oben
-    # 36.0-36.06C). previous_modus und die wirksame Empfehlung bleiben stehen.
-    if ist_bestaetigt and _gewinner_haltezeit_blockiert(state, modus):
-        ist_bestaetigt = False
-        wechsel_grund = (
-            f"Mindesthaltezeit des Gewinners aktiv "
-            f"({GEWINNER_MINDESTHALTE_MIN:.0f} min)"
-        )
-
-    if ist_bestaetigt:
-        state.control.previous_modus = modus
-        # effective_rule_name/active_rule_name bleiben hier unverändert.
-        # Erst handle_compressor_on bestätigt sie nach erfolgreichem
-        # Hardware-Start; laufende Zyklen behalten ihre Startquelle.
-        state.control._soll_einschalten_bestaetigt = bool(should_on)
-        if modus != prev_modus:
-            # Startzeitpunkt der Haltezeit (D(c)) - erst hier, nach der
-            # Haltezeit-Pruefung, damit ein blockierter Wechsel sie nicht
-            # vorzeitig zuruecksetzt.
-            state.control._gewinner_bestaetigt_seit = _now_for_state(state)
-            logging.info(
-                f"Wechsel zu Regel: {res['modus']} ({'EIN' if should_on else 'AUS'})"
-            )
-            # Taktschutz (Punkt D): nur bestaetigte Wechsel tracken
-            _track_wechsel(state, modus)
-        soll_an_hardware = bool(should_on)
-    else:
-        # Wechsel noch nicht bestaetigt: letzte bestaetigte Empfehlung behalten
-        soll_an_hardware = bool(
-            getattr(state.control, "_soll_einschalten_bestaetigt", False)
-        )
-
+    soll_an_hardware, wechsel_grund = _debounce_und_bestaetige(
+        state, res["modus"], gewinner, should_on
+    )
     res["soll_einschalten"] = soll_an_hardware
 
     # === 15. Entscheidungslog (JSONL) ===
