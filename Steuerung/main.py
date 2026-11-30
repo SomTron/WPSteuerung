@@ -19,6 +19,17 @@ import os
 import sys
 from datetime import datetime, timedelta, date
 
+# BEFUND 30.11.2026: Start per `python main.py` (systemd) laeuft unter dem
+# Modulnamen `__main__`. main_state_io/main_phases/main_diagnose machen aber
+# `import main` - Python lud main.py dann ein ZWEITES Mal als `main`, das
+# wiederum `from main_state_io import ...` auf ein halb initialisiertes
+# Modul machte: ImportError noch VOR dem Logging-Setup (nur im Journal,
+# Restart-Schleife, nichts im Programmlog). Selbst ohne Fehler haetten zwei
+# Modulkopien getrennte Globals (state, hardware_manager) gehabt.
+# Der Alias sorgt dafuer, dass `import main` das laufende Modul liefert.
+if __name__ == "__main__":
+    sys.modules.setdefault("main", sys.modules["__main__"])
+
 # Modules
 from config_manager import ConfigManager
 import notaus
