@@ -16,13 +16,12 @@ from constants import (
     LEGIONELLEN_VERIFY_NUR_VERDAMPFER,
 )
 
-_REAL_DATETIME = datetime
-
-
 def _now_for_state(state):
-    """State-Zeit mit Rückwärtskompatibilität für Test-/Alt-Time-Patches."""
-    if datetime is not _REAL_DATETIME:
-        return datetime.now(getattr(state, "local_tz", None))
+    """Einheitliche Zeitquelle (injizierbar ueber now_for/state.clock).
+
+    Der fruehere ``datetime``-Monkeypatch-Fallback ist entfallen (analog zu
+    priority_control_logic); Tests patchen ``safety_logic.now_for``.
+    """
     return now_for(state)
 
 async def handle_critical_compressor_error(session, state, error_context: str):

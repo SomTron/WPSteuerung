@@ -52,7 +52,7 @@ async def test_verification_delayed_default_10_min(mock_state):
             def now(cls, tz=None):
                 return now
         # Must patch where it's USED: safety_logic imports datetime
-        m.setattr("safety_logic.datetime", MockDateTime)
+        m.setattr("safety_logic.now_for", lambda state: now)
         
         # Should return True because elapsed time (9m) < default delay (10m)
         is_running, error_msg = await verify_compressor_running(
@@ -81,7 +81,7 @@ async def test_verification_success_cold_start(mock_state):
             @classmethod
             def now(cls, tz=None):
                 return now
-         m.setattr("safety_logic.datetime", MockDateTime)
+         m.setattr("safety_logic.now_for", lambda state: now)
          
          is_running, error_msg = await verify_compressor_running(
             mock_state, None, current_t_verd=5.2, current_t_unten=30.5
@@ -107,7 +107,7 @@ async def test_verification_success_normal_drop(mock_state):
             @classmethod
             def now(cls, tz=None):
                 return now
-         m.setattr("safety_logic.datetime", MockDateTime)
+         m.setattr("safety_logic.now_for", lambda state: now)
          
          # Drop 2.0 deg (20 -> 18) > 1.5 threshold
          is_running, error_msg = await verify_compressor_running(
@@ -134,7 +134,7 @@ async def test_verification_failure(mock_state):
              @classmethod
              def now(cls, tz=None):
                  return now
-         m.setattr("safety_logic.datetime", MockDateTime)
+         m.setattr("safety_logic.now_for", lambda state: now)
 
          # No drop (20 -> 20), not cold start (< 15)
          is_running, error_msg = await verify_compressor_running(
@@ -160,7 +160,7 @@ async def test_legionellen_erfolg_ohne_unten_delta(mock_state):
             @classmethod
             def now(cls, tz=None):
                 return now
-        m.setattr("safety_logic.datetime", MockDateTime)
+        m.setattr("safety_logic.now_for", lambda state: now)
 
         # Verdampfer faellt sauber um 2.0K, unten steigt nur 0.1K (Saettigung)
         is_running, error_msg = await verify_compressor_running(
@@ -185,7 +185,7 @@ async def test_legionellen_echter_stillstand_wird_weiter_erkannt(mock_state):
             @classmethod
             def now(cls, tz=None):
                 return now
-        m.setattr("safety_logic.datetime", MockDateTime)
+        m.setattr("safety_logic.now_for", lambda state: now)
 
         # Drei aufeinanderfolgende Prüfungen ohne Verdampferabfall.
         # Ein einzelner Messwert ist absichtlich noch kein Stillstandsbeweis.
@@ -215,7 +215,7 @@ async def test_unten_delta_gilt_als_betriebsbeweis(mock_state):
             @classmethod
             def now(cls, tz=None):
                 return now
-        m.setattr("safety_logic.datetime", MockDateTime)
+        m.setattr("safety_logic.now_for", lambda state: now)
 
         is_running, error_msg = await verify_compressor_running(
             mock_state, None, current_t_verd=18.0, current_t_unten=47.5
@@ -237,7 +237,7 @@ async def test_steigender_verdampfer_widerlegt_positives_boilerdelta_nicht(mock_
             @classmethod
             def now(cls, tz=None):
                 return now
-        m.setattr("safety_logic.datetime", MockDateTime)
+        m.setattr("safety_logic.now_for", lambda state: now)
 
         is_running, error_msg = await verify_compressor_running(
             mock_state, None, current_t_verd=22.9, current_t_unten=31.3
