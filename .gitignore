@@ -141,3 +141,7 @@ __pycache__/
 # --- Fremdes --------------------------------------------------------------
 # Lokale Backups fremder Aenderungen (kein Projekt-Code).
 _fremde_aenderungen_backup/
+# Startfehler-Meldung (startfehler_meldung.py): letzter Traceback + Drossel-Zustand
+letzter_startfehler.txt
+startfehler_meldung.json
+startfehler.json

@@ -3,6 +3,15 @@
 Enthaelt den Main-Loop, die Regelungs-Orchestrierung und die
 Initialisierung aller Subsysteme.
 """
+# Startfehler-Meldung ZUERST: scheitert spaeter ein Import (Befund 30.11.2026),
+# steht der Traceback sonst nur im Journal - das Programmlog und Telegram
+# existieren dann noch nicht. Nur Standardbibliothek; darf nie selbst stoeren.
+try:
+    import startfehler_meldung
+    startfehler_meldung.installiere_excepthook()
+except Exception:  # noqa: BLE001
+    startfehler_meldung = None
+
 import asyncio
 from collections import deque
 
@@ -155,6 +164,22 @@ def _pop_control_commands():
         except Empty:
             break
     return commands
+
+def _melde_startfehler(phase, exc_info=None):
+    """Meldet einen Start-/Absturzfehler ueber Healthcheck-/fail und Telegram.
+
+    Unabhaengig vom Logging (das kann zu diesem Zeitpunkt fehlen) und je
+    Fehler gedrosselt (siehe startfehler_meldung). Wirft nie.
+    """
+    try:
+        if startfehler_meldung is None:
+            return
+        info = exc_info or sys.exc_info()
+        if info and info[0] is not None:
+            startfehler_meldung.melde_startfehler(*info, phase=phase)
+    except Exception:  # noqa: BLE001
+        logging.debug("Startfehler-Meldung fehlgeschlagen", exc_info=True)
+
 
 def _log_task_exception(task):
     """Loggt unerwartete Fehler aus Hintergrund-Tasks (verhindert stillen Absturz)."""
@@ -2036,6 +2061,7 @@ async def main_loop():
         pass
     except Exception:
         logging.critical("Unbehandelter Fehler in Main Loop", exc_info=True)
+        _melde_startfehler("Main Loop / Setup")
     finally:
         logging.info("Shutting down...")
         # Sauberes Ende markieren, damit der naechste Start einen kontrollierten
@@ -2140,6 +2166,7 @@ if __name__ == "__main__":
             logging.critical(
                 "Dienst konnte nicht starten - Fehler:\n" + _tb[-4000:]
             )
+            _melde_startfehler("Start", sys.exc_info())
             # GPIO/Releais freigeben, bevor es der naechste Versuch
             # uebernimmt. Sonst haengt der Kompressor-Ausgang im Fehlerfall.
             try:

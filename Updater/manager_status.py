@@ -100,11 +100,74 @@ def _state_snapshot(path: str) -> Tuple[Optional[str], Optional[str]]:
     )
 
 
+def _lies_startfehler(path: str) -> Tuple[Optional[datetime], str, str]:
+    """Liest ``letzter_startfehler.txt`` (geschrieben von startfehler_meldung.py).
+
+    Format: erste Zeile ``<Zeitstempel> [<Phase>]``, danach der Traceback.
+    Gibt (Zeitpunkt, Phase, letzte Zeile = Ausnahmetyp + Meldung) zurueck;
+    bei fehlender/kaputter Datei (None, "", "").
+    """
+    try:
+        # utf-8-sig: eine BOM (z. B. von Hand mit Windows-Editor bearbeitet)
+        # wuerde sonst den Zeitstempel am Zeilenanfang verdecken.
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
+            text = handle.read(65536)
+    except OSError:
+        return None, "", ""
+    zeilen = [z.rstrip() for z in text.splitlines() if z.strip()]
+    if not zeilen:
+        return None, "", ""
+    kopf = zeilen[0]
+    phase_match = re.search(r"\[([^\]]*)\]\s*$", kopf)
+    phase = phase_match.group(1) if phase_match else ""
+    letzte = zeilen[-1].strip() if len(zeilen) > 1 else ""
+    return parse_timestamp(kopf), phase, letzte
+
+
+def startfehler_status(
+    startfehler_file: str,
+    state_time: Optional[str],
+    now: datetime,
+) -> Dict[str, str]:
+    """Shell-Werte zum letzten Startfehler.
+
+    ``startfehler_zustand``: ``keiner`` (keine Datei), ``aktuell`` (nach dem
+    Fehler gab es keinen Betriebs-Snapshot - die Steuerung laeuft nicht oder
+    steckt in der Neustartschleife) oder ``behoben`` (danach lief die
+    Steuerung wieder: ``last_state.txt`` ist juenger als der Fehler).
+    Ohne diese Unterscheidung bliebe die Warnung nach dem Fix ewig stehen.
+    """
+    leer = {
+        "startfehler_zustand": "keiner",
+        "startfehler_age": "n/a",
+        "startfehler_phase": "",
+        "startfehler_text": "",
+    }
+    zeitpunkt, phase, text = _lies_startfehler(startfehler_file)
+    if not os.path.isfile(startfehler_file):
+        return leer
+    # Datei vorhanden, aber ohne lesbaren Zeitstempel: im Zweifel warnen.
+    zustand = "aktuell"
+    if zeitpunkt is not None:
+        betrieb = parse_timestamp(state_time or "")
+        if betrieb is not None and betrieb > zeitpunkt:
+            zustand = "behoben"
+    alter = int(max(0, (now - zeitpunkt).total_seconds())) if zeitpunkt else None
+    return {
+        "startfehler_zustand": zustand,
+        "startfehler_age": format_age(alter),
+        "startfehler_phase": phase,
+        # Einzeilig und gekuerzt: der Wert wird von der Shell zeilenweise gelesen.
+        "startfehler_text": " ".join(text.split())[:100],
+    }
+
+
 def collect_status(
     heating_csv: str,
     cycle_csv: str,
     state_file: str,
     now: Optional[datetime] = None,
+    startfehler_file: Optional[str] = None,
 ) -> Dict[str, str]:
     """Sammelt Kompressor-, Datenalter- und Zyklusstatus als Shell-Werte."""
     now = now or datetime.now()
@@ -147,7 +210,7 @@ def collect_status(
     def age(value: Optional[datetime]) -> Optional[int]:
         return int(max(0, (now - value).total_seconds())) if value else None
 
-    return {
+    status = {
         "compressor": compressor or "UNBEKANNT",
         "compressor_source": compressor_source,
         "compressor_age": format_age(age(parse_timestamp(compressor_timestamp or ""))),
@@ -158,17 +221,26 @@ def collect_status(
         "cycle_last_reason": last_cycle_reason or "n/a",
         "cycle_columns": str(len(cycle_header)) if cycle_header else "n/a",
     }
+    if startfehler_file:
+        status.update(startfehler_status(startfehler_file, state_time, now))
+    return status
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 3:
+    if len(args) not in (3, 4):
         print(
-            "usage: manager_status.py HEIZUNGSDATEN_CSV ZYKLEN_CSV LAUFSTATUS",
+            "usage: manager_status.py HEIZUNGSDATEN_CSV ZYKLEN_CSV LAUFSTATUS "
+            "[STARTFEHLER_DATEI]",
             file=sys.stderr,
         )
         return 2
-    for key, value in collect_status(*args).items():
+    # Das optionale 4. Argument ist die Startfehler-Datei - NICHT `now`
+    # (collect_status hat `now` an vierter Stelle), daher benannt uebergeben.
+    startfehler = args[3] if len(args) == 4 else None
+    for key, value in collect_status(
+        args[0], args[1], args[2], startfehler_file=startfehler
+    ).items():
         print(f"{key}={value}")
     return 0
 

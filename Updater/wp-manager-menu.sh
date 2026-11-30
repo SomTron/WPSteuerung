@@ -2,6 +2,13 @@
 # wp-manager.sh - Management script for WPSteuerung
 # Located in Updater repo, targets ../Steuerung (relative to script location)
 #
+# v1.20: Startfehler sichtbar. Ein Fehler VOR dem Logging-Setup (Befund
+#       30.11.2026: ImportError beim Skriptstart) stand nur im Journal, die
+#       Steuerung hing in der 10-s-Neustartschleife. main.py schreibt ihn jetzt
+#       nach letzter_startfehler.txt (startfehler_meldung.py). Der Header zeigt
+#       eine Warnzeile (rot, solange danach kein Betriebs-Snapshot entstand;
+#       grau, sobald die Steuerung wieder laeuft), neue Option 27 zeigt den
+#       Traceback und loescht die Meldung auf Wunsch.
 # v1.19: Neue Option 26 (Entwicklungswerkzeuge entfernen). Seit der Trennung
 #       der Abhaengigkeiten (requirements.txt = Laufzeit, requirements-dev.txt
 #       = Werkzeuge) bleiben auf einem bereits eingerichteten Pi die alten
@@ -1548,7 +1555,15 @@ while true; do
 
     # ---- Produktionsdaten: nur CSV-Ende/letzter Snapshot, keine Vollfiles ----
     MANAGER_STATUS=$(python3 "$SCRIPT_DIR/manager_status.py" \
-        "$HEATING_CSV" "$CYCLE_CSV" "$TARGET_DIR/last_state.txt" 2>/dev/null || true)
+        "$HEATING_CSV" "$CYCLE_CSV" "$TARGET_DIR/last_state.txt" \
+        "$TARGET_DIR/letzter_startfehler.txt" 2>/dev/null || true)
+    # Startfehler (startfehler_meldung.py): Fehler VOR dem Logging-Setup stehen
+    # weder im Programmlog noch im Header-Fehlerzaehler zuverlaessig - die
+    # Steuerung kann dann in einer Neustartschleife haengen (Befund 30.11.2026).
+    SF_ZUSTAND=$(status_value startfehler_zustand); [ -n "$SF_ZUSTAND" ] || SF_ZUSTAND="keiner"
+    SF_AGE=$(status_value startfehler_age); [ -n "$SF_AGE" ] || SF_AGE="n/a"
+    SF_PHASE=$(status_value startfehler_phase)
+    SF_TEXT=$(status_value startfehler_text)
     COMP_VALUE=$(status_value compressor); [ -n "$COMP_VALUE" ] || COMP_VALUE="UNBEKANNT"
     COMP_SOURCE=$(status_value compressor_source); [ -n "$COMP_SOURCE" ] || COMP_SOURCE="n/a"
     COMP_AGE=$(status_value compressor_age); [ -n "$COMP_AGE" ] || COMP_AGE="n/a"
@@ -1756,6 +1771,17 @@ WPMODI
         printf "GitHub:    %b\n" "$SSH_KEY_STATE"
     fi
     printf "Lauf:      %b\n" "$LAUF_STATUS"
+    case "$SF_ZUSTAND" in
+        aktuell)
+            printf "Startfehler: ${RED}⚠ vor %s (%s) - Steuerung läuft evtl. NICHT -> Option 27${NC}\n" \
+                "$SF_AGE" "${SF_PHASE:-?}"
+            [ -n "$SF_TEXT" ] && printf "  ${RED}➜ %s${NC}\n" "$SF_TEXT"
+            ;;
+        behoben)
+            printf "Startfehler: ${DIM}zuletzt vor %s, seitdem läuft die Steuerung wieder (Option 27)${NC}\n" \
+                "$SF_AGE"
+            ;;
+    esac
     SYS_LINE="System:   ${HOST_UP:-unbekannt}"
     [ -n "$CPU_TEMP" ] && SYS_LINE="$SYS_LINE | CPU $CPU_TEMP"
     if [ -n "$DISK_AVAIL" ]; then
@@ -1809,6 +1835,7 @@ WPMODI
     printf "24) 🔑  API-Schluessel (erzeugen / anzeigen / entfernen)\n"
     printf "25) ⚙️   Steuerungs-Unit installieren / aktualisieren\n"
     printf "26) 🧹  Entwicklungswerkzeuge entfernen (ruff/mypy/pytest)\n"
+    printf "27) 🛑  Letzter Startfehler (letzter_startfehler.txt)\n"
     printf "0) ❌   Exit\n"
     echo ""
     printf "Choice: "
@@ -2054,6 +2081,30 @@ WPMODI
         25) stuerung_unit_installieren ;;
         26)
             dev_werkzeuge_entfernen
+            wait_for_key
+            ;;
+        27)
+            SF_DATEI="$TARGET_DIR/letzter_startfehler.txt"
+            printf "${CYAN}=== Letzter Startfehler ===${NC}\n"
+            if [ -f "$SF_DATEI" ]; then
+                printf "${DIM}Datei: %s${NC}\n" "$SF_DATEI"
+                printf "${DIM}Status: %s (vor %s)${NC}\n\n" "$SF_ZUSTAND" "$SF_AGE"
+                zeige < "$SF_DATEI"
+                printf "\n${DIM}Meldung an Healthcheck (/fail) und Telegram erfolgt je Fehler hoechstens alle 30 min.${NC}\n"
+                printf "${DIM}Journal: journalctl -u wpsteuerung -n 80 --no-pager${NC}\n"
+                printf "\n${YELLOW}Datei loeschen (Anzeige im Header zuruecksetzen)? [j/N]: ${NC}"
+                read sf_antwort
+                case "$sf_antwort" in
+                    j|J|ja|Ja)
+                        rm -f "$SF_DATEI" "$TARGET_DIR/startfehler_meldung.json"
+                        printf "${GREEN}Gelöscht.${NC}\n"
+                        header_verwerfen
+                        ;;
+                esac
+            else
+                printf "${GREEN}Kein Startfehler verzeichnet.${NC}\n"
+                printf "${DIM}(%s existiert nicht)${NC}\n" "$SF_DATEI"
+            fi
             wait_for_key
             ;;
         0) exit 0 ;;
