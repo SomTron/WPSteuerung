@@ -268,7 +268,9 @@ def test_prognose_meldet_ihre_fehler():
     gemeldet.
     """
     quelle = _main_quelle()
-    start = quelle.find("rad_today, rad_tomorrow, rad_day2")
+    # Anker ist der Forecast-Aufruf (await get_solar_forecast); die Helfer-
+    # Signaturen enthalten "rad_today, rad_tomorrow, rad_day2" ebenfalls.
+    start = quelle.find("await get_solar_forecast")
     assert start != -1, "Prognose-Aufrufstelle nicht gefunden"
     rumpf = quelle[start:quelle.find("\nasync def ", start + 10)]
     assert 'track_api_error(state, "open-meteo"' in rumpf, (

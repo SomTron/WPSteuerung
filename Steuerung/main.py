@@ -945,6 +945,406 @@ def _as_local_datetime(value, local_tz, default=None):
         return value.replace(tzinfo=local_tz)
 
 
+def _bewerte_sommer_modus(state, now_local, rad_today, rad_tomorrow, rad_day2):
+    """Sommer-Modus: max. eine Bewertung pro Kalendertag (aus check_periodic_tasks)."""
+    # --- Sommer-Modus: max. EINE Bewertung pro Kalendertag ---
+    # Aktivierung erst nach 'benoetigte_tage' AUFENANDERFOLGENDEN Kalendertagen
+    # mit durchgehend guter Prognose (heute+morgen+uebermorgen >= Schwelle).
+    # Idee: Kommt sicher PV-Ueberschuss, ist Vorheizen/Buffern unnoetig ->
+    # die Solltemperatur wird dann um temperatur_offset_c gesenkt (s. pcl).
+    sommer_cfg = state.priority_config.sommer_modus
+    rad_today_wh = normalize_forecast_wh_qm(rad_today)
+    rad_tomorrow_wh = normalize_forecast_wh_qm(rad_tomorrow)
+    rad_day2_wh = normalize_forecast_wh_qm(rad_day2)
+    if sommer_cfg.aktiv:
+        neuer_zaehler, ist_aktiv, bewertungstag, ereignis = evaluate_sommer_modus(
+            benoetigte_tage=sommer_cfg.benoetigte_tage,
+            mindest_prognose_wh=sommer_cfg.mindest_prognose_wh,
+            rad_today=rad_today_wh,
+            rad_tomorrow=rad_tomorrow_wh,
+            rad_day2=rad_day2_wh,
+            heute=now_local.date(),
+            aktueller_zaehler=getattr(state, 'sommer_modus_zaehler', 0),
+            ist_aktiv=getattr(state, 'sommer_modus_aktiv', False),
+            letzter_bewertungstag=getattr(state, 'sommer_letzter_bewertungstag', None),
+        )
+        state.sommer_modus_zaehler = neuer_zaehler
+        state.sommer_modus_aktiv = ist_aktiv
+        state.sommer_letzter_bewertungstag = bewertungstag
+
+        if ereignis == SOMMER_AKTIVIERT:
+            # Die wirksame PV-Ueberschuss-Schwelle mitloggen: im Sommer
+            # wird nicht mehr ab 500 W geheizt, sondern erst kurz vor
+            # dem Netzlimit (Auslegung 5000 W).
+            _ueb = getattr(state.priority_config, "pv_ueberschuss", None)
+            _winter_w = float(
+                getattr(_ueb, "einspeisung_min_watt", 0.0) or 0.0
+            )
+            _sommer_w = float(
+                getattr(_ueb, "einspeisung_min_watt_sommer", 0.0) or 0.0
+            )
+            _wirksam_w = _sommer_w if _sommer_w > 0.0 else _winter_w
+            logging.info(
+                f"Sommer-Modus AKTIV nach {neuer_zaehler} guten Prognosetag(en): "
+                f"Solltemperatur wird um {abs(sommer_cfg.temperatur_offset_c):.1f}C gesenkt "
+                f"(Offset {sommer_cfg.temperatur_offset_c:+.1f}C, "
+                f"Schwelle >={sommer_cfg.mindest_prognose_wh:.0f} Wh/qm), "
+                f"PV-Ueberschuss erst ab {_wirksam_w:.0f} W statt {_winter_w:.0f} W"
+            )
+        elif ereignis == SOMMER_DEAKTIVIERT_PROGNOSE:
+            _ueb = getattr(state.priority_config, "pv_ueberschuss", None)
+            _winter_w = float(
+                getattr(_ueb, "einspeisung_min_watt", 0.0) or 0.0
+            )
+            logging.info(
+                "Sommer-Modus INAKTIV: PV-Prognose nicht mehr durchgehend gut"
+                + (
+                    f" - PV-Ueberschuss wieder ab {_winter_w:.0f} W"
+                    if _winter_w > 0.0 else ""
+                )
+            )
+        elif ereignis == SOMMER_DEAKTIVIERT_DATEN:
+            logging.info("Sommer-Modus INAKTIV: Keine vollstaendigen Prognosedaten verfuegbar")
+
+
+
+def _plane_legionellen(state, now_local, forecast_tage, rad_today_wh, rad_tomorrow_wh, rad_day2_wh):
+    """Legionellenprophylaxe-Planung (aus check_periodic_tasks)."""
+    # --- Legionellenprophylaxe Planung (nach Prognose-Update) ---
+    legionellen_cfg = state.priority_config.legionellen
+    if legionellen_cfg.aktiv:
+        aktuelle_kw = now_local.isocalendar()[1]
+        letzte_kw = None
+        if state.legionellen_last_done is not None:
+            letzte_kw = state.legionellen_last_done.isocalendar()[1]
+
+        # Nur planen, wenn nicht bereits in dieser KW erledigt.
+        # Hinweis: Der Plan wird an dieser Stelle nicht verworfen -
+        # bei unvollstaendiger Prognose passiert das weiter oben in
+        # pcl._set_stale_forecast, noch BEVOR dieser Block erreicht
+        # wird. Die Pruefung hier ist damit unerreichbar und bleibt
+        # nur als Absicherung gegen eine kuenftige Umstellung des
+        # else-Zweigs stehen.
+        if any(prognose is None for prognose in (rad_today_wh, rad_tomorrow_wh, rad_day2_wh)):
+            clear_plan(state, "Unvollständige Tagesprognose", persist=True)
+        elif letzte_kw != aktuelle_kw or state.legionellen_last_done is None:
+            # BUGFIX (Befund 21.10.2026, Nutzerwunsch): Der beste
+            # der drei Tage Freitag/Samstag/Sonntag wird nach der
+            # Tagesprognose gewaehlt.
+            #
+            # Vorher wurden nur die 3 prognostizierten Tage
+            # (heute/morgen/uebermorgen) betrachtet und ueber
+            # Wochentags-Nummern gemappt. Von Montag bis Mittwoch
+            # lagen die drei Tage damit ausserhalb des Wochenendes -
+            # es gab KEINE Auswahlbasis, und die Prognose fuer
+            # Freitag/Samstag/Sonntag war erst ab Donnerstag bekannt.
+            #
+            # Jetzt wird das Datum der Kalendertage bestimmt und
+            # die Prognose aus `forecast_tage_wh_m2` (7 Tage) geholt.
+            #
+            # WICHTIG: Der Bezug bleibt "diese Woche" - ein Tag in
+            # der naechsten Woche wird NICHT geplant, weil die
+            # Startfrist dann schon verstrichen waere.
+            kandidaten = []
+            for tage_voraus in range(0, 8):
+                datum = now_local.date() + timedelta(days=tage_voraus)
+                # Nur Tage der aktuellen Kalenderwoche berücksichtigen
+                if datum.isocalendar()[:2] != now_local.isocalendar()[:2]:
+                    continue
+                wochentag = datum.weekday()
+                if wochentag < legionellen_cfg.bevorzugter_tag:
+                    continue
+                if wochentag > legionellen_cfg.letzter_tag:
+                    continue
+                # Heute nur, solange das Startfenster noch offen ist.
+                if tage_voraus == 0 and now_local.hour > int(
+                    legionellen_cfg.spaeteste_start_uhr
+                ):
+                    continue
+                prognose = forecast_tage.get(datum.isoformat())
+                if prognose is None:
+                    continue
+                kandidaten.append((datum, wochentag, float(prognose)))
+
+            if not kandidaten:
+                clear_plan(
+                    state,
+                    f"Kein weiterer Legionellen-Tag in dieser Woche "
+                    f"(Prognose fehlt oder unter {legionellen_cfg.mindest_prognose_wh_qm:.0f} Wh/m²)",
+                    persist=True,
+                )
+            else:
+                # Mindestprognose: nur Tage, die ueberhaupt einen
+                # belastbaren PV-Tag ergeben, kommen in die Wahl.
+                # Der bevorzugte Tag hat eine hoehere Anforderung
+                # (`erforderliche_wh_qm`).
+                tages_prognose = {
+                    tag: prognose
+                    for (_datum, tag, prognose) in kandidaten
+                    if prognose >= legionellen_cfg.mindest_prognose_wh_qm
+                    and (
+                        tag != legionellen_cfg.bevorzugter_tag
+                        or prognose >= legionellen_cfg.erforderliche_wh_qm
+                    )
+                }
+                if not tages_prognose:
+                    clear_plan(
+                        state,
+                        f"Kein belastbarer PV-Tag (mindestens {legionellen_cfg.mindest_prognose_wh_qm:.0f} Wh/m²)",
+                        persist=True,
+                    )
+                else:
+                    # BUGFIX (21.10.2026, Nutzerwunsch 2): Der
+                    # beste Tag wird nicht mehr nach ROHER Prognose
+                    # gewaehlt, sondern nach dem VERFUEGBAREN
+                    # UEBERSCHUSS:
+                    #
+                    #   Ueberschuss = Prognose - Hausverbrauch
+                    #
+                    # Der Hausverbrauch kommt aus der gelernten
+                    # Tagesbilanz (echte Tagessummen, getrennt je
+                    # Wochentag). Ohne diese Korrektur wuerde ein
+                    # Samstag mit 3000 Wh/m2 gewaehlt, obwohl der
+                    # Haushalt an diesem Tag 2500 Wh zieht - der
+                    # Lauf kaeme dann nicht fertig.
+                    #
+                    # Zusaetzlich: Der BEVORZUGTE Tag (Freitag)
+                    # wird bevorzugt, SOFERN er die Anforderung
+                    # ebenfalls erfuellt. Das beantwortet die Frage
+                    # "wenn der Forecast gut genug ist, um den
+                    # Lauf auch am Freitag fertig zu bekommen".
+                    #
+                    # Ohne Haushaltsdaten (Lernengine noch kalt)
+                    # faellt die Korrektur weg - dann zaehlt die
+                    # rohe Prognose, wie bisher.
+                    flaeche_qm = 0.0
+                    try:
+                        flaeche_qm = float(getattr(
+                            getattr(state.priority_config, "wp", None),
+                            "pv_array_size_qm", 0.0) or 0.0)
+                    except (TypeError, ValueError):
+                        flaeche_qm = 0.0
+                    if flaeche_qm <= 0:
+                        flaeche_qm = 10.0
+                    # Der Kalibrierfaktor der Lernengine: die
+                    # Prognose wird damit auf die Realitaet des
+                    # Standorts geeicht (sonst waere die Prognose
+                    # systematisch zu optimistisch).
+                    fc = 1.0
+                    lern_engine = getattr(state, "learning_engine", None)
+                    if lern_engine is not None:
+                        _ratio = getattr(lern_engine, "get_forecast_ratio", None)
+                        if callable(_ratio):
+                            try:
+                                fc = float(_ratio()) or 1.0
+                            except (TypeError, ValueError):
+                                fc = 1.0
+
+                    def _ueberschuss_wh(tag, prognose_wh_m2, datum=None):
+                        """Nutzbare Energie fuer die Prophylaxe an einem Tag.
+                    
+                        BUGFIX (21.10.2026): Das Datum des geplanten Tages wird
+                        mitgegeben. Der Hausverbrauch haengt auch von der Jahreszeit
+                        ab; ohne das Datum nutzte die Lernengine einen Sommerwert
+                        fuer einen Wintertag (gemessen: 9600 statt 36000 Wh/Tag).
+                        """
+                        erzeugung_wh = prognose_wh_m2 * flaeche_qm * fc
+                        verbrauch_wh = None
+                        if lern_engine is not None:
+                            _getter = getattr(
+                                lern_engine,
+                                "get_haushaltsverbrauch_fuer_wochentag",
+                                None,
+                            )
+                            if callable(_getter):
+                                try:
+                                    verbrauch_wh = _getter(tag, datum)
+                                except TypeError:
+                                    # Aeltere Lernengine ohne Datumsparameter
+                                    try:
+                                        verbrauch_wh = _getter(tag)
+                                    except (TypeError, ValueError):
+                                        verbrauch_wh = None
+                                except ValueError:
+                                    verbrauch_wh = None
+                        if verbrauch_wh is None:
+                            # Keine Haushaltsdaten: die rohe
+                            # Prognose zaehlt (besser als nichts).
+                            return erzeugung_wh, None
+                        return erzeugung_wh - float(verbrauch_wh), float(verbrauch_wh)
+
+                    kandidaten_ueberschuss = {}
+                    for (_datum, tag, prognose) in kandidaten:
+                        if tag not in tages_prognose:
+                            continue
+                        ueberschuss, verbrauch = _ueberschuss_wh(tag, prognose, _datum)
+                        kandidaten_ueberschuss[tag] = (ueberschuss, verbrauch)
+                    # BUGFIX (22.10.2026): Die VERWORFENEN Kandidaten
+                    # mitsammeln - mit dem Grund des Ausschlusses.
+                    #
+                    # Vorher nannte die Anzeige nur die Tage, die in der
+                    # Wahl standen. Faellt der bevorzugte Tag (Freitag)
+                    # raus, war er fuer den Betreiber nicht mehr
+                    # sichtbar - es war nicht unterscheidbar, ob er nie
+                    # im Fenster war, zu wenig Prognose hatte, an der
+                    # hoeheren Schwelle des bevorzugten Tages gescheitert
+                    # ist oder sein Ueberschuss nicht fuer den Lauf
+                    # gereicht hat.
+                    verworfene_kandidaten = {}
+                    for (_datum, tag, prognose) in kandidaten:
+                        if tag in tages_prognose:
+                            continue
+                        if prognose < legionellen_cfg.mindest_prognose_wh_qm:
+                            grund = (
+                                "unter Mindestprognose "
+                                f"{legionellen_cfg.mindest_prognose_wh_qm:.0f}"
+                            )
+                        else:
+                            grund = (
+                                "unter Anforderung des bevorzugten Tages "
+                                f"{legionellen_cfg.erforderliche_wh_qm:.0f}"
+                            )
+                        verworfene_kandidaten[tag] = (prognose, grund)
+
+                    # Auswahl nach ERREICHBARKE, nicht nach
+                    # Maximalitaet.
+                    #
+                    # Die Nutzerfrage war: "wie koennte der Freitag
+                    # als bevorzugter Tag genutzt werden, wenn der
+                    # Forecast gut genug ist, um den Lauf auch am
+                    # Freitag fertig zu bekommen?"
+                    #
+                    # Das ist die Frage, OB DER LAUF AM TAG
+                    # UEBERHAUPT GELINGT - nicht die Frage, welcher
+                    # Tag den groessten Ertrag hat. Deshalb wird
+                    # der BEDARF berechnet und mit dem
+                    # Tagesueberschuss verglichen:
+                    #
+                    #   Bedarf = Energie fuer das Aufheizen auf die
+                    #            Zieltemperatur + Probezeit-Halteenergie
+                    #
+                    # Der bevorzugte Tag gewinnt, SOLANGE sein
+                    # Ueberschuss den Bedarf deckt. Erst wenn er
+                    # NICHT reicht, wird der Tag mit dem groessten
+                    # Ueberschuss gewaehlt.
+                    #
+                    # Ohne Haushaltsbilanz (Lernengine noch kalt)
+                    # ist der Bedarf nicht berechenbar - dann
+                    # entscheidet die Rohprognose.
+                    bevorzugt = legionellen_cfg.bevorzugter_tag
+                    bester_tag = None
+                    bedarf_wh = _legionellen_bedarf_wh(
+                        legionellen_cfg, state, flaeche_qm)
+                    if kandidaten_ueberschuss:
+                        # WICHTIG: `max(dict, key=...)` liefert den
+                        # SCHLUESSEL des gewaehlten Eintrags. Bei
+                        # Gleichstand wird der ERSTE Schluessel
+                        # genommen (nicht der letzte) - deshalb
+                        # wird der Wert hier explizit geholt.
+                        bester_ueberschuss = max(
+                            kandidaten_ueberschuss,
+                            key=lambda tag: (
+                                kandidaten_ueberschuss[tag][0],
+                                tag == bevorzugt,
+                            ),
+                        )
+                        bester_ueberschuss_wh = (
+                            kandidaten_ueberschuss[bester_ueberschuss][0]
+                        )
+                        if bevorzugt in kandidaten_ueberschuss:
+                            eigener = kandidaten_ueberschuss[bevorzugt][0]
+                            if bedarf_wh is None:
+                                # Bedarf unbekannt: die Rohprognose
+                                # entscheidet, der bevorzugte Tag
+                                # hat bei Gleichstand Vorrang.
+                                tol = float(
+                                    getattr(legionellen_cfg,
+                                            "tagwechsel_ab_diff_wh_qm", 0.0)
+                                    or 0.0
+                                ) * flaeche_qm * fc
+                                if eigener >= bester_ueberschuss_wh - tol:
+                                    bester_tag = bevorzugt
+                            elif eigener >= bedarf_wh:
+                                # Der bevorzugte Tag REICHT - er wird
+                                # gewaehlt, auch wenn ein anderer Tag
+                                # mehr Ertrag verspricht.
+                                bester_tag = bevorzugt
+                        if bester_tag is None:
+                            bester_tag = bester_ueberschuss
+                    if bester_tag is None:
+                        bester_tag = max(
+                            tages_prognose,
+                            key=lambda tag: (
+                                tages_prognose[tag],
+                                tag == bevorzugt,
+                            ),
+                        )
+                    # BUGFIX (22.10.2026): Auch die Kandidaten
+                    # nennen, die an ihrem UEBERSCHUSS gescheitert
+                    # sind. Sie bestehen die Prognose-Schwellen,
+                    # tragen aber den Lauf nicht - ohne diese
+                    # Angabe sah der Betreiber den bevorzugten
+                    # Tag einfach nicht in der Anzeige.
+                    if bedarf_wh is not None:
+                        for _tag, (_ueb, _verbrauch) in (
+                                kandidaten_ueberschuss.items()):
+                            if _tag == bester_tag:
+                                continue
+                            if _ueb < bedarf_wh:
+                                verworfene_kandidaten[_tag] = (
+                                    tages_prognose.get(_tag, 0.0),
+                                    f"Ueberschuss {_ueb:.0f}Wh "
+                                    f"< Bedarf {bedarf_wh:.0f}Wh",
+                                )
+                    from priority_control import _wochentag_name
+                    bester_datum = next(
+                        datum for (datum, tag, _p) in kandidaten
+                        if tag == bester_tag
+                    )
+                    state.legionellen_planned_day = _wochentag_name(bester_tag)
+                    state.legionellen_planned_tag = bester_tag
+                    state.legionellen_planned_time = f"{legionellen_cfg.start_uhr:02d}:00"
+                    state.legionellen_planned_date = bester_datum
+                    state.legionellen_planned_forecast_wh = float(tages_prognose[bester_tag])
+                    state.legionellen_plan_revision += 1
+                    state.legionellen_plan_created_at = now_local
+                    gueter_tag = tages_prognose[bester_tag] >= legionellen_cfg.pv_prognose_schwelle_gut
+                    # Alle Kandidaten mit ihrer Prognose nennen - der
+                    # Betreiber soll sehen, WARUM dieser Tag gewaehlt
+                    # wurde und wie die Konkurrenz abschnitt.
+                    vergleich = ", ".join(
+                        f"{_wochentag_name(tag)}={tages_prognose[tag]:.0f}"
+                        + (
+                            f"/ueber {kandidaten_ueberschuss[tag][0]:.0f}Wh"
+                            if tag in kandidaten_ueberschuss
+                            and kandidaten_ueberschuss[tag][1] is not None
+                            else ""
+                        )
+                        for tag in sorted(tages_prognose)
+                    )
+                    # Die verworfenen Tage mit Grund nennen (BUGFIX
+                    # 22.10.2026) - sonst ist nicht erkennbar, WARUM
+                    # ein Tag nicht in der Wahl steht.
+                    if verworfene_kandidaten:
+                        vergleich += " | ohne " + ", ".join(
+                            f"{_wochentag_name(tag)}="
+                            f"{verworfene_kandidaten[tag][0]:.0f}"
+                            f" ({verworfene_kandidaten[tag][1]})"
+                            for tag in sorted(verworfene_kandidaten)
+                        )
+                    state.legionellen_planned_reason = (
+                        f"Bester PV-Tag: {tages_prognose[bester_tag]:.0f} Wh/m² "
+                        f"(Kandidaten: {vergleich}, "
+                        + (
+                            "guter PV-Tag"
+                            if gueter_tag
+                            else f"unter Gut-Schwelle {legionellen_cfg.pv_prognose_schwelle_gut:.0f} Wh/m²"
+                        )
+                        + ")"
+                    )
+                    save_plan(state)
+
+
 async def check_periodic_tasks(session, state, last_vpn_check):
     """Führt zeitgesteuerte Hintergrundaufgaben aus."""
     now_dt = _state_now(state)
@@ -1019,398 +1419,16 @@ async def check_periodic_tasks(session, state, last_vpn_check):
             state.forecast_stale = False
             state.forecast_age_s = 0
 
-            # --- Sommer-Modus: max. EINE Bewertung pro Kalendertag ---
-            # Aktivierung erst nach 'benoetigte_tage' AUFENANDERFOLGENDEN Kalendertagen
-            # mit durchgehend guter Prognose (heute+morgen+uebermorgen >= Schwelle).
-            # Idee: Kommt sicher PV-Ueberschuss, ist Vorheizen/Buffern unnoetig ->
-            # die Solltemperatur wird dann um temperatur_offset_c gesenkt (s. pcl).
-            sommer_cfg = state.priority_config.sommer_modus
+            # --- Sommer-Modus ---
+            _bewerte_sommer_modus(state, now_local, rad_today, rad_tomorrow, rad_day2)
+            # --- Legionellenprophylaxe Planung ---
             rad_today_wh = normalize_forecast_wh_qm(rad_today)
             rad_tomorrow_wh = normalize_forecast_wh_qm(rad_tomorrow)
             rad_day2_wh = normalize_forecast_wh_qm(rad_day2)
-            if sommer_cfg.aktiv:
-                neuer_zaehler, ist_aktiv, bewertungstag, ereignis = evaluate_sommer_modus(
-                    benoetigte_tage=sommer_cfg.benoetigte_tage,
-                    mindest_prognose_wh=sommer_cfg.mindest_prognose_wh,
-                    rad_today=rad_today_wh,
-                    rad_tomorrow=rad_tomorrow_wh,
-                    rad_day2=rad_day2_wh,
-                    heute=now_local.date(),
-                    aktueller_zaehler=getattr(state, 'sommer_modus_zaehler', 0),
-                    ist_aktiv=getattr(state, 'sommer_modus_aktiv', False),
-                    letzter_bewertungstag=getattr(state, 'sommer_letzter_bewertungstag', None),
-                )
-                state.sommer_modus_zaehler = neuer_zaehler
-                state.sommer_modus_aktiv = ist_aktiv
-                state.sommer_letzter_bewertungstag = bewertungstag
-
-                if ereignis == SOMMER_AKTIVIERT:
-                    # Die wirksame PV-Ueberschuss-Schwelle mitloggen: im Sommer
-                    # wird nicht mehr ab 500 W geheizt, sondern erst kurz vor
-                    # dem Netzlimit (Auslegung 5000 W).
-                    _ueb = getattr(state.priority_config, "pv_ueberschuss", None)
-                    _winter_w = float(
-                        getattr(_ueb, "einspeisung_min_watt", 0.0) or 0.0
-                    )
-                    _sommer_w = float(
-                        getattr(_ueb, "einspeisung_min_watt_sommer", 0.0) or 0.0
-                    )
-                    _wirksam_w = _sommer_w if _sommer_w > 0.0 else _winter_w
-                    logging.info(
-                        f"Sommer-Modus AKTIV nach {neuer_zaehler} guten Prognosetag(en): "
-                        f"Solltemperatur wird um {abs(sommer_cfg.temperatur_offset_c):.1f}C gesenkt "
-                        f"(Offset {sommer_cfg.temperatur_offset_c:+.1f}C, "
-                        f"Schwelle >={sommer_cfg.mindest_prognose_wh:.0f} Wh/qm), "
-                        f"PV-Ueberschuss erst ab {_wirksam_w:.0f} W statt {_winter_w:.0f} W"
-                    )
-                elif ereignis == SOMMER_DEAKTIVIERT_PROGNOSE:
-                    _ueb = getattr(state.priority_config, "pv_ueberschuss", None)
-                    _winter_w = float(
-                        getattr(_ueb, "einspeisung_min_watt", 0.0) or 0.0
-                    )
-                    logging.info(
-                        "Sommer-Modus INAKTIV: PV-Prognose nicht mehr durchgehend gut"
-                        + (
-                            f" - PV-Ueberschuss wieder ab {_winter_w:.0f} W"
-                            if _winter_w > 0.0 else ""
-                        )
-                    )
-                elif ereignis == SOMMER_DEAKTIVIERT_DATEN:
-                    logging.info("Sommer-Modus INAKTIV: Keine vollstaendigen Prognosedaten verfuegbar")
-
-            # --- Legionellenprophylaxe Planung (nach Prognose-Update) ---
-            legionellen_cfg = state.priority_config.legionellen
-            if legionellen_cfg.aktiv:
-                aktuelle_kw = now_local.isocalendar()[1]
-                letzte_kw = None
-                if state.legionellen_last_done is not None:
-                    letzte_kw = state.legionellen_last_done.isocalendar()[1]
-
-                # Nur planen, wenn nicht bereits in dieser KW erledigt.
-                # Hinweis: Der Plan wird an dieser Stelle nicht verworfen -
-                # bei unvollstaendiger Prognose passiert das weiter oben in
-                # pcl._set_stale_forecast, noch BEVOR dieser Block erreicht
-                # wird. Die Pruefung hier ist damit unerreichbar und bleibt
-                # nur als Absicherung gegen eine kuenftige Umstellung des
-                # else-Zweigs stehen.
-                if any(prognose is None for prognose in (rad_today_wh, rad_tomorrow_wh, rad_day2_wh)):
-                    clear_plan(state, "Unvollständige Tagesprognose", persist=True)
-                elif letzte_kw != aktuelle_kw or state.legionellen_last_done is None:
-                    # BUGFIX (Befund 21.10.2026, Nutzerwunsch): Der beste
-                    # der drei Tage Freitag/Samstag/Sonntag wird nach der
-                    # Tagesprognose gewaehlt.
-                    #
-                    # Vorher wurden nur die 3 prognostizierten Tage
-                    # (heute/morgen/uebermorgen) betrachtet und ueber
-                    # Wochentags-Nummern gemappt. Von Montag bis Mittwoch
-                    # lagen die drei Tage damit ausserhalb des Wochenendes -
-                    # es gab KEINE Auswahlbasis, und die Prognose fuer
-                    # Freitag/Samstag/Sonntag war erst ab Donnerstag bekannt.
-                    #
-                    # Jetzt wird das Datum der Kalendertage bestimmt und
-                    # die Prognose aus `forecast_tage_wh_m2` (7 Tage) geholt.
-                    #
-                    # WICHTIG: Der Bezug bleibt "diese Woche" - ein Tag in
-                    # der naechsten Woche wird NICHT geplant, weil die
-                    # Startfrist dann schon verstrichen waere.
-                    kandidaten = []
-                    for tage_voraus in range(0, 8):
-                        datum = now_local.date() + timedelta(days=tage_voraus)
-                        # Nur Tage der aktuellen Kalenderwoche berücksichtigen
-                        if datum.isocalendar()[:2] != now_local.isocalendar()[:2]:
-                            continue
-                        wochentag = datum.weekday()
-                        if wochentag < legionellen_cfg.bevorzugter_tag:
-                            continue
-                        if wochentag > legionellen_cfg.letzter_tag:
-                            continue
-                        # Heute nur, solange das Startfenster noch offen ist.
-                        if tage_voraus == 0 and now_local.hour > int(
-                            legionellen_cfg.spaeteste_start_uhr
-                        ):
-                            continue
-                        prognose = forecast_tage.get(datum.isoformat())
-                        if prognose is None:
-                            continue
-                        kandidaten.append((datum, wochentag, float(prognose)))
-
-                    if not kandidaten:
-                        clear_plan(
-                            state,
-                            f"Kein weiterer Legionellen-Tag in dieser Woche "
-                            f"(Prognose fehlt oder unter {legionellen_cfg.mindest_prognose_wh_qm:.0f} Wh/m²)",
-                            persist=True,
-                        )
-                    else:
-                        # Mindestprognose: nur Tage, die ueberhaupt einen
-                        # belastbaren PV-Tag ergeben, kommen in die Wahl.
-                        # Der bevorzugte Tag hat eine hoehere Anforderung
-                        # (`erforderliche_wh_qm`).
-                        tages_prognose = {
-                            tag: prognose
-                            for (_datum, tag, prognose) in kandidaten
-                            if prognose >= legionellen_cfg.mindest_prognose_wh_qm
-                            and (
-                                tag != legionellen_cfg.bevorzugter_tag
-                                or prognose >= legionellen_cfg.erforderliche_wh_qm
-                            )
-                        }
-                        if not tages_prognose:
-                            clear_plan(
-                                state,
-                                f"Kein belastbarer PV-Tag (mindestens {legionellen_cfg.mindest_prognose_wh_qm:.0f} Wh/m²)",
-                                persist=True,
-                            )
-                        else:
-                            # BUGFIX (21.10.2026, Nutzerwunsch 2): Der
-                            # beste Tag wird nicht mehr nach ROHER Prognose
-                            # gewaehlt, sondern nach dem VERFUEGBAREN
-                            # UEBERSCHUSS:
-                            #
-                            #   Ueberschuss = Prognose - Hausverbrauch
-                            #
-                            # Der Hausverbrauch kommt aus der gelernten
-                            # Tagesbilanz (echte Tagessummen, getrennt je
-                            # Wochentag). Ohne diese Korrektur wuerde ein
-                            # Samstag mit 3000 Wh/m2 gewaehlt, obwohl der
-                            # Haushalt an diesem Tag 2500 Wh zieht - der
-                            # Lauf kaeme dann nicht fertig.
-                            #
-                            # Zusaetzlich: Der BEVORZUGTE Tag (Freitag)
-                            # wird bevorzugt, SOFERN er die Anforderung
-                            # ebenfalls erfuellt. Das beantwortet die Frage
-                            # "wenn der Forecast gut genug ist, um den
-                            # Lauf auch am Freitag fertig zu bekommen".
-                            #
-                            # Ohne Haushaltsdaten (Lernengine noch kalt)
-                            # faellt die Korrektur weg - dann zaehlt die
-                            # rohe Prognose, wie bisher.
-                            flaeche_qm = 0.0
-                            try:
-                                flaeche_qm = float(getattr(
-                                    getattr(state.priority_config, "wp", None),
-                                    "pv_array_size_qm", 0.0) or 0.0)
-                            except (TypeError, ValueError):
-                                flaeche_qm = 0.0
-                            if flaeche_qm <= 0:
-                                flaeche_qm = 10.0
-                            # Der Kalibrierfaktor der Lernengine: die
-                            # Prognose wird damit auf die Realitaet des
-                            # Standorts geeicht (sonst waere die Prognose
-                            # systematisch zu optimistisch).
-                            fc = 1.0
-                            lern_engine = getattr(state, "learning_engine", None)
-                            if lern_engine is not None:
-                                _ratio = getattr(lern_engine, "get_forecast_ratio", None)
-                                if callable(_ratio):
-                                    try:
-                                        fc = float(_ratio()) or 1.0
-                                    except (TypeError, ValueError):
-                                        fc = 1.0
-
-                            def _ueberschuss_wh(tag, prognose_wh_m2, datum=None):
-                                """Nutzbare Energie fuer die Prophylaxe an einem Tag.
-                            
-                                BUGFIX (21.10.2026): Das Datum des geplanten Tages wird
-                                mitgegeben. Der Hausverbrauch haengt auch von der Jahreszeit
-                                ab; ohne das Datum nutzte die Lernengine einen Sommerwert
-                                fuer einen Wintertag (gemessen: 9600 statt 36000 Wh/Tag).
-                                """
-                                erzeugung_wh = prognose_wh_m2 * flaeche_qm * fc
-                                verbrauch_wh = None
-                                if lern_engine is not None:
-                                    _getter = getattr(
-                                        lern_engine,
-                                        "get_haushaltsverbrauch_fuer_wochentag",
-                                        None,
-                                    )
-                                    if callable(_getter):
-                                        try:
-                                            verbrauch_wh = _getter(tag, datum)
-                                        except TypeError:
-                                            # Aeltere Lernengine ohne Datumsparameter
-                                            try:
-                                                verbrauch_wh = _getter(tag)
-                                            except (TypeError, ValueError):
-                                                verbrauch_wh = None
-                                        except ValueError:
-                                            verbrauch_wh = None
-                                if verbrauch_wh is None:
-                                    # Keine Haushaltsdaten: die rohe
-                                    # Prognose zaehlt (besser als nichts).
-                                    return erzeugung_wh, None
-                                return erzeugung_wh - float(verbrauch_wh), float(verbrauch_wh)
-
-                            kandidaten_ueberschuss = {}
-                            for (_datum, tag, prognose) in kandidaten:
-                                if tag not in tages_prognose:
-                                    continue
-                                ueberschuss, verbrauch = _ueberschuss_wh(tag, prognose, _datum)
-                                kandidaten_ueberschuss[tag] = (ueberschuss, verbrauch)
-                            # BUGFIX (22.10.2026): Die VERWORFENEN Kandidaten
-                            # mitsammeln - mit dem Grund des Ausschlusses.
-                            #
-                            # Vorher nannte die Anzeige nur die Tage, die in der
-                            # Wahl standen. Faellt der bevorzugte Tag (Freitag)
-                            # raus, war er fuer den Betreiber nicht mehr
-                            # sichtbar - es war nicht unterscheidbar, ob er nie
-                            # im Fenster war, zu wenig Prognose hatte, an der
-                            # hoeheren Schwelle des bevorzugten Tages gescheitert
-                            # ist oder sein Ueberschuss nicht fuer den Lauf
-                            # gereicht hat.
-                            verworfene_kandidaten = {}
-                            for (_datum, tag, prognose) in kandidaten:
-                                if tag in tages_prognose:
-                                    continue
-                                if prognose < legionellen_cfg.mindest_prognose_wh_qm:
-                                    grund = (
-                                        "unter Mindestprognose "
-                                        f"{legionellen_cfg.mindest_prognose_wh_qm:.0f}"
-                                    )
-                                else:
-                                    grund = (
-                                        "unter Anforderung des bevorzugten Tages "
-                                        f"{legionellen_cfg.erforderliche_wh_qm:.0f}"
-                                    )
-                                verworfene_kandidaten[tag] = (prognose, grund)
-
-                            # Auswahl nach ERREICHBARKE, nicht nach
-                            # Maximalitaet.
-                            #
-                            # Die Nutzerfrage war: "wie koennte der Freitag
-                            # als bevorzugter Tag genutzt werden, wenn der
-                            # Forecast gut genug ist, um den Lauf auch am
-                            # Freitag fertig zu bekommen?"
-                            #
-                            # Das ist die Frage, OB DER LAUF AM TAG
-                            # UEBERHAUPT GELINGT - nicht die Frage, welcher
-                            # Tag den groessten Ertrag hat. Deshalb wird
-                            # der BEDARF berechnet und mit dem
-                            # Tagesueberschuss verglichen:
-                            #
-                            #   Bedarf = Energie fuer das Aufheizen auf die
-                            #            Zieltemperatur + Probezeit-Halteenergie
-                            #
-                            # Der bevorzugte Tag gewinnt, SOLANGE sein
-                            # Ueberschuss den Bedarf deckt. Erst wenn er
-                            # NICHT reicht, wird der Tag mit dem groessten
-                            # Ueberschuss gewaehlt.
-                            #
-                            # Ohne Haushaltsbilanz (Lernengine noch kalt)
-                            # ist der Bedarf nicht berechenbar - dann
-                            # entscheidet die Rohprognose.
-                            bevorzugt = legionellen_cfg.bevorzugter_tag
-                            bester_tag = None
-                            bedarf_wh = _legionellen_bedarf_wh(
-                                legionellen_cfg, state, flaeche_qm)
-                            if kandidaten_ueberschuss:
-                                # WICHTIG: `max(dict, key=...)` liefert den
-                                # SCHLUESSEL des gewaehlten Eintrags. Bei
-                                # Gleichstand wird der ERSTE Schluessel
-                                # genommen (nicht der letzte) - deshalb
-                                # wird der Wert hier explizit geholt.
-                                bester_ueberschuss = max(
-                                    kandidaten_ueberschuss,
-                                    key=lambda tag: (
-                                        kandidaten_ueberschuss[tag][0],
-                                        tag == bevorzugt,
-                                    ),
-                                )
-                                bester_ueberschuss_wh = (
-                                    kandidaten_ueberschuss[bester_ueberschuss][0]
-                                )
-                                if bevorzugt in kandidaten_ueberschuss:
-                                    eigener = kandidaten_ueberschuss[bevorzugt][0]
-                                    if bedarf_wh is None:
-                                        # Bedarf unbekannt: die Rohprognose
-                                        # entscheidet, der bevorzugte Tag
-                                        # hat bei Gleichstand Vorrang.
-                                        tol = float(
-                                            getattr(legionellen_cfg,
-                                                    "tagwechsel_ab_diff_wh_qm", 0.0)
-                                            or 0.0
-                                        ) * flaeche_qm * fc
-                                        if eigener >= bester_ueberschuss_wh - tol:
-                                            bester_tag = bevorzugt
-                                    elif eigener >= bedarf_wh:
-                                        # Der bevorzugte Tag REICHT - er wird
-                                        # gewaehlt, auch wenn ein anderer Tag
-                                        # mehr Ertrag verspricht.
-                                        bester_tag = bevorzugt
-                                if bester_tag is None:
-                                    bester_tag = bester_ueberschuss
-                            if bester_tag is None:
-                                bester_tag = max(
-                                    tages_prognose,
-                                    key=lambda tag: (
-                                        tages_prognose[tag],
-                                        tag == bevorzugt,
-                                    ),
-                                )
-                            # BUGFIX (22.10.2026): Auch die Kandidaten
-                            # nennen, die an ihrem UEBERSCHUSS gescheitert
-                            # sind. Sie bestehen die Prognose-Schwellen,
-                            # tragen aber den Lauf nicht - ohne diese
-                            # Angabe sah der Betreiber den bevorzugten
-                            # Tag einfach nicht in der Anzeige.
-                            if bedarf_wh is not None:
-                                for _tag, (_ueb, _verbrauch) in (
-                                        kandidaten_ueberschuss.items()):
-                                    if _tag == bester_tag:
-                                        continue
-                                    if _ueb < bedarf_wh:
-                                        verworfene_kandidaten[_tag] = (
-                                            tages_prognose.get(_tag, 0.0),
-                                            f"Ueberschuss {_ueb:.0f}Wh "
-                                            f"< Bedarf {bedarf_wh:.0f}Wh",
-                                        )
-                            from priority_control import _wochentag_name
-                            bester_datum = next(
-                                datum for (datum, tag, _p) in kandidaten
-                                if tag == bester_tag
-                            )
-                            state.legionellen_planned_day = _wochentag_name(bester_tag)
-                            state.legionellen_planned_tag = bester_tag
-                            state.legionellen_planned_time = f"{legionellen_cfg.start_uhr:02d}:00"
-                            state.legionellen_planned_date = bester_datum
-                            state.legionellen_planned_forecast_wh = float(tages_prognose[bester_tag])
-                            state.legionellen_plan_revision += 1
-                            state.legionellen_plan_created_at = now_local
-                            gueter_tag = tages_prognose[bester_tag] >= legionellen_cfg.pv_prognose_schwelle_gut
-                            # Alle Kandidaten mit ihrer Prognose nennen - der
-                            # Betreiber soll sehen, WARUM dieser Tag gewaehlt
-                            # wurde und wie die Konkurrenz abschnitt.
-                            vergleich = ", ".join(
-                                f"{_wochentag_name(tag)}={tages_prognose[tag]:.0f}"
-                                + (
-                                    f"/ueber {kandidaten_ueberschuss[tag][0]:.0f}Wh"
-                                    if tag in kandidaten_ueberschuss
-                                    and kandidaten_ueberschuss[tag][1] is not None
-                                    else ""
-                                )
-                                for tag in sorted(tages_prognose)
-                            )
-                            # Die verworfenen Tage mit Grund nennen (BUGFIX
-                            # 22.10.2026) - sonst ist nicht erkennbar, WARUM
-                            # ein Tag nicht in der Wahl steht.
-                            if verworfene_kandidaten:
-                                vergleich += " | ohne " + ", ".join(
-                                    f"{_wochentag_name(tag)}="
-                                    f"{verworfene_kandidaten[tag][0]:.0f}"
-                                    f" ({verworfene_kandidaten[tag][1]})"
-                                    for tag in sorted(verworfene_kandidaten)
-                                )
-                            state.legionellen_planned_reason = (
-                                f"Bester PV-Tag: {tages_prognose[bester_tag]:.0f} Wh/m² "
-                                f"(Kandidaten: {vergleich}, "
-                                + (
-                                    "guter PV-Tag"
-                                    if gueter_tag
-                                    else f"unter Gut-Schwelle {legionellen_cfg.pv_prognose_schwelle_gut:.0f} Wh/m²"
-                                )
-                                + ")"
-                            )
-                            save_plan(state)
+            _plane_legionellen(
+                state, now_local, forecast_tage,
+                rad_today_wh, rad_tomorrow_wh, rad_day2_wh,
+            )
 
     return last_vpn_check
 
