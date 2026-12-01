@@ -256,30 +256,43 @@ class TestCalcStartVerdrahtung:
 
 
 class TestSchemaMigration:
-    """Alte Zaehler-Form wird beim Laden auf Float normalisiert (Lücke 2)."""
+    """Schema-Migration der Start-Korrektur (Lücke 2) - jetzt Etappen-Form."""
 
     def test_alte_zaehler_form_wird_verworfen(self):
         from learning_engine import _sanitisiere_start_korrektur
         alt = {"werk": {"verfehlt": 3, "zu_frueh": 1},
                "we": {"verfehlt": 0, "zu_frueh": 2}}
-        assert _sanitisiere_start_korrektur(alt) == {"werk": 0.0, "we": 0.0}
+        assert _sanitisiere_start_korrektur(alt) == {
+            "werk": {"Mittag": 0.0, "Abend": 0.0},
+            "we": {"Mittag": 0.0, "Abend": 0.0}}
 
-    def test_neue_float_form_bleibt(self):
+    def test_alte_float_form_auf_beide_etappen(self):
         from learning_engine import _sanitisiere_start_korrektur
-        neu = {"werk": 12.5, "we": -3.0}
-        assert _sanitisiere_start_korrektur(neu) == {"werk": 12.5, "we": -3.0}
+        # Alte Float-Form -> auf beide Etappen verteilen.
+        alt = {"werk": 12.5, "we": -3.0}
+        assert _sanitisiere_start_korrektur(alt) == {
+            "werk": {"Mittag": 12.5, "Abend": 12.5},
+            "we": {"Mittag": -3.0, "Abend": -3.0}}
+
+    def test_neue_etappen_form_bleibt(self):
+        from learning_engine import _sanitisiere_start_korrektur
+        neu = {"werk": {"Mittag": 5.0, "Abend": 9.0},
+               "we": {"Mittag": 1.0, "Abend": 2.0}}
+        assert _sanitisiere_start_korrektur(neu) == neu
 
     def test_malformed_und_kein_dict(self):
         from learning_engine import _sanitisiere_start_korrektur
-        assert _sanitisiere_start_korrektur({"werk": "abc"}) == \
-            {"werk": 0.0, "we": 0.0}
-        assert _sanitisiere_start_korrektur(None) == {"werk": 0.0, "we": 0.0}
-        assert _sanitisiere_start_korrektur([1, 2, 3]) == {"werk": 0.0, "we": 0.0}
+        leer = {"werk": {"Mittag": 0.0, "Abend": 0.0},
+                "we": {"Mittag": 0.0, "Abend": 0.0}}
+        assert _sanitisiere_start_korrektur({"werk": "abc"}) == leer
+        assert _sanitisiere_start_korrektur(None) == leer
+        assert _sanitisiere_start_korrektur([1, 2, 3]) == leer
 
     def test_klemmung_auf_120(self):
         from learning_engine import _sanitisiere_start_korrektur
-        assert _sanitisiere_start_korrektur({"werk": 999.0, "we": -999.0}) == \
-            {"werk": 120.0, "we": -120.0}
+        assert _sanitisiere_start_korrektur({"werk": 999.0, "we": -999.0}) == {
+            "werk": {"Mittag": 120.0, "Abend": 120.0},
+            "we": {"Mittag": -120.0, "Abend": -120.0}}
 
     def test_laden_einer_alten_datei(self, tmp_path):
         """Eine persistierte Datei mit alter Form lädt als 0.0 (kein Absturz)."""
@@ -293,8 +306,8 @@ class TestSchemaMigration:
                                 "we": {"verfehlt": 0, "zu_frueh": 0}},
         }), encoding="utf-8")
         eng = LearningEngine(data_path=str(pfad))
-        assert eng.get_start_korrektur_min(0) == pytest.approx(0.0)
-        assert eng.get_start_korrektur_min(5) == pytest.approx(0.0)
+        assert eng.get_start_korrektur_min(0, "Mittag") == pytest.approx(0.0)
+        assert eng.get_start_korrektur_min(0, "Abend") == pytest.approx(0.0)
 
 
 class TestRandfaelle:
@@ -474,6 +487,113 @@ class TestMehrereZyklenProTag:
         _lauf(eng, self._montag(10), (35.0, 37.0, 40.0))  # Verfehlung -> -3,2+4
         # -4,0*0,8 + 20*0,2 = -3,2 + 4,0 = 0,8 min.
         assert eng.get_start_korrektur_min(0) == pytest.approx(0.8)
+
+
+class TestVorhaltungBug:
+    """#1: Der Soll-Vergleich nutzt Soll INKL. Vorhaltung (kein Fehlalarm)."""
+
+    def test_erreichtes_vorhaltungsziel_ist_kein_zu_frueh(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Effektives Soll 46 (42 + 4 Vorhaltung). Lauf endet bei 47 -> im Band.
+        _lauf(eng, _WERKTAG, (47.0, 47.5, 48.0), soll=46.0)
+        assert eng.get_start_korrektur_min(0, "Abend") == pytest.approx(0.0)
+
+    def test_ohne_vorhaltung_waere_es_zu_frueh(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Gegenprobe: Soll 42, Lauf endet bei 47 -> "zu frueh" (negativ).
+        _lauf(eng, _WERKTAG, (47.0, 47.5, 48.0), soll=42.0)
+        assert eng.get_start_korrektur_min(0, "Abend") < 0.0
+
+
+class TestReset:
+    """#2: Reset nach Inaktivitaet / Saisonwechsel."""
+
+    def test_reset_nach_inaktivitaet(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.config.start_korrektur_reset_tage = 30
+        # 5 Fehlstarts im Oktober -> Wert ~13,45.
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0, "Abend") > 10.0
+        # Ein Lauf 40 Tage spaeter -> Reset, dann nur der neue Schritt (4,0).
+        _lauf(eng, _WERKTAG + timedelta(days=40), (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0, "Abend") == pytest.approx(4.0)
+
+    def test_reset_bei_saisonwechsel(self, tmp_path):
+        eng = _engine(tmp_path)
+        # 5 Fehlstarts im Oktober (Uebergang).
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0, "Abend") > 10.0
+        # Ein Lauf im Dezember (Winter) -> Saisonwechsel -> Reset -> 4,0.
+        dez = datetime(2026, 12, 15, 18, 0)  # Dienstag
+        _lauf(eng, dez, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(1, "Abend") == pytest.approx(4.0)
+
+
+class TestEtappen:
+    """#3: Mittag und Abend lernen getrennt."""
+
+    @staticmethod
+    def _lauf_mittag(eng, start, end_temps, soll=42.0):
+        tup = {"unten": end_temps[0], "mittig": end_temps[1], "oben": end_temps[2]}
+        eng.update(start, tup, True, calcstart_soll_c=soll,
+                   lauf_start_regel="CalcStart-Mittag")
+        eng.update(start + timedelta(minutes=60), tup, False, calcstart_soll_c=soll)
+
+    def test_abend_lernt_nur_abend(self, tmp_path):
+        eng = _engine(tmp_path)
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))  # CalcStart-Abend
+        assert eng.get_start_korrektur_min(0, "Abend") > 0.0
+        assert eng.get_start_korrektur_min(0, "Mittag") == pytest.approx(0.0)
+
+    def test_mittag_lernt_nur_mittag(self, tmp_path):
+        eng = _engine(tmp_path)
+        self._lauf_mittag(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0, "Mittag") > 0.0
+        assert eng.get_start_korrektur_min(0, "Abend") == pytest.approx(0.0)
+
+
+class TestConfigValidatoren:
+    """#4: LearningConfig__post_init__ klemmt Fehlkonfiguration."""
+
+    def test_alpha_ueber_1_wird_geklemmt(self):
+        from learning_engine import LearningConfig
+        assert LearningConfig(start_korrektur_ewma_alpha=5.0).start_korrektur_ewma_alpha == 1.0
+        assert LearningConfig(start_korrektur_ewma_alpha=-2.0).start_korrektur_ewma_alpha == 0.0
+
+    def test_max_step_ueber_max_min_wird_geklemmt(self):
+        from learning_engine import LearningConfig
+        c = LearningConfig(start_korrektur_max_min=30.0,
+                           start_korrektur_max_step_min=999.0)
+        assert c.start_korrektur_max_step_min == 30.0
+
+    def test_negative_werte_werden_genullt(self):
+        from learning_engine import LearningConfig
+        c = LearningConfig(start_korrektur_toleranz_k=-5.0,
+                           start_korrektur_overshoot_k=-1.0,
+                           start_korrektur_reset_tage=-10)
+        assert c.start_korrektur_toleranz_k == 0.0
+        assert c.start_korrektur_overshoot_k == 0.0
+        assert c.start_korrektur_reset_tage == 0
+
+
+class TestNachZielzeit:
+    """#5: Auch nach der Zielzeit gibt es ein Regel-Dict."""
+
+    def test_nach_zielzeit_hat_regel_dict(self):
+        cfg = CalculatedStartConfig()
+        r = evaluate_calculated_start(
+            calc_cfg=cfg,
+            temp_dict={"unten": 40.0, "mittig": 40.0, "oben": 46.0},
+            now_hour=18, now_minute=0,
+            learned_target_hour=17.0,
+            feedin_watt=4000.0, pv_acpower=5000.0, forecast_wh_qm=2000.0,
+            start_korrektur_min=12.0,
+        )
+        assert r.regel_dict is not None, "Nach Zielzeit liefert kein Regel-Dict"
+        assert r.regel_dict.get("nach_zielzeit") is True
+        assert r.regel_dict.get("start_korrektur_min") == pytest.approx(12.0)
 
 
 if __name__ == "__main__":

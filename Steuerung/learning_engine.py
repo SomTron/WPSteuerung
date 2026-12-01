@@ -143,6 +143,10 @@ class LearningConfig:
     #: Zapfung, wird der Lauf NICHT als Verfehlung gewertet (sonst verfrueht
     #: eine ungewoehnliche Zapfung den Start ueber Stunden).
     start_korrektur_zapf_schutz_min: float = 90.0
+    #: Nach so vielen Tagen OHNE CalcStart-Zyklus (oder bei Saisonwechsel)
+    #: werden die gelernten Werte auf 0 zurueckgesetzt - verhindert, dass ein
+    #: veralteter Wert (z. B. aus dem Winter) in die naechste Saison wandert.
+    start_korrektur_reset_tage: int = 30
 
     # ── Gelernte Fenster ──
     window_vorlauf_evening_h: float = 1.5
@@ -196,6 +200,38 @@ class LearningConfig:
     max_cycles: int = 50
     config_version: int = 1
 
+    def __post_init__(self):
+        """Plausibilitaets-Aenderung (begrenzen statt ablehnen).
+
+        Verhindert Fehlkonfiguration, die die Start-Korrektur "überschiessen"
+        oder ausser Kontrolle geraten liesse (z. B. alpha > 1, negativer
+        Deckel, max_step > max_min). Werte werden bewusst geklemmt, damit ein
+        alter/merkwürdiger persistierter Wert nicht den ganzen Zyklus bricht.
+        """
+        def _clamp(name, wert, lo, hi):
+            try:
+                wert = float(wert)
+            except (TypeError, ValueError):
+                wert = lo
+            setattr(self, name, max(lo, min(hi, wert)))
+
+        self.start_korrektur_ewma_alpha = max(
+            0.0, min(1.0, float(self.start_korrektur_ewma_alpha)))
+        _clamp("start_korrektur_max_min", self.start_korrektur_max_min, 0.0, 240.0)
+        _clamp("start_korrektur_max_step_min",
+               self.start_korrektur_max_step_min, 0.0, self.start_korrektur_max_min)
+        _clamp("start_korrektur_toleranz_k",
+               self.start_korrektur_toleranz_k, 0.0, 20.0)
+        _clamp("start_korrektur_overshoot_k",
+               self.start_korrektur_overshoot_k, 0.0, 30.0)
+        _clamp("start_korrektur_zapf_schutz_min",
+               self.start_korrektur_zapf_schutz_min, 0.0, 720.0)
+        try:
+            self.start_korrektur_reset_tage = max(
+                0, int(self.start_korrektur_reset_tage))
+        except (TypeError, ValueError):
+            self.start_korrektur_reset_tage = 30
+
 
 def _filtere_config_keys(config_raw):
     """Nur bekannte LearningConfig-Felder uebernehmen.
@@ -238,28 +274,43 @@ def _sanitisiere_heat_rates(heat_rates, fallback):
 
 
 def _sanitisiere_start_korrektur(raw_value):
-    """Jeden Tagtyp auf eine ``float``-Korrektur (Minuten) normalisieren.
+    """Jeden Tagtyp auf ``{"Mittag": float, "Abend": float}`` normalisieren.
 
-    Ein malformed Eintrag (fehlender Tagtyp, falscher Typ, alte Zaehler-Form)
-    darf den Regelzyklus nicht abstuerzen lassen - er wird auf 0.0 gesetzt.
-    Der Wert wird defensiv auf +/-120 min begrenzt (der harte Deckel kommt
-    spaeter aus der Config).
+    Migration bestehender Formen:
+      * neue Etappen-Form ``{"Mittag":..,"Abend":..}`` -> direkt uebernehmen,
+      * alte Float-Form ``{"werk": 12.5}`` -> auf beide Etappen verteilen,
+      * alte Zaehler-Form ``{"verfehlt":..,"zu_frueh":..}`` -> 0.0.
+
+    Ein malformed Eintrag darf den Regelzyklus nicht abstuerzen lassen. Werte
+    werden defensiv auf +/-120 min begrenzt (der harte Deckel kommt spaeter aus
+    der Config).
     """
-    fallback = {"werk": 0.0, "we": 0.0}
+    def _ein_wert(wert):
+        if isinstance(wert, dict):
+            # Neue Etappen-Form?
+            if "Mittag" in wert or "Abend" in wert:
+                out = {}
+                for etappe in ("Mittag", "Abend"):
+                    try:
+                        v = float(wert.get(etappe, 0.0))
+                    except (TypeError, ValueError):
+                        v = 0.0
+                    out[etappe] = max(-120.0, min(120.0, v))
+                return out
+            # Alte Zaehler-Form -> 0.0.
+            return {"Mittag": 0.0, "Abend": 0.0}
+        try:
+            v = float(wert)
+        except (TypeError, ValueError):
+            v = 0.0
+        v = max(-120.0, min(120.0, v))
+        return {"Mittag": v, "Abend": v}
+
+    fallback = {"werk": {"Mittag": 0.0, "Abend": 0.0},
+                "we": {"Mittag": 0.0, "Abend": 0.0}}
     if not isinstance(raw_value, dict):
         return fallback
-    bereinigt = {}
-    for tag in ("werk", "we"):
-        wert = raw_value.get(tag, 0.0)
-        # Alte Zaehler-Form ({"verfehlt":..,"zu_frueh":..}) -> 0.0.
-        if isinstance(wert, dict):
-            wert = 0.0
-        try:
-            wert = float(wert)
-        except (TypeError, ValueError):
-            wert = 0.0
-        bereinigt[tag] = max(-120.0, min(120.0, wert))
-    return bereinigt
+    return {tag: _ein_wert(raw_value.get(tag, 0.0)) for tag in ("werk", "we")}
 
 
 @dataclass
@@ -392,13 +443,21 @@ class LearningData:
     # Grundlage: erzeugte Energie (Wh) minus Einspeisung (Wh) des Tages.
     tages_haushalt: List[Dict] = field(default_factory=list)
 
-    # ── Start-Korrektur: EWMA-Wert je Tagtyp (Minuten) ──
-    # {"werk": float, "we": float} - "werk" = Montag-Freitag,
-    # "we" = Samstag/Sonntag. Positiv = Start frueher, negativ = spaeter.
-    # Adaptiv gelernt (EWMA), geklemmt - siehe LearningConfig.start_korrektur_*.
-    start_korrektur: Dict[str, float] = field(
-        default_factory=lambda: {"werk": 0.0, "we": 0.0}
+    # ── Start-Korrektur: EWMA-Wert je Tagtyp UND Etappe (Minuten) ──
+    # {"werk": {"Mittag": float, "Abend": float}, "we": {...}}
+    # "werk" = Montag-Freitag, "we" = Samstag/Sonntag. Positiv = frueher,
+    # negativ = spaeter. Adaptiv gelernt (EWMA), geklemmt - siehe
+    # LearningConfig.start_korrektur_*.
+    start_korrektur: Dict[str, Dict[str, float]] = field(
+        default_factory=lambda: {
+            "werk": {"Mittag": 0.0, "Abend": 0.0},
+            "we": {"Mittag": 0.0, "Abend": 0.0},
+        }
     )
+    #: Letzter CalcStart-Zyklus (ISO-Datum) + dessen Saison - fuer den
+    #: Reset nach Inaktivitaet / Saisonwechsel (#2).
+    start_korrektur_last: str = ""
+    start_korrektur_season: str = ""
 
     # ── Konfigurierbare Lernparameter (persistiert) ──
     config: LearningConfig = field(default_factory=LearningConfig)
@@ -525,6 +584,8 @@ class LearningEngine:
                     start_korrektur=_sanitisiere_start_korrektur(
                         raw.get("start_korrektur")
                     ),
+                    start_korrektur_last=str(raw.get("start_korrektur_last", "") or ""),
+                    start_korrektur_season=str(raw.get("start_korrektur_season", "") or ""),
                     config=LearningConfig(**_filtere_config_keys(raw.get("config", {}))),
                 )
         except Exception as e:
@@ -661,13 +722,13 @@ class LearningEngine:
             return 7.0
         return self.data.learned_morning_target_hour
 
-    def get_start_korrektur_min(self, wochentag: int) -> float:
+    def get_start_korrektur_min(self, wochentag: int, etappe: str = "Abend") -> float:
         """Aktuelle Start-Korrektur (Minuten) fuer den CalcStart - adaptiv (EWMA).
 
         Der Wert wird aus Ziel-Verfehlungen / "zu frueh"-Laeufen kontinuierlich
         gelernt (EWMA, siehe ``_vermerke_startkorrektur``) und ist bereits
-        geklemmt. Getrennt nach Tagtyp: ``wochentag`` 0=Mo..6=So; Mo-Fr =
-        "werk", Sa/So = "we".
+        geklemmt. Getrennt nach Tagtyp (0=Mo..6=So; Mo-Fr = "werk", Sa/So =
+        "we") UND Etappe (``etappe`` = "Mittag" / "Abend").
 
         Rueckgabe: Korrektur in Minuten (positiv = frueher, negativ = spaeter),
         0.0 wenn inaktiv oder keine Daten.
@@ -680,10 +741,19 @@ class LearningEngine:
         except (TypeError, ValueError):
             return 0.0
         tag = "we" if wd >= 5 else "werk"
-        try:
-            wert = float((self.data.start_korrektur or {}).get(tag, 0.0) or 0.0)
-        except (TypeError, ValueError):
-            return 0.0
+        etappe = "Mittag" if str(etappe).strip().lower().startswith("mittag") else "Abend"
+        eintrag = (self.data.start_korrektur or {}).get(tag, {})
+        # Migration: alte Float-Form (eintrag ist float) -> beide Etappen.
+        if not isinstance(eintrag, dict):
+            try:
+                wert = float(eintrag or 0.0)
+            except (TypeError, ValueError):
+                wert = 0.0
+        else:
+            try:
+                wert = float(eintrag.get(etappe, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                wert = 0.0
         max_min = float(getattr(cfg, "start_korrektur_max_min", 45.0))
         wert = max(-max_min, min(max_min, wert))
         return round(wert, 1)
@@ -1303,10 +1373,16 @@ class LearningEngine:
             "saison": self._saison_von_datum(
                 datetime.now().strftime("%Y-%m-%d")),
             "quellen": self.get_quellen_statistik(),
-            # Start-Korrektur (nicht lernend) je Tagtyp - fuer die WebApp.
+            # Start-Korrektur (adaptiv, EWMA) je Tagtyp UND Etappe - fuer die WebApp.
             "start_korrektur_min": {
-                "werk": self.get_start_korrektur_min(0),
-                "we": self.get_start_korrektur_min(5),
+                "werk": {
+                    "Mittag": self.get_start_korrektur_min(0, "Mittag"),
+                    "Abend": self.get_start_korrektur_min(0, "Abend"),
+                },
+                "we": {
+                    "Mittag": self.get_start_korrektur_min(5, "Mittag"),
+                    "Abend": self.get_start_korrektur_min(5, "Abend"),
+                },
                 "aktiv": bool(getattr(self.data.config, "start_korrektur_aktiv", True)),
             },
             "surplus_stunden": sorted(self.get_surplus_profile().keys())
@@ -1963,13 +2039,13 @@ class LearningEngine:
     def _vermerke_startkorrektur(self, now: datetime, start: datetime,
                                  temp_dict: Dict[str, Optional[float]],
                                  calcstart_soll_c: Optional[float] = None):
-        """Zaehlt Ziel-Verfehlung bzw. "zu frueh" je Tagtyp (Mo-Fr / Sa-So).
+        """EWMA-Start-Korrektur je Tagtyp UND Etappe (Mittag/Abend).
 
-        Absichtlich EINFACH (kein Lernmittel): nur Zaehler, die spaeter in
-        feste, geklemmte Start-Korrekturen umgesetzt werden. Alle DREI Fuehler
-        gehen ein (der kaelteste entscheidet), damit ein stratifizierter
-        Speicher (unten kalt, oben warm) nicht faelschlich als Verfehlung
-        gilt und den Start unnötig verfrueht.
+        Aus der Temperaturabweichung am Zyklus-Ende wird ueber die gelernte
+        Heizrate ein Minuten-Vorschlag berechnet und per EWMA geglaettet. Alle
+        DREI Fuehler gehen ein (der kaelteste entscheidet). Nur CalcStart-Laeufe
+        zaehlen; die Etappe wird aus dem Regelnamen abgeleitet. Nach
+        Inaktivitaet oder Saisonwechsel wird zurueckgesetzt (#2).
         """
         cfg = self.data.config
         if not getattr(cfg, "start_korrektur_aktiv", True):
@@ -1982,6 +2058,8 @@ class LearningEngine:
         regel = (self._cycle_start_regel or "")
         if "calcstart" not in regel.lower():
             return
+        # Etappe aus dem Regelnamen ableiten (#3): CalcStart-Mittag / -Abend.
+        etappe = "Mittag" if "mittag" in regel.lower() else "Abend"
         try:
             soll = float(calcstart_soll_c)
         except (TypeError, ValueError):
@@ -2029,27 +2107,75 @@ class LearningEngine:
         # Einzelnen Sprung begrenzen - kein einzelnes Ereignis darf weit springen.
         beob = max(-max_step, min(max_step, beob))
 
+        # Reset nach Inaktivitaet / Saisonwechsel (#2), dann Tagtyp/Bucket.
+        self._reset_startkorrektur_if_needed(now)
         tag = "we" if now.weekday() >= 5 else "werk"
         if not isinstance(self.data.start_korrektur, dict):
-            self.data.start_korrektur = {"werk": 0.0, "we": 0.0}
+            self.data.start_korrektur = {
+                "werk": {"Mittag": 0.0, "Abend": 0.0},
+                "we": {"Mittag": 0.0, "Abend": 0.0}}
+        eintrag = self.data.start_korrektur.get(tag)
+        if not isinstance(eintrag, dict):
+            # Alte Float-Form -> Etappen-Form migrieren (beide Etappen gleich).
+            try:
+                v = float(eintrag or 0.0)
+            except (TypeError, ValueError):
+                v = 0.0
+            eintrag = {"Mittag": v, "Abend": v}
+            self.data.start_korrektur[tag] = eintrag
         try:
-            alt = float(self.data.start_korrektur.get(tag, 0.0) or 0.0)
+            alt = float(eintrag.get(etappe, 0.0) or 0.0)
         except (TypeError, ValueError):
             alt = 0.0
         # EWMA-Glaettung, danach hart klemmen (kein Ueberschiessen).
         neu = alt * (1.0 - alpha) + beob * alpha
         neu = max(-max_min, min(max_min, neu))
-        self.data.start_korrektur[tag] = neu
+        eintrag[etappe] = neu
+        # Letzten Zyklus + Saison merken (#2).
+        self.data.start_korrektur_last = now.isoformat()
+        self.data.start_korrektur_season = _get_season(now.month)
         logging.info(
-            "Start-Korrektur: %s (%s) - kaelster Fuehler %.1fC, Soll %.1fC, "
+            "Start-Korrektur: %s (%s/%s) - kaelster Fuehler %.1fC, Soll %.1fC, "
             "Beobachtung %+.1f min -> EWMA %+.1f min",
-            grund, tag, min_sensor, soll, beob, neu,
+            grund, tag, etappe, min_sensor, soll, beob, neu,
         )
         # GESCHIEBEN: Der Zyklus-Abschluss hat weiter oben bereits mit
         # force=True gespeichert - ein nicht erzwungenes _save() wuerde im
         # 1-Sekunden-Koaleszenzfenster verschluckt und der Wert ginge beim
         # Neustart verloren. Ereignisse sind selten (einmal je Zyklus-Ende).
         self._save(force=True)
+
+    def _setze_startkorrektur_zurueck(self):
+        """EWMA-Werte aller Tagtyp/Etappen auf 0 setzen (#2)."""
+        self.data.start_korrektur = {
+            "werk": {"Mittag": 0.0, "Abend": 0.0},
+            "we": {"Mittag": 0.0, "Abend": 0.0},
+        }
+        logging.info(
+            "Start-Korrektur: zurueckgesetzt (Inaktivitaet/Saisonwechsel)")
+
+    def _reset_startkorrektur_if_needed(self, now: datetime):
+        """Nach Inaktivitaet (N Tage) oder Saisonwechsel auf 0 zuruecksetzen (#2)."""
+        cfg = self.data.config
+        try:
+            reset_tage = int(getattr(cfg, "start_korrektur_reset_tage", 0) or 0)
+        except (TypeError, ValueError):
+            reset_tage = 0
+        saison = _get_season(now.month)
+        # Saisonwechsel hat Vorrang (auch bei kurzer Pause).
+        if self.data.start_korrektur_season and self.data.start_korrektur_season != saison:
+            self._setze_startkorrektur_zurueck()
+            return
+        # Inaktivitaet: zu viele Tage seit dem letzten CalcStart-Zyklus.
+        if reset_tage > 0 and self.data.start_korrektur_last:
+            letzter = self._parse_ts(self.data.start_korrektur_last)
+            if letzter is not None:
+                try:
+                    tage = (to_naive(now) - letzter).days
+                except (TypeError, ValueError):
+                    tage = 0
+                if tage > reset_tage:
+                    self._setze_startkorrektur_zurueck()
 
     def _detect_usage(
         self, now: datetime, temp_dict: Dict[str, Optional[float]], legionellen_end_time: Optional[datetime] = None

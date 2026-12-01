@@ -690,7 +690,8 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         fc_ratio,
         surplus_profil,
         recent_usage_events,
-        start_korrektur_min,
+        start_korrektur_mittag,
+        start_korrektur_abend,
     ) = _hole_gelernte_werte(
         state, learning_engine, temp_dict, effektive_config, pv_leistung,
         forecast_today_wh, hourly_forecast_watt, pv_flaeche, now_local,
@@ -765,7 +766,8 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         # Zapfungsmenge) - haelt "unten" nach der Zapfung warm.
         zapf_vorhaltung_k=zapf_vorhaltung_k,
         zapfmenge_l=gelernte_zapfmenge_l,
-        start_korrektur_min=start_korrektur_min,
+        start_korrektur_mittag=start_korrektur_mittag,
+        start_korrektur_abend=start_korrektur_abend,
         fc_ratio=fc_ratio,
         surplus_profile=surplus_profil,
         recent_usage_events=recent_usage_events,

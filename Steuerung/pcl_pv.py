@@ -255,15 +255,52 @@ def _hole_gelernte_werte(
     klar abgrenzbarer Teil des Monolithen: `learning_engine.update(...)` plus
     alle `get_learned_*`-Abfragen.
 
-    Rueckgabe (10 Werte):
+    Rueckgabe (11 Werte):
     (gelernte_rate_unten, gelernte_rate_gesamt, gelernte_zielzeit,
      gelerntes_abendfenster, gelernte_zapfmenge_l, zapf_vorhaltung_k,
-     fc_ratio, surplus_profil, recent_usage_events, start_korrektur_min)
+     fc_ratio, surplus_profil, recent_usage_events,
+     start_korrektur_mittag, start_korrektur_abend)
     """
     if learning_engine is None:
         # BUGFIX (22.10.2026): Auch ohne Lernengine belegt definieren -
         # sonst bricht der Aufrufer mit UnboundLocalError ab.
-        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0)
+        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0, 0.0)
+
+    # --- Zapfmenge + Vorhaltung VOR update() bestimmen (#1) ---
+    # Die Vorhaltung gehoert in den Sollwert, gegen den am Zyklus-Ende die
+    # Ziel-Verfehlung gemessen wird. Ohne sie wuerde ein Lauf, der das
+    # ERHOEHTE Ziel (Soll + Vorhaltung) normal erreicht, faelschlich als
+    # "zu frueh" gelten und den Start nach hinten korrigieren.
+    gelernte_zapfmenge_l = 0.0
+    zapf_vorhaltung_k = 0.0
+    _zapf_wochentag = now_local.weekday()
+    _get_menge = getattr(
+        learning_engine, "get_learned_zapfmenge_je_wochentag", None)
+    if callable(_get_menge):
+        try:
+            gelernte_zapfmenge_l = float(_get_menge(_zapf_wochentag) or 0.0)
+        except (TypeError, ValueError):
+            gelernte_zapfmenge_l = 0.0
+    else:
+        _get_menge = getattr(learning_engine, "get_learned_zapfmenge_l", None)
+        if callable(_get_menge):
+            try:
+                gelernte_zapfmenge_l = float(_get_menge(peak=True) or 0.0)
+            except (TypeError, ValueError):
+                gelernte_zapfmenge_l = 0.0
+    _cfg_menge = getattr(getattr(learning_engine, "data", None), "config", None)
+    _vol_l = float(getattr(_cfg_menge, "speicher_volumen_l", 0.0) or 0.0)
+    if gelernte_zapfmenge_l > 0 and _vol_l > 0:
+        # Waermebilanz: Q * (T - T_kalt) / (rho * c_p * V), 1,163 Wh/(l*K).
+        _soll_c = float(
+            getattr(effektive_config.abweichung, "solltemperatur_c", 42.0))
+        zapf_vorhaltung_k = (
+            gelernte_zapfmenge_l * (_soll_c - 10.0) / (1.163 * _vol_l))
+    _calc_soll_basis = float(
+        getattr(effektive_config.calculated_start, "solltemperatur_c", 0.0)
+        or 0.0)
+    # #1: Soll INKL. Vorhaltung - Grundlage der Ziel-Verfehlungsmessung.
+    _calc_soll_eff = (_calc_soll_basis + max(0.0, zapf_vorhaltung_k)) or None
 
     learning_engine.update(
         now=pcl._now_for_state(state),
@@ -300,13 +337,10 @@ def _hole_gelernte_werte(
         # die ist nachts 0 und beschreibt den PV-Ueberschuss,
         # nicht das Haushaltsmuster.
         hausverbrauch_stunden_profil=True,
-        # Start-Korrektur: Der CalcStart-Sollwert ist die Grundlage, um am
-        # Zyklus-Ende zu werten, ob das Ziel (alle drei Fuehler) erreicht
-        # wurde. Ohne ihn bleibt die Korrektur neutral.
-        calcstart_soll_c=float(
-            getattr(effektive_config.calculated_start, "solltemperatur_c", 0.0)
-            or 0.0
-        ) or None,
+        # Start-Korrektur: Der CalcStart-Sollwert INKL. Zapf-Vorhaltung ist die
+        # Grundlage, um am Zyklus-Ende zu werten, ob das Ziel (alle drei
+        # Fuehler) erreicht wurde (#1). Ohne ihn bleibt die Korrektur neutral.
+        calcstart_soll_c=_calc_soll_eff,
         # Start-Regel des laufenden Zyklus - nur CalcStart-Laeufe zaehlen fuer
         # die Start-Korrektur (keine Legionellen-/PV-/Netz-Laeufe).
         lauf_start_regel=getattr(state.control, "_lauf_start_regel", None),
@@ -318,50 +352,7 @@ def _hole_gelernte_werte(
         now_local.month, "gesamt"
     )
     gelernte_zielzeit = learning_engine.get_learned_target_hour()
-    # BUGFIX (22.10.2026): Zapfungsmenge und daraus berechnete
-    # Vorhaltung. Nach einer grossen Zapfung bleibt "unten" sonst
-    # kalt (Live-Fall 15.10.2026: 16 K Abfall, "unten" 24 C am
-    # Abend bei 48 C in der Mitte). Die Vorhaltung hebt die Zielzeit
-    # an, damit die Reserve VOR der Zapfung im Speicher liegt.
-    gelernte_zapfmenge_l = 0.0
-    zapf_vorhaltung_k = 0.0
-    # BUGFIX (24.10.2026): Fuer die taegliche Zapfungs-Vorhaltung zaehlt
-    # IMMER der heutige Wochentag. Frueher wurde hier der Wochentag des
-    # geplanten Legionellen-Termins eingesetzt. Stand der Plan z. B. auf
-    # Sonntag, rechnete die Regel die GANZE Woche mit dem hohen
-    # Sonntagsverbrauch (Baden) statt mit dem Werktagswert (Duschen) -
-    # das Wochentags-Lernen war damit unter der Woche ausgehebelt.
-    _zapf_wochentag = now_local.weekday()
-    _get_menge = getattr(
-        learning_engine, "get_learned_zapfmenge_je_wochentag", None)
-    if callable(_get_menge):
-        try:
-            gelernte_zapfmenge_l = float(
-                _get_menge(_zapf_wochentag) or 0.0
-            )
-        except (TypeError, ValueError):
-            gelernte_zapfmenge_l = 0.0
-    else:
-        _get_menge = getattr(
-            learning_engine, "get_learned_zapfmenge_l", None)
-        if callable(_get_menge):
-            try:
-                gelernte_zapfmenge_l = float(_get_menge(peak=True) or 0.0)
-            except (TypeError, ValueError):
-                gelernte_zapfmenge_l = 0.0
-    _cfg_menge = getattr(getattr(learning_engine, "data", None),
-                         "config", None)
-    _vol_l = float(getattr(_cfg_menge, "speicher_volumen_l", 0.0) or 0.0)
-    if gelernte_zapfmenge_l > 0 and _vol_l > 0:
-        # Waermebilanz: Q * (T_speicher - T_kalt) / (rho * c_p * V)
-        # 1,163 Wh/(l*K) ist die Waermekapazitaet von Wasser.
-        _soll_c = float(
-            getattr(effektive_config.abweichung, "solltemperatur_c", 42.0)
-        )
-        zapf_vorhaltung_k = (
-            gelernte_zapfmenge_l * (_soll_c - 10.0)
-            / (1.163 * _vol_l)
-        )
+    # (Zapfmenge + Vorhaltung wurden bereits VOR update() berechnet - #1.)
     # Defensiv: aeltere Lern-Engines/Fakes kennen die Methoden evtl.
     # nicht -> dann neutral bleiben (Ratio 1.0 / kein Profil).
     _get_fenster = getattr(learning_engine, "get_learned_evening_window", None)
@@ -412,21 +403,27 @@ def _hole_gelernte_werte(
     recent_usage_events = (
         _usage_getter(hours=_nutzungsfenster) if callable(_usage_getter) else []
     )
-    # Start-Korrektur (nicht lernend): feste, geklemmte Minuten je Tagtyp.
+    # Start-Korrektur (adaptiv, EWMA): zwei Werte je Tagtyp - Mittag + Abend (#3).
     # Defensiv: aeltere Lern-Engines/Fakes kennen die Methode evtl. nicht.
-    start_korrektur_min = 0.0
+    start_korrektur_mittag = 0.0
+    start_korrektur_abend = 0.0
     _sk_getter = getattr(learning_engine, "get_start_korrektur_min", None)
     if callable(_sk_getter):
         try:
-            start_korrektur_min = float(
-                _sk_getter(now_local.weekday()) or 0.0
-            )
+            start_korrektur_mittag = float(
+                _sk_getter(now_local.weekday(), "Mittag") or 0.0)
         except (TypeError, ValueError):
-            start_korrektur_min = 0.0
+            start_korrektur_mittag = 0.0
+        try:
+            start_korrektur_abend = float(
+                _sk_getter(now_local.weekday(), "Abend") or 0.0)
+        except (TypeError, ValueError):
+            start_korrektur_abend = 0.0
     return (
         gelernte_rate_unten, gelernte_rate_gesamt, gelernte_zielzeit,
         gelerntes_abendfenster, gelernte_zapfmenge_l, zapf_vorhaltung_k,
-        fc_ratio, surplus_profil, recent_usage_events, start_korrektur_min,
+        fc_ratio, surplus_profil, recent_usage_events,
+        start_korrektur_mittag, start_korrektur_abend,
     )
 
 

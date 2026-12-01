@@ -223,6 +223,19 @@ def evaluate_calculated_start(
             + ")"
             + hinweis
         )
+        # #5: Auch nach der Zielzeit ein (kompaktes) Regel-Dict liefern, damit
+        # WebApp/Diagnose die Plan-Info (Zielzeit, Korrektur) nicht verlieren.
+        # Rein Anzeige - keine Verhaltensänderung.
+        result.regel_dict = {
+            "planned_start_hour": round(min(current_time, ziel_uhr), 2),
+            "spaetester_start_hour": round(ziel_uhr, 2),
+            "target_hour": round(ziel_uhr, 2),
+            "hours_needed": 0.0,
+            "time_left_hours": 0.0,
+            "effective_buffer_hours": 0.0,
+            "nach_zielzeit": True,
+            "start_korrektur_min": round(float(start_korrektur_min or 0.0), 1),
+        }
         return result
 
     # BUGFIX (22.10.2026): Zapfungs-Vorhaltung als ZielTEMPERATUR.

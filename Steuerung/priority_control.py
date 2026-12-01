@@ -155,7 +155,8 @@ class RuleContext:
     zapf_vorhaltung_k: float = 0.0
     zapfmenge_l: float = 0.0
     lauf_start_regel: Optional[str] = None
-    start_korrektur_min: float = 0.0
+    start_korrektur_mittag: float = 0.0
+    start_korrektur_abend: float = 0.0
 
 
 #: Feldreihenfolge fuer den positionalen Rueckwaerts-Wrapper.
@@ -171,7 +172,8 @@ _CTX_FIELD_ORDER = (
     "legionellen_planned_date", "notfall_aktiv", "pv_erzeugung_watt",
     "pv_fenster_stunde", "pv_fenster_aktiv", "pv_quelle_erlaubt",
     "pv_fenster_reserve_h", "forecast_hourly_wh", "zapf_vorhaltung_k",
-    "zapfmenge_l", "lauf_start_regel", "start_korrektur_min",
+    "zapfmenge_l", "lauf_start_regel", "start_korrektur_mittag",
+    "start_korrektur_abend",
 )
 
 
@@ -246,7 +248,8 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     zapf_vorhaltung_k = ctx.zapf_vorhaltung_k
     zapfmenge_l = ctx.zapfmenge_l
     lauf_start_regel = ctx.lauf_start_regel
-    start_korrektur_min = ctx.start_korrektur_min
+    start_korrektur_mittag = ctx.start_korrektur_mittag
+    start_korrektur_abend = ctx.start_korrektur_abend
     if now is None:
         now = datetime.now()
 
@@ -522,7 +525,12 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             name_override=_cs_name,
             target_uhr_override=_cs_target,
             etappen_filter=_cs_etappen,
-            start_korrektur_min=start_korrektur_min,
+            # #3: je Etappe die passende Korrektur (Mittag/Abend).
+            start_korrektur_min=(
+                start_korrektur_mittag
+                if "Mittag" in _cs_name
+                else start_korrektur_abend
+            ),
         )
         ergebnisse.append(ergebnis)
 
