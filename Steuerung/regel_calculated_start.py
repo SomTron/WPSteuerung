@@ -48,6 +48,10 @@ def evaluate_calculated_start(
     name_override: Optional[str] = None,
     target_uhr_override: Optional[int] = None,
     etappen_filter: Optional[List[str]] = None,
+    # Start-Korrektur (nicht lernend, aus der Lernengine): wiederholte
+    # Ziel-Verfehlungen -> positiv (frueher), zu viele "zu frueh"-Laeufe ->
+    # negativ (spaeter). Bereits in der Engine fest geklemmt.
+    start_korrektur_min: float = 0.0,
 ) -> RegelErgebnis:
     """
     Berechnete-Startzeit-Regel: Schaltet rechtzeitig vor der Zielzeit ein.
@@ -400,6 +404,18 @@ def evaluate_calculated_start(
     if dip_h:
         hours_needed = hours_needed + dip_h * 0.75
 
+    # Start-Korrektur (NICHT lernend): wiederholte Ziel-Verfehlungen haben den
+    # Start frueher gelegt (positiv), zu viele "zu frueh"-Laeufe ihn spaeter
+    # (negativ). Der Betrag kommt bereits fest geklemmt aus der Lernengine -
+    # hier nur anwenden, damit die Regel nicht "ueberschiesst".
+    start_korrektur_h = 0.0
+    if start_korrektur_min:
+        try:
+            start_korrektur_h = float(start_korrektur_min) / 60.0
+        except (TypeError, ValueError):
+            start_korrektur_h = 0.0
+        hours_needed = max(0.0, hours_needed + start_korrektur_h)
+
     buffer_hours = time_left - hours_needed
     effektiver_puffer = buffer_hours * pv_faktor
 
@@ -439,6 +455,8 @@ def evaluate_calculated_start(
         "zapf_vorhaltung_k": round(max(0.0, float(zapf_vorhaltung_k)), 2),
         "zapfmenge_l": round(max(0.0, float(zapfmenge_l)), 1),
         "soll_effektiv_c": round(soll_effektiv_c, 1),
+        # Start-Korrektur (nicht lernend) fuer Diagnose/WebApp.
+        "start_korrektur_min": round(float(start_korrektur_min or 0.0), 1),
     }
     if etappen_plan:
         # Der ganze Plan (alle Etappen mit Restpuffer) gehoert in die

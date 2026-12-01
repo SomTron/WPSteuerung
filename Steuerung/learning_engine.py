@@ -116,6 +116,34 @@ class LearningConfig:
 
     max_usage_per_half_day: int = 2
 
+    # ── Start-Korrektur (Ziel-Verfehlung / Zu-frueh) ──
+    # Selbstlernend (EWMA), aber konservativ und geklemmt: Aus der
+    # Temperaturabweichung am Zyklus-Ende wird ueber die gelernte Heizrate
+    # ein Minuten-Vorschlag berechnet und per EWMA geglaettet. Ziel verfehlt
+    # -> positiv (frueher), Ueberschuss -> negativ (spaeter), im Zielbereich
+    # -> laeuft zu 0. Getrennt fuer Werktag (Mo-Fr) / Wochenende (Sa-So).
+    start_korrektur_aktiv: bool = True
+    #: Start-Korrektur adaptiv (EWMA) - siehe Kommentar oben.
+    #: (EWMA ersetzt die frueheren Zaehler-Schwellen)
+    start_korrektur_ewma_alpha: float = 0.2
+    #: Maximaler Sprung je Beobachtung (Minuten).
+    #: (EWMA ersetzt die frueheren Zaehler-Schwellen)
+    start_korrektur_max_step_min: float = 20.0
+    # (die frueheren Zaehler-/Sprung-Schwellen sind durch EWMA ersetzt)
+    #: Harter Deckel (Minuten) fuer die Gesamtkorrektur - verhindert, dass die
+    #: Regel "ueberschiesst" und den Start unsinnig weit nach vorne legt.
+    start_korrektur_max_min: float = 45.0
+    #: Toleranz (K) um den Sollwert: nur wenn der KAELTESTE der drei Fuehler
+    #: mehr als diesen Wert unter Soll liegt, gilt das Ziel als verfehlt.
+    start_korrektur_toleranz_k: float = 1.0
+    #: Ab diesem Ueberschuss (K) ueber Soll (kaeltester Fuehler) gilt der Lauf
+    #: als "zu frueh" gestartet.
+    start_korrektur_overshoot_k: float = 4.0
+    #: Schutzfenster (Minuten) VOR dem Zyklus: Gab es darin eine plausible
+    #: Zapfung, wird der Lauf NICHT als Verfehlung gewertet (sonst verfrueht
+    #: eine ungewoehnliche Zapfung den Start ueber Stunden).
+    start_korrektur_zapf_schutz_min: float = 90.0
+
     # ── Gelernte Fenster ──
     window_vorlauf_evening_h: float = 1.5
     window_nachlauf_evening_h: float = 0.75
@@ -207,6 +235,31 @@ def _sanitisiere_heat_rates(heat_rates, fallback):
             count = 0
         bereinigt[saison] = {"avg": avg, "count": count}
     return bereinigt or fallback
+
+
+def _sanitisiere_start_korrektur(raw_value):
+    """Jeden Tagtyp auf eine ``float``-Korrektur (Minuten) normalisieren.
+
+    Ein malformed Eintrag (fehlender Tagtyp, falscher Typ, alte Zaehler-Form)
+    darf den Regelzyklus nicht abstuerzen lassen - er wird auf 0.0 gesetzt.
+    Der Wert wird defensiv auf +/-120 min begrenzt (der harte Deckel kommt
+    spaeter aus der Config).
+    """
+    fallback = {"werk": 0.0, "we": 0.0}
+    if not isinstance(raw_value, dict):
+        return fallback
+    bereinigt = {}
+    for tag in ("werk", "we"):
+        wert = raw_value.get(tag, 0.0)
+        # Alte Zaehler-Form ({"verfehlt":..,"zu_frueh":..}) -> 0.0.
+        if isinstance(wert, dict):
+            wert = 0.0
+        try:
+            wert = float(wert)
+        except (TypeError, ValueError):
+            wert = 0.0
+        bereinigt[tag] = max(-120.0, min(120.0, wert))
+    return bereinigt
 
 
 @dataclass
@@ -339,6 +392,14 @@ class LearningData:
     # Grundlage: erzeugte Energie (Wh) minus Einspeisung (Wh) des Tages.
     tages_haushalt: List[Dict] = field(default_factory=list)
 
+    # ── Start-Korrektur: EWMA-Wert je Tagtyp (Minuten) ──
+    # {"werk": float, "we": float} - "werk" = Montag-Freitag,
+    # "we" = Samstag/Sonntag. Positiv = Start frueher, negativ = spaeter.
+    # Adaptiv gelernt (EWMA), geklemmt - siehe LearningConfig.start_korrektur_*.
+    start_korrektur: Dict[str, float] = field(
+        default_factory=lambda: {"werk": 0.0, "we": 0.0}
+    )
+
     # ── Konfigurierbare Lernparameter (persistiert) ──
     config: LearningConfig = field(default_factory=LearningConfig)
 
@@ -370,6 +431,9 @@ class LearningEngine:
                 break
         self._cycle_start_time: Optional[datetime] = None
         self._cycle_start_temps: Optional[Dict[str, float]] = None
+        # Start-Regel des laufenden Zyklus (fuer die Start-Korrektur: nur
+        # CalcStart-Laeufe zaehlen, keine Legionellen-/PV-/Netz-Laeufe).
+        self._cycle_start_regel: Optional[str] = None
         self._last_temps: Optional[Dict[str, Optional[float]]] = None
         self._last_temp_time: Optional[datetime] = None
         # Laufender Zapfungs-Vorgang (max. Abfall/Flanke werden verfolgt,
@@ -458,6 +522,9 @@ class LearningEngine:
         dict(e) for e in (raw.get("tages_haushalt", []) or [])
         if isinstance(e, dict) and e.get("saison")
     ],
+                    start_korrektur=_sanitisiere_start_korrektur(
+                        raw.get("start_korrektur")
+                    ),
                     config=LearningConfig(**_filtere_config_keys(raw.get("config", {}))),
                 )
         except Exception as e:
@@ -593,6 +660,33 @@ class LearningEngine:
         if self.data.morning_target_hour_samples < self.data.config.target_hour_min_samples:
             return 7.0
         return self.data.learned_morning_target_hour
+
+    def get_start_korrektur_min(self, wochentag: int) -> float:
+        """Aktuelle Start-Korrektur (Minuten) fuer den CalcStart - adaptiv (EWMA).
+
+        Der Wert wird aus Ziel-Verfehlungen / "zu frueh"-Laeufen kontinuierlich
+        gelernt (EWMA, siehe ``_vermerke_startkorrektur``) und ist bereits
+        geklemmt. Getrennt nach Tagtyp: ``wochentag`` 0=Mo..6=So; Mo-Fr =
+        "werk", Sa/So = "we".
+
+        Rueckgabe: Korrektur in Minuten (positiv = frueher, negativ = spaeter),
+        0.0 wenn inaktiv oder keine Daten.
+        """
+        cfg = self.data.config
+        if not getattr(cfg, "start_korrektur_aktiv", True):
+            return 0.0
+        try:
+            wd = int(wochentag)
+        except (TypeError, ValueError):
+            return 0.0
+        tag = "we" if wd >= 5 else "werk"
+        try:
+            wert = float((self.data.start_korrektur or {}).get(tag, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        max_min = float(getattr(cfg, "start_korrektur_max_min", 45.0))
+        wert = max(-max_min, min(max_min, wert))
+        return round(wert, 1)
 
     @classmethod
     def _parse_ts(cls, wert) -> Optional[datetime]:
@@ -1209,6 +1303,12 @@ class LearningEngine:
             "saison": self._saison_von_datum(
                 datetime.now().strftime("%Y-%m-%d")),
             "quellen": self.get_quellen_statistik(),
+            # Start-Korrektur (nicht lernend) je Tagtyp - fuer die WebApp.
+            "start_korrektur_min": {
+                "werk": self.get_start_korrektur_min(0),
+                "we": self.get_start_korrektur_min(5),
+                "aktiv": bool(getattr(self.data.config, "start_korrektur_aktiv", True)),
+            },
             "surplus_stunden": sorted(self.get_surplus_profile().keys())
                 if self.get_surplus_profile() else [],
             # Volles Profil {stunde: watt} fuer das Balkendiagramm im UI
@@ -1241,6 +1341,8 @@ class LearningEngine:
         pv_array_size_qm: Optional[float] = None,
         hausverbrauch_watt: Optional[float] = None,
         hausverbrauch_stunden_profil: bool = False,
+        calcstart_soll_c: Optional[float] = None,
+        lauf_start_regel: Optional[str] = None,
     ):
         """
         Wird jeden Regelzyklus aufgerufen.
@@ -1463,12 +1565,14 @@ class LearningEngine:
                 "mittig": temp_dict.get("mittig"),
                 "oben": temp_dict.get("oben"),
             }
+            # Start-Regel beim Zyklus-Start festhalten (nur CalcStart zaehlt).
+            self._cycle_start_regel = lauf_start_regel
             self._cycle_feedin_ws = 0.0
             self._cycle_soc_sum_ws = 0.0
             self._cycle_secs = 0.0
 
         elif not compressor_is_on and self._last_compressor_state and self._cycle_start_time is not None:
-            self._finalize_cycle(now, temp_dict)
+            self._finalize_cycle(now, temp_dict, calcstart_soll_c=calcstart_soll_c)
 
         # Zapfung erkennen (nur bei ausgeschaltetem Kompressor)
         if not compressor_is_on:
@@ -1669,7 +1773,8 @@ class LearningEngine:
             f"{flaeche_qm:.0f}m2) -> Faktor "
             f"{self.data.forecast_ratio:.2f} (n={n})")
 
-    def _finalize_cycle(self, now: datetime, temp_dict: Dict[str, Optional[float]]):
+    def _finalize_cycle(self, now: datetime, temp_dict: Dict[str, Optional[float]],
+                        calcstart_soll_c: Optional[float] = None):
         """Wertet einen abgeschlossenen Heizzyklus aus."""
         if self._cycle_start_time is None or self._cycle_start_temps is None:
             return
@@ -1813,10 +1918,138 @@ class LearningEngine:
             f"({season}, MW={new_avg:.2f}, n={count}" + grund + ")"
         )
 
+        # Start-Korrektur: Ziel-Verfehlung / Zu-frueh zaehlen (nicht lernend).
+        self._vermerke_startkorrektur(
+            now, start, temp_dict, calcstart_soll_c=calcstart_soll_c
+        )
+
         self._cycle_start_time = None
         self._cycle_start_temps = None
+        self._cycle_start_regel = None
 
-    # ── Zapfung erkennen ───────────────────────────────────
+    # ── Start-Korrektur (Ziel-Verfehlung / Zu-frueh) ───────
+
+    def _zapfung_in_naehe(self, start: datetime) -> bool:
+        """True, wenn im Schutzfenster VOR ``start`` eine plausible Zapfung lag.
+
+        Dann darf der abgeschlossene Zyklus NICHT als Ziel-Verfehlung zaehlen -
+        sonst verfrueht eine (ungewoehnliche) Zapfung den naechsten Start ueber
+        Stunden, obwohl gar kein systematischer Fehlstart vorlag.
+        """
+        try:
+            schutz = float(
+                getattr(self.data.config, "start_korrektur_zapf_schutz_min", 0.0)
+                or 0.0
+            )
+        except (TypeError, ValueError):
+            schutz = 0.0
+        if schutz <= 0:
+            return False
+        grenze = start - timedelta(minutes=schutz)
+        for e in reversed(self.data.usage_events):
+            # Nur PLAUSIBLE Zapfungen zaehlen (Sensorrauschen/langsames
+            # Abkuehlen darf den Schutz nicht ausloesen).
+            if not e.get("plausibel", True):
+                continue
+            ts = self._parse_ts(e.get("timestamp"))
+            if ts is None:
+                continue
+            if grenze <= ts <= start:
+                return True
+            if ts < grenze:
+                break
+        return False
+
+    def _vermerke_startkorrektur(self, now: datetime, start: datetime,
+                                 temp_dict: Dict[str, Optional[float]],
+                                 calcstart_soll_c: Optional[float] = None):
+        """Zaehlt Ziel-Verfehlung bzw. "zu frueh" je Tagtyp (Mo-Fr / Sa-So).
+
+        Absichtlich EINFACH (kein Lernmittel): nur Zaehler, die spaeter in
+        feste, geklemmte Start-Korrekturen umgesetzt werden. Alle DREI Fuehler
+        gehen ein (der kaelteste entscheidet), damit ein stratifizierter
+        Speicher (unten kalt, oben warm) nicht faelschlich als Verfehlung
+        gilt und den Start unnötig verfrueht.
+        """
+        cfg = self.data.config
+        if not getattr(cfg, "start_korrektur_aktiv", True):
+            return
+        if calcstart_soll_c is None:
+            return
+        # Nur CalcStart-Laeufe zaehlen. Legionellen-/PV-/Netz-/Batterie-Laeufe
+        # heizen legitim auf 48-65 C (bzw. enden kalt) und wuerden sonst als
+        # "zu frueh" oder als Verfehlung den Zaehler verfaelschen.
+        regel = (self._cycle_start_regel or "")
+        if "calcstart" not in regel.lower():
+            return
+        try:
+            soll = float(calcstart_soll_c)
+        except (TypeError, ValueError):
+            return
+        # Alle drei Fuehler muessen vorliegen - sonst keine Aussage.
+        werte = [temp_dict.get(k) for k in ("unten", "mittig", "oben")]
+        if any(v is None for v in werte):
+            return
+        try:
+            min_sensor = min(float(v) for v in werte)
+        except (TypeError, ValueError):
+            return
+
+        # Schutz: ungewoehnliche Zapfung in der Naehe -> nicht werten.
+        if self._zapfung_in_naehe(start):
+            return
+
+        toleranz = float(getattr(cfg, "start_korrektur_toleranz_k", 1.0))
+        overshoot = float(getattr(cfg, "start_korrektur_overshoot_k", 4.0))
+        alpha = float(getattr(cfg, "start_korrektur_ewma_alpha", 0.2))
+        max_min = float(getattr(cfg, "start_korrektur_max_min", 45.0))
+        max_step = float(getattr(cfg, "start_korrektur_max_step_min", 20.0))
+        # Heizrate fuer die Umrechnung Temperaturabweichung -> Minuten.
+        try:
+            rate = float(self.get_learned_heating_rate(now.month, "unten"))
+        except (TypeError, ValueError):
+            rate = 0.0
+        if rate <= 0.0:
+            return
+
+        # Beobachtung (Minuten): + = zu spaet (Start frueher), - = zu frueh.
+        if min_sensor < soll - toleranz:
+            deficit_k = (soll - toleranz) - min_sensor
+            beob = deficit_k / rate * 60.0
+            grund = "Ziel-Verfehlung"
+        elif min_sensor >= soll + overshoot:
+            ueber_k = min_sensor - (soll + overshoot)
+            beob = -ueber_k / rate * 60.0
+            grund = "zu frueh"
+        else:
+            # Im Zielbereich: Korrektur sanft zurueck nach 0 ziehen.
+            beob = 0.0
+            grund = "im Zielbereich"
+
+        # Einzelnen Sprung begrenzen - kein einzelnes Ereignis darf weit springen.
+        beob = max(-max_step, min(max_step, beob))
+
+        tag = "we" if now.weekday() >= 5 else "werk"
+        if not isinstance(self.data.start_korrektur, dict):
+            self.data.start_korrektur = {"werk": 0.0, "we": 0.0}
+        try:
+            alt = float(self.data.start_korrektur.get(tag, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            alt = 0.0
+        # EWMA-Glaettung, danach hart klemmen (kein Ueberschiessen).
+        neu = alt * (1.0 - alpha) + beob * alpha
+        neu = max(-max_min, min(max_min, neu))
+        self.data.start_korrektur[tag] = neu
+        logging.info(
+            "Start-Korrektur: %s (%s) - kaelster Fuehler %.1fC, Soll %.1fC, "
+            "Beobachtung %+.1f min -> EWMA %+.1f min",
+            grund, tag, min_sensor, soll, beob, neu,
+        )
+        # GESCHIEBEN: Der Zyklus-Abschluss hat weiter oben bereits mit
+        # force=True gespeichert - ein nicht erzwungenes _save() wuerde im
+        # 1-Sekunden-Koaleszenzfenster verschluckt und der Wert ginge beim
+        # Neustart verloren. Ereignisse sind selten (einmal je Zyklus-Ende).
+        self._save(force=True)
 
     def _detect_usage(
         self, now: datetime, temp_dict: Dict[str, Optional[float]], legionellen_end_time: Optional[datetime] = None

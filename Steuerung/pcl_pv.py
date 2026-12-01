@@ -255,15 +255,15 @@ def _hole_gelernte_werte(
     klar abgrenzbarer Teil des Monolithen: `learning_engine.update(...)` plus
     alle `get_learned_*`-Abfragen.
 
-    Rueckgabe (9 Werte):
+    Rueckgabe (10 Werte):
     (gelernte_rate_unten, gelernte_rate_gesamt, gelernte_zielzeit,
      gelerntes_abendfenster, gelernte_zapfmenge_l, zapf_vorhaltung_k,
-     fc_ratio, surplus_profil, recent_usage_events)
+     fc_ratio, surplus_profil, recent_usage_events, start_korrektur_min)
     """
     if learning_engine is None:
         # BUGFIX (22.10.2026): Auch ohne Lernengine belegt definieren -
         # sonst bricht der Aufrufer mit UnboundLocalError ab.
-        return (None, None, None, None, 0.0, 0.0, 1.0, None, [])
+        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0)
 
     learning_engine.update(
         now=pcl._now_for_state(state),
@@ -300,6 +300,16 @@ def _hole_gelernte_werte(
         # die ist nachts 0 und beschreibt den PV-Ueberschuss,
         # nicht das Haushaltsmuster.
         hausverbrauch_stunden_profil=True,
+        # Start-Korrektur: Der CalcStart-Sollwert ist die Grundlage, um am
+        # Zyklus-Ende zu werten, ob das Ziel (alle drei Fuehler) erreicht
+        # wurde. Ohne ihn bleibt die Korrektur neutral.
+        calcstart_soll_c=float(
+            getattr(effektive_config.calculated_start, "solltemperatur_c", 0.0)
+            or 0.0
+        ) or None,
+        # Start-Regel des laufenden Zyklus - nur CalcStart-Laeufe zaehlen fuer
+        # die Start-Korrektur (keine Legionellen-/PV-/Netz-Laeufe).
+        lauf_start_regel=getattr(state.control, "_lauf_start_regel", None),
     )
     gelernte_rate_unten = learning_engine.get_learned_heating_rate(
         now_local.month, "unten"
@@ -402,10 +412,21 @@ def _hole_gelernte_werte(
     recent_usage_events = (
         _usage_getter(hours=_nutzungsfenster) if callable(_usage_getter) else []
     )
+    # Start-Korrektur (nicht lernend): feste, geklemmte Minuten je Tagtyp.
+    # Defensiv: aeltere Lern-Engines/Fakes kennen die Methode evtl. nicht.
+    start_korrektur_min = 0.0
+    _sk_getter = getattr(learning_engine, "get_start_korrektur_min", None)
+    if callable(_sk_getter):
+        try:
+            start_korrektur_min = float(
+                _sk_getter(now_local.weekday()) or 0.0
+            )
+        except (TypeError, ValueError):
+            start_korrektur_min = 0.0
     return (
         gelernte_rate_unten, gelernte_rate_gesamt, gelernte_zielzeit,
         gelerntes_abendfenster, gelernte_zapfmenge_l, zapf_vorhaltung_k,
-        fc_ratio, surplus_profil, recent_usage_events,
+        fc_ratio, surplus_profil, recent_usage_events, start_korrektur_min,
     )
 
 

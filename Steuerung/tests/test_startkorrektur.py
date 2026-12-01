@@ -1,0 +1,481 @@
+"""Start-Korrektur durch Ziel-Verfehlung / "zu frueh" (adaptiv, EWMA).
+
+Nutzerwunsch: CalcStart soll bei Ziel-Verfehlung früher starten und bei
+"zu oft zu frueh" wieder später - kontinuierlich selbstlernend (EWMA), aber
+konservativ und geklemmt, damit die Regel nie "ueberschießt". Der
+Temperaturfehler am Zyklus-Ende wird über die gelernte Heizrate in Minuten
+umgerechnet und als EWMA geglättet. Alle DREI Fühler gehen ein (der kälteste
+entscheidet), damit ein stratifizierter Speicher nicht fälschlich als
+Verfehlung zählt. Ungewöhnliche Zapfungen kurz vor dem Lauf werden nicht
+gewertet (Schutzfenster). Getrennt nach Werktag (Mo-Fr) und Wochenende
+(Sa-So). Nur CalcStart-Läufe zählen.
+
+Gedeckelt durch ``start_korrektur_max_min`` - die Regel soll nie
+"ueberschiessen".
+"""
+from datetime import datetime, timedelta
+
+import pytest
+
+from learning_engine import LearningEngine
+from json_config import CalculatedStartConfig
+from priority_control import evaluate_calculated_start
+
+# 12.10.2026 = Montag (siehe test_zapfmenge_vorhaltung). Daraus:
+# 15.10. = Donnerstag (Werktag), 17.10. = Samstag (Wochenende).
+_WERKTAG = datetime(2026, 10, 15, 18, 0)     # Do, weekday()==3
+_WOCHENENDE = datetime(2026, 10, 17, 18, 0)  # Sa, weekday()==5
+
+
+def _engine(tmp_path):
+    return LearningEngine(data_path=str(tmp_path / "lern.json"))
+
+
+def _lauf(eng, start, end_temps, soll=42.0, dauer_min=60):
+    """Ein abgeschlossener Heizzyklus (Kompressor EIN -> AUS).
+
+    ``end_temps`` = (unten, mittig, oben) am Zyklus-ENDE. Der Sollwert wird
+    nur beim AUS-Sample gebraucht (dort finalisiert die Engine den Zyklus).
+    """
+    tup = {"unten": end_temps[0], "mittig": end_temps[1], "oben": end_temps[2]}
+    eng.update(start, tup, True, calcstart_soll_c=soll,
+               lauf_start_regel="CalcStart-Abend")
+    eng.update(start + timedelta(minutes=dauer_min), tup, False,
+               calcstart_soll_c=soll)
+
+
+def _zapfe(eng, start, unten_vor, unten_nach, mitte_vor=47.0, mitte_nach=46.5):
+    """Ein steiler Abfall + Ruhe-Sample: erzeugt genau EIN plausibles Ereignis."""
+    eng.update(start, {"unten": unten_vor, "mittig": mitte_vor, "oben": 47.5}, False)
+    eng.update(start + timedelta(minutes=1),
+               {"unten": unten_nach, "mittig": mitte_nach, "oben": 46.5}, False)
+    eng.update(start + timedelta(minutes=8),
+               {"unten": unten_nach, "mittig": mitte_nach, "oben": 46.5}, False)
+
+
+def _nacheinander(base, n, wochenende):
+    """``n`` aufeinanderfolgende Tage ab ``base``, gefiltert nach Tagtyp.
+
+    ``wochenende=False`` -> nur Mo-Fr, ``wochenende=True`` -> nur Sa/So.
+    Verhindert, dass ``+timedelta(days=i)`` versehentlich ins Wochenende
+    ueberlaeuft (2026-10-15 ist Do, +2 = Sa).
+    """
+    tage = []
+    d = base
+    while len(tage) < n:
+        ist_we = d.weekday() >= 5
+        if ist_we == wochenende:
+            tage.append(d)
+        d += timedelta(days=1)
+    return tage
+
+
+class TestZielVerfehlung:
+    """Ziel-Verfehlung zieht die Korrektur adaptiv nach FRUEHER (positiv, EWMA)."""
+
+    def test_erste_verfehlung_ewma(self, tmp_path):
+        eng = _engine(tmp_path)
+        # 1 Fehlstart: Defizit 6 K / Rate 3 K/h = 120 min -> auf 20 min geklemmt.
+        # EWMA: 0*0,8 + 20*0,2 = 4,0 min.
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(4.0)
+
+    def test_mehrere_verfehlungen_frueher(self, tmp_path):
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        # 5 Schritte EWMA konvergieren gegen 20 min: ~13,45 min.
+        assert eng.get_start_korrektur_min(3) == pytest.approx(13.45, abs=0.2)
+        assert eng.get_start_korrektur_min(3) > 0.0
+
+    def test_tagtyp_getrennt(self, tmp_path):
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) > 0.0
+        assert eng.get_start_korrektur_min(5) == pytest.approx(0.0)
+
+    def test_wochenende_hat_eigenen_wert(self, tmp_path):
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WOCHENENDE, 5, wochenende=True):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(5) > 0.0
+        assert eng.get_start_korrektur_min(0) == pytest.approx(0.0)
+
+
+class TestAlleDreiFuehler:
+    """Der KAELTESTE der drei Fuehler entscheidet - nicht nur unten."""
+
+    def test_mitte_ist_der_kaelteste_und_zaehlt(self, tmp_path):
+        eng = _engine(tmp_path)
+        # unten warm, aber mitte kalt -> min() = mitte -> Defizit 3 K.
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (43.0, 38.0, 44.0))
+        assert eng.get_start_korrektur_min(3) > 0.0
+
+    def test_alle_im_zielbereich_neutral(self, tmp_path):
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (41.5, 42.0, 47.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+
+class TestZuFrueh:
+    """Zu viele "zu frueh"-Laeufe ziehen die Korrektur nach SPAETER (negativ)."""
+
+    def test_mehrere_zu_frueh_spaeter(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Kaelster Fuehler >= Soll + Overshoot (46) -> zu frueh, beob = -20 min.
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (47.0, 47.5, 48.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(-13.45, abs=0.2)
+        assert eng.get_start_korrektur_min(3) < 0.0
+
+    def test_verfehlung_zieht_wieder_zurueck(self, tmp_path):
+        eng = _engine(tmp_path)
+        tage = _nacheinander(_WERKTAG, 6, wochenende=False)
+        for i in range(3):  # erst zu frueh -> negativ
+            _lauf(eng, tage[i], (47.0, 47.5, 48.0))
+        assert eng.get_start_korrektur_min(3) < 0.0
+        for i in range(3, 6):  # dann Fehlstarts -> schwingt zurueck
+            _lauf(eng, tage[i], (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) > 0.0
+
+    def test_im_zielbereich_laeuft_zu_null(self, tmp_path):
+        eng = _engine(tmp_path)
+        tage = _nacheinander(_WERKTAG, 10, wochenende=False)
+        for i in range(5):  # erst positiv
+            _lauf(eng, tage[i], (35.0, 37.0, 40.0))
+        vorher = eng.get_start_korrektur_min(3)
+        assert vorher > 0.0
+        for i in range(5, 10):  # dann im Zielbereich -> Zerfall Richtung 0
+            _lauf(eng, tage[i], (41.5, 42.0, 47.0))
+        nachher = eng.get_start_korrektur_min(3)
+        assert nachher < vorher, f"Korrektur zerfaellt nicht: {vorher} -> {nachher}"
+
+
+class TestZapfSchutz:
+    """Ungewoehnliche Zapfung kurz vor dem Lauf verhindert die Wertung."""
+
+    def test_zapfung_vor_dem_lauf_verhindert(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Plausible Zapfung 30 min vor dem (Fehl-)Lauf.
+        _zapfe(eng, _WERKTAG - timedelta(minutes=30), 43.0, 27.0)
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        # Ohne Schutz waere die Korrektur 4,0 min - mit Schutz bleibt sie 0.
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+
+class TestKlammerUndAktiv:
+    """Deckel verhindert Ueberschiessen; inaktiv bleibt neutral."""
+
+    def test_klammer_bei_vielen_verfehlungen(self, tmp_path):
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WERKTAG, 30, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        wert = eng.get_start_korrektur_min(3)
+        assert 0.0 < wert <= 45.0, f"Korrektur ausserhalb des Bands: {wert}"
+        # EWMA konvergiert gegen den Beobachtungswert 20 min.
+        assert wert == pytest.approx(20.0, abs=0.5)
+
+    def test_inaktiv_immer_neutral(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.config.start_korrektur_aktiv = False
+        for tag in _nacheinander(_WERKTAG, 6, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+
+class TestPersistenz:
+    """Der gelernte Wert ueberlebt einen Neustart (JSON)."""
+
+    def test_nach_neustart_geladen(self, tmp_path):
+        pfad = str(tmp_path / "lern.json")
+        eng = LearningEngine(data_path=pfad)
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            _lauf(eng, tag, (35.0, 37.0, 40.0))
+        vorher = eng.get_start_korrektur_min(3)
+        neu = LearningEngine(data_path=pfad)
+        assert neu.get_start_korrektur_min(3) == pytest.approx(vorher)
+
+
+class TestNurCalcStart:
+    """Nur CalcStart-Laeufe zaehlen - andere Regeln bleiben unberuehrt."""
+
+    def test_legionellenlauf_zielt_nicht(self, tmp_path):
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            tup = {"unten": 35.0, "mittig": 37.0, "oben": 40.0}
+            eng.update(tag, tup, True, calcstart_soll_c=42.0,
+                       lauf_start_regel="Legionellen")
+            eng.update(tag + timedelta(minutes=60), tup, False,
+                       calcstart_soll_c=42.0)
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+
+class TestCalcStartVerdrahtung:
+    """Die Korrektur verschiebt den geplanten Start in die richtige Richtung."""
+
+    def _start(self, korrektur_min):
+        cfg = CalculatedStartConfig()
+        r = evaluate_calculated_start(
+            calc_cfg=cfg,
+            temp_dict={"unten": 30.0, "mittig": 35.0, "oben": 40.0},
+            now_hour=10, now_minute=0,
+            nachtsperre_start=19, nachtsperre_ende=8,
+            forecast_wh_qm=2000.0,
+            learned_heating_rate_unten=3.0,
+            learned_heating_rate_gesamt=2.0,
+            learned_target_hour=17.0,
+            feedin_watt=0.0, soc=50.0, fc_ratio=1.0,
+            surplus_profile=None,
+            pv_acpower=0.0, battery_power=0.0, solar_stale=False,
+            start_korrektur_min=korrektur_min,
+        )
+        return r.regel_dict or {}
+
+    def test_positiv_legt_start_frueher(self):
+        d0 = self._start(0.0)
+        dplus = self._start(20.0)
+        assert dplus["hours_needed"] > d0["hours_needed"], (
+            f"Vorlauf muss den Bedarf erhoehen: {d0} -> {dplus}")
+        assert dplus["planned_start_hour"] < d0["planned_start_hour"], (
+            f"Start nicht frueher: {d0['planned_start_hour']} -> "
+            f"{dplus['planned_start_hour']}")
+
+    def test_negativ_legt_start_spaeter(self):
+        d0 = self._start(0.0)
+        dminus = self._start(-15.0)
+        assert dminus["planned_start_hour"] > d0["planned_start_hour"], (
+            f"Start nicht spaeter: {d0['planned_start_hour']} -> "
+            f"{dminus['planned_start_hour']}")
+
+    def test_korrektur_ist_in_regel_dict_sichtbar(self):
+        d = self._start(20.0)
+        assert d.get("start_korrektur_min") == pytest.approx(20.0)
+
+
+class TestSchemaMigration:
+    """Alte Zaehler-Form wird beim Laden auf Float normalisiert (Lücke 2)."""
+
+    def test_alte_zaehler_form_wird_verworfen(self):
+        from learning_engine import _sanitisiere_start_korrektur
+        alt = {"werk": {"verfehlt": 3, "zu_frueh": 1},
+               "we": {"verfehlt": 0, "zu_frueh": 2}}
+        assert _sanitisiere_start_korrektur(alt) == {"werk": 0.0, "we": 0.0}
+
+    def test_neue_float_form_bleibt(self):
+        from learning_engine import _sanitisiere_start_korrektur
+        neu = {"werk": 12.5, "we": -3.0}
+        assert _sanitisiere_start_korrektur(neu) == {"werk": 12.5, "we": -3.0}
+
+    def test_malformed_und_kein_dict(self):
+        from learning_engine import _sanitisiere_start_korrektur
+        assert _sanitisiere_start_korrektur({"werk": "abc"}) == \
+            {"werk": 0.0, "we": 0.0}
+        assert _sanitisiere_start_korrektur(None) == {"werk": 0.0, "we": 0.0}
+        assert _sanitisiere_start_korrektur([1, 2, 3]) == {"werk": 0.0, "we": 0.0}
+
+    def test_klemmung_auf_120(self):
+        from learning_engine import _sanitisiere_start_korrektur
+        assert _sanitisiere_start_korrektur({"werk": 999.0, "we": -999.0}) == \
+            {"werk": 120.0, "we": -120.0}
+
+    def test_laden_einer_alten_datei(self, tmp_path):
+        """Eine persistierte Datei mit alter Form lädt als 0.0 (kein Absturz)."""
+        import json
+        pfad = tmp_path / "lern.json"
+        pfad.write_text(json.dumps({
+            "cycles": [], "usage_events": [],
+            "heat_rates": {"winter": {"avg": 3.0, "count": 0}},
+            "learned_target_hour": 17.0, "target_hour_samples": 0,
+            "start_korrektur": {"werk": {"verfehlt": 5, "zu_frueh": 0},
+                                "we": {"verfehlt": 0, "zu_frueh": 0}},
+        }), encoding="utf-8")
+        eng = LearningEngine(data_path=str(pfad))
+        assert eng.get_start_korrektur_min(0) == pytest.approx(0.0)
+        assert eng.get_start_korrektur_min(5) == pytest.approx(0.0)
+
+
+class TestRandfaelle:
+    """Randfaelle der EWMA-Logik (Lücke 4)."""
+
+    def test_rate_ungueltig_keine_aenderung(self, tmp_path, monkeypatch):
+        eng = _engine(tmp_path)
+        # Rate 0 (z. B. Faelschung) -> kein Vorschlag, keine Aenderung.
+        monkeypatch.setattr(
+            eng, "get_learned_heating_rate", lambda *a, **k: 0.0)
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+    def test_none_sensor_keine_wertung(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Ein Fuehler fehlt am Zyklus-Ende -> keine Aussage moeglich.
+        tup = {"unten": 35.0, "mittig": None, "oben": 40.0}
+        eng.update(_WERKTAG, tup, True, calcstart_soll_c=42.0,
+                   lauf_start_regel="CalcStart-Abend")
+        eng.update(_WERKTAG + timedelta(minutes=60), tup, False,
+                   calcstart_soll_c=42.0)
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+    def test_zapfschutz_grenze_genau_90_min(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Ereignis liegt 1 min nach dem Basis-Sample: Basis -91 -> Ereignis -90
+        # = genau die Fenster-Grenze -> innerhalb -> Schutz.
+        _zapfe(eng, _WERKTAG - timedelta(minutes=91), 43.0, 27.0)
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+    def test_zapfschutz_91_min_ausserhalb(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Basis -92 -> Ereignis -91 min, ausserhalb des 90-min-Fensters ->
+        # Wertung erfolgt (4,0 min).
+        _zapfe(eng, _WERKTAG - timedelta(minutes=92), 43.0, 27.0)
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(3) == pytest.approx(4.0)
+
+    def test_sehr_grosses_defizit_geklemmt(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Extrem kalt (5/10/15) -> Riesen-Defizit, aber auf max_step (20) geklemmt.
+        _lauf(eng, _WERKTAG, (5.0, 10.0, 15.0))
+        # Wie ein moderater Fehlstart: 1 Schritt = 4,0 min (nicht 720 min).
+        assert eng.get_start_korrektur_min(3) == pytest.approx(4.0)
+
+    def test_alpha_eins_springt_sofort(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.config.start_korrektur_ewma_alpha = 1.0
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        # alpha=1 -> EWMA uebernimmt die Beobachtung sofort (20 min).
+        assert eng.get_start_korrektur_min(3) == pytest.approx(20.0)
+
+    def test_max_step_veraendert_den_sprung(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.config.start_korrektur_ewma_alpha = 1.0
+        eng.data.config.start_korrektur_max_step_min = 10.0
+        _lauf(eng, _WERKTAG, (35.0, 37.0, 40.0))
+        # alpha=1, max_step=10 -> Beobachtung auf 10 min begrenzt.
+        assert eng.get_start_korrektur_min(3) == pytest.approx(10.0)
+
+
+class TestIntegrationDetermine:
+    """Lücke 1: voller Pfad pcl_pv -> update -> bewerte_alle_regeln -> CalcStart."""
+
+    @pytest.mark.asyncio
+    async def test_verfehlung_ueber_den_echten_pfad(self, tmp_path):
+        import pytz
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import priority_control_logic as pcl
+        from json_config import WPSteuerungConfig
+
+        eng = _engine(tmp_path)
+        cfg = WPSteuerungConfig()
+        # Montag 12.10.2026, 10:00 (vor Zielzeit 17:00, damit CalcStart rechnet).
+        jetzt = [pytz.timezone("Europe/Berlin").localize(
+            datetime(2026, 10, 12, 10, 0))]
+
+        def _state():
+            return SimpleNamespace(
+                local_tz=pytz.timezone("Europe/Berlin"),
+                sensors=SimpleNamespace(
+                    t_oben=40.0, t_mittig=37.0, t_unten=35.0,
+                    t_verd=15.0, t_boiler=40.0),
+                solar=SimpleNamespace(
+                    feedinpower=0.0, forecast_tomorrow=None,
+                    forecast_today=None, forecast_hourly_wm2=None,
+                    acpower=None, pv_erzeugung=None, soc=None,
+                    hausverbrauch=None),
+                control=SimpleNamespace(
+                    kompressor_ein=False, alle_ergebnisse=[],
+                    schichtung_oben_start=None, schichtung_oben_max=None,
+                    _lauf_start_regel=None),
+                priority_config=cfg,
+                bademodus_aktiv=False, urlaubsmodus_aktiv=False,
+                legionellen_planned_date=None, legionellen_planned_tag=None,
+                legionellen_last_done=None, legionellen_started_at=None,
+                legionellen_aktiv=False,
+            )
+
+        state = _state()
+        with patch("priority_control_logic._now_for_state",
+                   side_effect=lambda s: jetzt[0]):
+            # 5 Fehlstarts: je EIN- (Zyklus-Start) und AUS-Sample (Finalisierung).
+            for _ in range(5):
+                state.control.kompressor_ein = True
+                state.control._lauf_start_regel = "CalcStart-Abend"
+                await pcl.determine_mode_and_setpoints(
+                    state, 35.0, 40.0, learning_engine=eng)
+                jetzt[0] = jetzt[0] + timedelta(minutes=60)
+                state.control.kompressor_ein = False
+                await pcl.determine_mode_and_setpoints(
+                    state, 35.0, 40.0, learning_engine=eng)
+                jetzt[0] = jetzt[0] + timedelta(days=1)
+
+            # Ein weiterer Lauf liest die gelernte Korrektur aus und reicht sie
+            # an die CalcStart-Regel weiter. Datum auf Montag zuruecksetzen, damit
+            # der Werktags-Wert ("werk") gelesen wird und nicht das Wochenende.
+            jetzt[0] = pytz.timezone("Europe/Berlin").localize(
+                datetime(2026, 10, 12, 10, 0))
+            ergebnis = await pcl.determine_mode_and_setpoints(
+                state, 35.0, 40.0, learning_engine=eng)
+
+        # Engine-seitig > 0 (Montag = Werktag).
+        assert eng.get_start_korrektur_min(0) > 0.0
+        # Und die CalcStart-Regel hat die Korrektur im Regel-Dict.
+        calc = next(
+            (e for e in ergebnis["alle_ergebnisse"]
+             if e.name == "CalcStart-Abend"), None)
+        assert calc is not None, "CalcStart-Abend fehlt im Ergebnis"
+        assert (calc.regel_dict or {}).get("start_korrektur_min", 0.0) > 0.0, (
+            f"Korrektur erreicht CalcStart nicht: {calc.regel_dict}")
+
+
+class TestMehrereZyklenProTag:
+    """Mehrere CalcStart-Zyklen am SELBEN Tag zaehlen einzeln (EWMA pro Zyklus)."""
+
+    @staticmethod
+    def _montag(stunde):
+        # 12.10.2026 = Montag (Werktag).
+        return datetime(2026, 10, 12, stunde, 0)
+
+    def test_drei_zyklen_ein_tag(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Drei Fehlstarts am selben Montag (06/10/14 Uhr) -> drei EWMA-Schritte.
+        _lauf(eng, self._montag(6), (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0) == pytest.approx(4.0)   # 1. Zyklus
+        _lauf(eng, self._montag(10), (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0) == pytest.approx(7.2)   # 2. Zyklus
+        _lauf(eng, self._montag(14), (35.0, 37.0, 40.0))
+        assert eng.get_start_korrektur_min(0) == pytest.approx(9.76, abs=0.05)  # 3
+
+    def test_mehrere_zyklen_und_tage_gleich(self, tmp_path):
+        """3 Zyklen/Tag an 2 Tagen = 6 EWMA-Schritte (identisch zu 6 Einzelfaellen)."""
+        eng = _engine(tmp_path)
+        # 2 Tage (Mo + Di) je 3 Zyklen.
+        for tag_base in (self._montag(0), datetime(2026, 10, 13, 0, 0)):
+            for stunde in (6, 10, 14):
+                _lauf(eng, tag_base.replace(hour=stunde), (35.0, 37.0, 40.0))
+        # 6 Schritte EWMA: 20*(1-0,8^6) = 14,757 min.
+        assert eng.get_start_korrektur_min(0) == pytest.approx(14.76, abs=0.1)
+
+    def test_mehrere_zu_frueh_zyklen_ein_tag(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Drei "zu frueh"-Zyklen am selben Tag -> negativ, jeder Schritt zaehlt.
+        _lauf(eng, self._montag(6), (47.0, 47.5, 48.0))
+        assert eng.get_start_korrektur_min(0) == pytest.approx(-4.0)
+        _lauf(eng, self._montag(10), (47.0, 47.5, 48.0))
+        _lauf(eng, self._montag(14), (47.0, 47.5, 48.0))
+        assert eng.get_start_korrektur_min(0) == pytest.approx(-9.76, abs=0.05)
+
+    def test_wechsel_zu_frueh_und_verfehlt_ein_tag(self, tmp_path):
+        """Ein Tag kann beide Richtungen mischen - der letzte Zyklus gibt den Ausschlag."""
+        eng = _engine(tmp_path)
+        _lauf(eng, self._montag(6), (47.0, 47.5, 48.0))   # zu frueh -> -4,0
+        _lauf(eng, self._montag(10), (35.0, 37.0, 40.0))  # Verfehlung -> -3,2+4
+        # -4,0*0,8 + 20*0,2 = -3,2 + 4,0 = 0,8 min.
+        assert eng.get_start_korrektur_min(0) == pytest.approx(0.8)
+
+
+if __name__ == "__main__":
+    import pytest
+    pytest.main([__file__, "-v"])
