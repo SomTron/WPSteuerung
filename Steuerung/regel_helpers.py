@@ -428,6 +428,19 @@ def _uhr_text(stunde: float) -> str:
 #: gerundeten Temperaturen + Etappen-Parameter; bei Ueberlauf wird geleert.
 _ETAPPEN_CACHE: dict = {}
 
+#: #4: Einmalig gebautes Standard-Modell (kalibriert). Verhindert, dass bei
+#: jedem Cache-Miss ein neues SpeicherParameter-Objekt erzeugt wird.
+_GEMESSENE_PARAMETER = None
+
+
+def _default_parameter():
+    """Gemeinsames, kalibriertes Standardmodell (Singleton, #4)."""
+    global _GEMESSENE_PARAMETER
+    if _GEMESSENE_PARAMETER is None:
+        from thermal_modell import SpeicherParameter
+        _GEMESSENE_PARAMETER = SpeicherParameter.gemessen_oktober_2026()
+    return _GEMESSENE_PARAMETER
+
 
 def _etappen_heizzeit_h(
     temp_dict: Dict[str, Optional[float]],
@@ -436,6 +449,7 @@ def _etappen_heizzeit_h(
     max_h: float = 8.0,
     schritt_min: int = 15,
     boiler_max_c: float = 48.0,
+    monat: Optional[int] = None,
 ) -> Optional[Tuple[float, bool]]:
     """Heizzeit (h) bis eine Etappe ihre Zieltemperatur erreicht.
 
@@ -465,19 +479,25 @@ def _etappen_heizzeit_h(
         return None
 
     if parameter is None:
-        parameter = SpeicherParameter.gemessen_oktober_2026()
+        # #2: Saisonale Parameter, wenn ein Monat bekannt ist; sonst das
+        # singleton-gecachte Standardmodell (#4).
+        if monat is not None:
+            parameter = SpeicherParameter.fuer_monat(int(monat))
+        else:
+            parameter = _default_parameter()
     feld = getattr(etappe, "temperaturfuehler", "unten")
     ziel = float(getattr(etappe, "solltemperatur_c", 42.0))
 
     if feld not in ("unten", "mitte", "oben"):
         return None
 
-    # #2: Cache-Key. Temperaturen auf 0,1 K gerundet - der 10-s-Takt aendert
-    # sie oft nicht, dann trifft der Cache und die Simulation entfaellt.
+    # #2/#4: Der Parameter ist Teil des Cache-Keys (saisonale Modelle koennen
+    # sich unterscheiden).
     schluessel = (
         round(unten, 1), round(mitte, 1), round(oben, 1),
         feld, round(ziel, 1), round(float(boiler_max_c), 1),
         int(schritt_min), float(max_h),
+        int(monat) if monat is not None else -1,
     )
     zwischen = _ETAPPEN_CACHE.get(schluessel)
     if zwischen is not None:
@@ -515,6 +535,7 @@ def _etappen_plan(
     parameter: object = None,
     etappen_filter: Optional[List[str]] = None,
     surplus_profile: Optional[Dict[str, float]] = None,
+    monat: Optional[int] = None,
 ) -> Tuple[Optional[float], Optional[float], Optional[float], List[Dict[str, object]]]:
     """Dringendste Etappe bestimmen.
 
@@ -552,7 +573,7 @@ def _etappen_plan(
         ziel = (float(etappe.ziel_uhr) if getattr(etappe, "ziel_uhr", None) is not None
                 else float(ziel_uhr_default))
         erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
-                                  boiler_max_c=boiler_max_c)
+                                  boiler_max_c=boiler_max_c, monat=monat)
         if erg is None:
             continue
         stunden, erreichbar = erg

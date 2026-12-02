@@ -299,6 +299,19 @@ def _hole_gelernte_werte(
     _calc_soll_basis = float(
         getattr(effektive_config.calculated_start, "solltemperatur_c", 0.0)
         or 0.0)
+    # #6: Etappenspezifisches Soll. Weicht das Ziel der Etappe (z. B. "Mittag"
+    # mit 40 C) vom Basis-Soll ab, wird die Ziel-Verfehlung gegen das ETAPPEN-
+    # Soll gemessen - sonst waere die Messung bei abweichenden Etappenzielen
+    # systematisch daneben. Die Zuordnung erfolgt ueber den Regelnamen
+    # ("CalcStart-Mittag" -> Etappe "Mittag").
+    _lauf_regel = (getattr(state.control, "_lauf_start_regel", None) or "")
+    if _lauf_regel:
+        for _et in getattr(effektive_config.calculated_start, "etappen", None) or []:
+            _ename = str(getattr(_et, "name", "") or "").strip().lower()
+            if _ename and _ename in _lauf_regel.lower():
+                _calc_soll_basis = float(
+                    getattr(_et, "solltemperatur_c", _calc_soll_basis))
+                break
     # #1: Soll INKL. Vorhaltung - Grundlage der Ziel-Verfehlungsmessung.
     _calc_soll_eff = (_calc_soll_basis + max(0.0, zapf_vorhaltung_k)) or None
 

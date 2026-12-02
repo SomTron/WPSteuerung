@@ -35,7 +35,7 @@ class TestErreichbareEtappe:
     def _patch(mapping, monkeypatch):
         """Ersetzt die Simulation durch feste (stunden, erreichbar)-Werte je Name."""
         def fake(temp_dict, etappe, parameter=None, max_h=8.0,
-                 schritt_min=15, boiler_max_c=48.0):
+                 schritt_min=15, boiler_max_c=48.0, monat=None):
             return mapping[etappe.name]
         monkeypatch.setattr(rh, "_etappen_heizzeit_h", fake)
 
@@ -121,7 +121,7 @@ class TestStartzeitKlammer:
         monkeypatch.setattr(
             rh, "_etappen_heizzeit_h",
             lambda temp_dict, etappe, parameter=None, max_h=8.0,
-            schritt_min=15, boiler_max_c=48.0: (8.0, True))
+            schritt_min=15, boiler_max_c=48.0, monat=None: (8.0, True))
         e = CalcEtappeConfig(name="E", ziel_uhr=8.0, solltemperatur_c=46.0,
                              temperaturfuehler="unten", puffer_h=0.5)
         _, _, _, plan = rh._etappen_plan(
@@ -132,6 +132,126 @@ class TestStartzeitKlammer:
         assert 0.0 <= eintrag["spaetester_start_uhr"] <= 24.0
         assert eintrag["start_uhr"] == 0.0
         assert eintrag["spaetester_start_uhr"] == 0.0
+
+
+class TestModellSingleton:
+    """#4: Das kalibrierte Standardmodell wird nur EINMAL gebaut."""
+
+    def test_singleton_identitaet(self):
+        assert rh._default_parameter() is rh._default_parameter()
+
+    def test_kein_neubau_pro_aufruf(self):
+        rh._GEMESSENE_PARAMETER = None
+        a = rh._default_parameter()
+        b = rh._default_parameter()
+        assert a is b
+
+
+class TestSaisonHook:
+    """#2: Saisonale Modellwahl (Struktur) + Monat im Cache-Key."""
+
+    def test_fuer_monat_liefert_kalibriertes_modell(self):
+        from thermal_modell import SpeicherParameter
+        for monat in (1, 6, 12):
+            p = SpeicherParameter.fuer_monat(monat)
+            assert p.volumen_l == 300.0
+            assert p.heizleistung_w > 0.0
+
+    def test_monat_ist_teil_des_cache_keys(self):
+        rh._ETAPPEN_CACHE.clear()
+        e = CalcEtappeConfig(name="M", ziel_uhr=18.0, solltemperatur_c=40.0,
+                             temperaturfuehler="unten", puffer_h=0.5)
+        rh._etappen_heizzeit_h(_TEMPS, e, monat=1)
+        rh._etappen_heizzeit_h(_TEMPS, e, monat=12)
+        # Unterschiedlicher Monat -> unterschiedlicher Key -> zwei Eintraege.
+        assert len(rh._ETAPPEN_CACHE) == 2
+
+
+class TestKnotenGrenze:
+    """#5: Der Netto-Austausch eines Knotens bleibt je Schritt begrenzt."""
+
+    def test_mitte_net_austausch_begrenzt(self):
+        from thermal_modell import Speicher, SpeicherParameter
+        # Extreme Konvektion, keine Waermequelle, damit nur der Austausch wirkt.
+        p = SpeicherParameter(
+            heizleistung_w=0.0, leistung_pro_k=0.0,
+            konvektion_an_w_k=1.0e6, konvektion_oben_an_w_k=1.0e6,
+            verlust_w_k=0.0, umgebung_c=20.0, waerme_verteilt=False,
+            einspeisung_anteil_unten=1.0,
+        )
+        s = Speicher(parameter=p, start_unten=10.0, start_mitte=40.0,
+                     start_oben=70.0)
+        mitte_alt = s.mitte.temperatur
+        s.schritt(dt_s=3600.0, kompressor_ein=True)
+        # Ohne #5 wuerde der mitte-Knoten in einem Schritt ausbluten; mit #5
+        # ist |Delta T| auf 0,4 K (0,4 * Kapazitaet / Kapazitaet) begrenzt.
+        assert abs(s.mitte.temperatur - mitte_alt) <= 0.4 + 1e-6
+
+
+class TestEtappenspezifischesSoll:
+    """#6: Die Ziel-Verfehlung misst gegen das ETAPPEN-Soll."""
+
+    @staticmethod
+    def _fake_engine():
+        from types import SimpleNamespace
+        class _Fake:
+            def __init__(self):
+                self.kwargs = None
+                self.data = SimpleNamespace(
+                    config=SimpleNamespace(speicher_volumen_l=300.0))
+            def update(self, **kw):
+                self.kwargs = kw
+            def get_learned_heating_rate(self, *a, **k):
+                return 3.0
+            def get_learned_target_hour(self):
+                return 17.0
+            def get_learned_zapfmenge_je_wochentag(self, wd):
+                return 0.0
+            def get_learned_evening_window(self, *a, **k):
+                return None
+            def get_forecast_ratio(self):
+                return 1.0
+            def get_surplus_profile_with_forecast(self, *a, **k):
+                return None
+            def get_recent_usage_events(self, *a, **k):
+                return []
+            def get_start_korrektur_min(self, *a, **k):
+                return 0.0
+        return _Fake()
+
+    def _hole(self, monkeypatch, lauf_regel, etappen):
+        from types import SimpleNamespace
+        from datetime import datetime
+        from json_config import WPSteuerungConfig
+        import priority_control_logic as pcl
+        import pcl_pv
+        monkeypatch.setattr(pcl, "_now_for_state",
+                            lambda s: datetime(2026, 10, 15, 10, 0))
+        eng = self._fake_engine()
+        cfg = WPSteuerungConfig()
+        cfg.calculated_start.etappen = etappen
+        state = SimpleNamespace(
+            control=SimpleNamespace(kompressor_ein=False,
+                                    _lauf_start_regel=lauf_regel),
+            solar=SimpleNamespace(acpower=None, pv_erzeugung=None, soc=None,
+                                  hausverbrauch=None),
+        )
+        pcl_pv._hole_gelernte_werte(
+            state, eng, {"unten": 30.0, "mittig": 35.0, "oben": 40.0},
+            cfg, 0.0, None, None, 10.0, datetime(2026, 10, 15, 10, 0), None)
+        return eng.kwargs["calcstart_soll_c"]
+
+    def test_etappensoll_wird_verwendet(self, monkeypatch):
+        et = [CalcEtappeConfig(name="Mittag", ziel_uhr=13.0,
+                               solltemperatur_c=40.0, temperaturfuehler="mitte")]
+        # Lauf gehoert zur Etappe "Mittag" -> Soll 40 statt Basis 42.
+        assert self._hole(monkeypatch, "CalcStart-Mittag", et) == 40.0
+
+    def test_basis_soll_ohne_etappenzuordnung(self, monkeypatch):
+        et = [CalcEtappeConfig(name="Mittag", ziel_uhr=13.0,
+                               solltemperatur_c=40.0, temperaturfuehler="mitte")]
+        # Andere Regel -> kein Etappensoll -> Basis (42).
+        assert self._hole(monkeypatch, "CalcStart-Abend", et) == 42.0
 
 
 if __name__ == "__main__":

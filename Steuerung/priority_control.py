@@ -531,6 +531,8 @@ def _bewerte_alle_regeln(ctx: RuleContext):
                 if "Mittag" in _cs_name
                 else start_korrektur_abend
             ),
+            # #2: Monat fuer die saisonale Modellwahl der Etappenrechnung.
+            now_month=now.month,
         )
         ergebnisse.append(ergebnis)
 

@@ -133,6 +133,20 @@ class SpeicherParameter:
         return replace(self)
 
     @classmethod
+    def fuer_monat(cls, month: int) -> "SpeicherParameter":
+        """Saisonale Parameter fuer einen Monat (1-12).
+
+        #2: Struktur fuer saisonale Kalibrierung. Aktuell gibt es NUR den
+        Fit gegen die Betriebsdaten 01.10.-05.11.2026 (Uebergang). Es liegen
+        noch keine gemessenen Sommer-/Winter-Parameter vor - deshalb wird bis
+        auf Weiteres fuer ALLE Monate dasselbe (kalibrierte) Modell geliefert.
+        Der Aufrufer (Etappenrechnung) ist damit bereits auf eine echte
+        Saisontrennung vorbereitet, ohne dass (noch) spekulative Werte die
+        Startplanung verfaelschen.
+        """
+        return cls.gemessen_oktober_2026()
+
+    @classmethod
     def gemessen_oktober_2026(cls) -> "SpeicherParameter":
         """Parameter aus dem Fit gegen die Betriebsdaten (01.10.-05.11.2026).
 
@@ -300,6 +314,18 @@ class Speicher:
 
         q_um = _begrenze(q_um, (self.unten, self.mitte))
         q_mo = _begrenze(q_mo, (self.mitte, self.oben))
+
+        # #5: Gemeinsame Grenze je Knoten. Bisher wurde nur JEDER Kopplungsterm
+        # einzeln begrenzt - der Netto-Austausch eines Knotens (mitte bekommt
+        # -q_um + q_mo) konnte die Kapazitaet trotzdem uebersteigen. Wird der
+        # Netto-Fluss zu gross, werden BEIDE Kopplungen proportional skaliert
+        # (die Energiebilanz bleibt erhalten, q_um/q_mo bleiben konsistent).
+        netto_mitte = -q_um + q_mo
+        grenze_mitte = 0.4 * self.mitte.kapazitaet_wh_k
+        if abs(netto_mitte) > grenze_mitte and netto_mitte != 0.0:
+            faktor = grenze_mitte / abs(netto_mitte)
+            q_um *= faktor
+            q_mo *= faktor
 
         # --- Energiebilanz je Knoten (Wh) ---
         e_unten = dq_unten - self.unten._verlust_wh + q_um

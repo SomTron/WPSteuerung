@@ -50,8 +50,10 @@ def evaluate_calculated_start(
     etappen_filter: Optional[List[str]] = None,
     # Start-Korrektur (nicht lernend, aus der Lernengine): wiederholte
     # Ziel-Verfehlungen -> positiv (frueher), zu viele "zu frueh"-Laeufe ->
-    # negativ (spaeter). Bereits in der Engine fest geklemmt.
+    # negativ (spaeter). Bereits in der Engine geklemmt.
     start_korrektur_min: float = 0.0,
+    # #2: Monat fuer die saisonale Modellwahl der Etappenrechnung.
+    now_month: Optional[int] = None,
 ) -> RegelErgebnis:
     """
     Berechnete-Startzeit-Regel: Schaltet rechtzeitig vor der Zielzeit ein.
@@ -179,6 +181,7 @@ def evaluate_calculated_start(
             # Restpuffer (`puffer_h`). Sonst zeigte die WebApp "Puffer 1.4 h",
             # waehrend die Regel wegen desselben Aufschlags "ZU SPAET" meldete.
             surplus_profile=surplus_profile,
+            monat=now_month,
         )
         if etappen_ziel is not None:
             ziel_uhr = etappen_ziel
