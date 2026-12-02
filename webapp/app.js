@@ -53,7 +53,13 @@
                     return;  // gerade erst gemeldet - der Server hat sie schon
                 }
                 _zuletztAnServer.set(meldung, jetzt);
-                if (_zuletztAnServer.size > 50) _zuletztAnServer.clear();
+                // #5: FIFO - nur die AELTESTEN Eintraege entfernen, nicht alles
+                // leeren. Vorher setzte .clear() die Drossel komplett zurueck -
+                // ein Dauerfehler konnte danach kurz mehrfach POSTen.
+                while (_zuletztAnServer.size > 50) {
+                    const aelteste = _zuletztAnServer.keys().next().value;
+                    _zuletztAnServer.delete(aelteste);
+                }
                 // `API_BASE` wird erst weiter unten per `const` gesetzt. Ein
                 // Fehler VOR dieser Zeile wuerde beim Zugriff einen
                 // ReferenceError (Temporal Dead Zone) ausloesen - dann gilt
@@ -105,7 +111,7 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.49';
+        const APP_VERSION = '1.10.50';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -170,6 +176,9 @@
             s = s.split(String.fromCharCode(60)).join(String.fromCharCode(38) + 'lt;');
             s = s.split(String.fromCharCode(62)).join(String.fromCharCode(38) + 'gt;');
             s = s.split(String.fromCharCode(34)).join(String.fromCharCode(38) + 'quot;');
+            // #3: Auch das einfache Anführungszeichen escapen (Defense-in-depth,
+            // falls Attribute kuenftig mit einfachen Quotes gebaut werden).
+            s = s.split(String.fromCharCode(39)).join(String.fromCharCode(38) + '#39;');
             return s;
         }
 
@@ -229,7 +238,7 @@
                     return '<div class="rule-etappe" style="display:flex;gap:10px;flex-wrap:wrap;font-size:0.75rem;color:var(--text-secondary)">' +
                         '<span style="min-width:92px">' + escapeHtml(x.e.name) + status + '</span>' +
                         '<span>Start ' + formatCalcHour(x.e.start_uhr) + ' &rarr; ' + formatCalcHour(x.e.ziel_uhr) + '</span>' +
-                        '<span>' + Number(x.e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(x.e.temperaturfuehler) + '</span>' +
+                        '<span>' + (Number.isFinite(Number(x.e.solltemperatur_c)) ? Number(x.e.solltemperatur_c).toFixed(0) : '?') + '&deg;C ' + escapeHtml(x.e.temperaturfuehler) + '</span>' +
                         '<span style="color:' + f + '">' + pTxt + dipTxt + '</span>' +
                         '</div>';
                 }).join('') +
@@ -2716,8 +2725,20 @@
                     </div>
                 </div>
             `);
-            // Chart wird jetzt in loadHistory() erstellt, sobald CSV-Daten da sind
-            setTimeout(() => { if (!chart) createChart(); }, 5000);
+            // Chart wird jetzt in loadHistory() erstellt, sobald CSV-Daten da sind.
+            // #4: Die lokale Chart-Bibliothek kann auf dem Pi langsam laden. Statt
+            // nur EINMAL nach 5 s zu versuchen (danach blieb der Chart bei
+            // langsamer Lib dauerhaft leer), bis zu 3x im 2-s-Takt nachfassen.
+            (() => {
+                let versuche = 0;
+                const _versucheChart = () => {
+                    if (chart) return;
+                    versuche += 1;
+                    try { createChart(); } catch (_ignoriert) { /* Fehlerleiste */ }
+                    if (!chart && versuche < 3) setTimeout(_versucheChart, 2000);
+                };
+                setTimeout(_versucheChart, 5000);
+            })();
         }
 
                 function toggleMode(modeName, currentState) {
@@ -2741,16 +2762,21 @@
         function toggleHorizontal() {
             const wrapper = document.getElementById('chart-wrapper');
             const btn = document.getElementById('btn-horizontal');
+            // Null-Guards (wie setClass): fehlt das Element (alte gecachte
+            // Huelle / umgebautes DOM), waere .classList ein TypeError, der
+            // ueber die Fehlerleiste sichtbar wird - hier bewusst stumm bleiben.
+            if (!wrapper) return;
             wrapper.classList.toggle('horizontal-mode');
-            btn.classList.toggle('active');
+            if (btn) btn.classList.toggle('active');
             if (chart) chart.resize();
         }
 
         function toggleFullscreen() {
             const wrapper = document.getElementById('chart-wrapper');
             const btn = document.getElementById('btn-fullscreen');
+            if (!wrapper) return;
             wrapper.classList.toggle('fullscreen');
-            btn.classList.toggle('active');
+            if (btn) btn.classList.toggle('active');
             if (chart) chart.resize();
             if (wrapper.classList.contains('fullscreen')) {
                 document.addEventListener('keydown', _fsEscapeHandler);
@@ -2762,9 +2788,10 @@
         function _fsEscapeHandler(e) {
             if (e.key === 'Escape') {
                 const wrapper = document.getElementById('chart-wrapper');
-                if (wrapper.classList.contains('fullscreen')) {
+                if (wrapper && wrapper.classList.contains('fullscreen')) {
                     wrapper.classList.remove('fullscreen');
-                    document.getElementById('btn-fullscreen').classList.remove('active');
+                    const btn = document.getElementById('btn-fullscreen');
+                    if (btn) btn.classList.remove('active');
                     if (chart) chart.resize();
                     document.removeEventListener('keydown', _fsEscapeHandler);
                 }
