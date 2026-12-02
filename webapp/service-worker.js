@@ -28,9 +28,9 @@
 // waehrend die Regel schon "ZU SPAET" meldet.
 // v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
 // unter der Temperaturkarte - die Huelle muss neu geladen werden.
-const CACHE_NAME = 'wp-webapp-shell-v29';
-// v29 (28.11.2026): #rules-list wird nur bei geaendertem Regel-HTML neu
-// gerendert (DOM-Thrash alle 5 s vermieden, 1.10.48) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v30';
+// v30 (02.12.2026): Start-Korrektur (adaptiv/EWMA) wird im Lernstand-Paket
+// angezeigt (je Tagtyp+Etappe) - Huelle neu laden, sonst fehlt die Zeile.
 const APP_SHELL = [
     './',
     './index.html',

@@ -49,6 +49,8 @@ def _learning_summary(source):
             # BUGFIX (21.10.2026): Ohne diese Felder in der Whitelist
             # filterte der Snapshot sie weg - die WebApp zeigte nichts.
             "stunden_korrekturfaktor", "stunden_abweichung_anzahl",
+            # Start-Korrektur (adaptiv/EWMA) je Tagtyp+Etappe - fuer die WebApp.
+            "start_korrektur_min",
             "lernstand",
         )
         if key in info

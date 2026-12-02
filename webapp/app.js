@@ -105,7 +105,7 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.48';
+        const APP_VERSION = '1.10.49';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1680,6 +1680,29 @@
                     korr + ' von 12 Stunden',
                     korr >= 12 ? '#4caf50' : '');
             })();
+            // Start-Korrektur (adaptiv, EWMA) - je Tagtyp UND Etappe.
+            // Positiv = Start frueher, negativ = spaeter; 0 = neutral.
+            (() => {
+                const skEl = document.getElementById('learn-startkorrektur');
+                if (!skEl) return;
+                const sk = lrn.start_korrektur_min;
+                if (!sk || typeof sk !== 'object') {
+                    skEl.textContent = 'nicht verfuegbar';
+                    return;
+                }
+                if (sk.aktiv === false) {
+                    skEl.textContent = 'inaktiv';
+                    skEl.style.color = 'var(--text-secondary)';
+                    return;
+                }
+                const fmt = (v) => (v == null ? '—'
+                    : (v > 0 ? '+' : '') + Number(v).toFixed(1).replace('.', ',') + ' min');
+                const wf = sk.werk || {};
+                const we = sk.we || {};
+                skEl.textContent = 'Mo-Fr  Mittag ' + fmt(wf.Mittag) + ' · Abend ' + fmt(wf.Abend)
+                    + '  |  Sa-So  Mittag ' + fmt(we.Mittag) + ' · Abend ' + fmt(we.Abend);
+                skEl.style.fontSize = '0.75rem';
+            })();
             const ltEl = document.getElementById('learn-target');
             if (ltEl) {
                 if (lrn.learned_target_hour != null) {
@@ -2553,6 +2576,7 @@
                         <div class="info-row"><span class="info-label">Zu fr&uuml;h geheizt (14T)</span><span class="info-value" id="learn-zufrueh">—</span></div>
                                                 <div class="info-row"><span class="info-label">Letzte Zapfung</span><span class="info-value" id="learn-letzte-zapfung" style="font-size:0.75rem">—</span></div>
                                                 <div class="info-row"><span class="info-label">Zapfungs-Vorhaltung</span><span class="info-value" id="learn-zapf-vorhaltung" style="font-size:0.75rem">&mdash;</span></div>
+                        <div class="info-row"><span class="info-label">Start-Korrektur (gelernt)</span><span class="info-value" id="learn-startkorrektur" style="font-size:0.75rem">&mdash;</span></div>
                                                 <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="learn-zapf-hinweis"></div>
 <!-- BUGFIX (22.10.2026): Der LERNSTAND - wie viele Rohdaten vorliegen
                              und wie weit das Gelernte fortgeschritten ist. Ohne das ist
