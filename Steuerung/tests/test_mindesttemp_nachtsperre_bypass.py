@@ -85,28 +85,18 @@ def test_mittag_mitte_unveraendert():
 
 # ── Integration mit der echten Parameterdatei ──
 
-def test_json_config_abend_mitte_neues_verhalten():
-    """Echte Parameterdatei: 42C-Garantie bis 19 Uhr, danach Nachtsperre."""
+def test_json_config_kein_abend_mitte_mehr():
+    """Echte Parameterdatei: MinTemp hat keinen Abend-Mitte-Eintrag mehr.
+
+    Der Abendkomfort wird ueber CalcStart-Abend (42 C unten, netz_fallback)
+    sichergestellt - nicht mehr ueber eine MinTemp-Garantie.
+    """
     import json_config as jc
     mgr = jc.WPSteuerungConfigManager()
     mgr.load_config()
     cfg = mgr.get()
-    eintrag = next(e for e in cfg.mindest_temp.eintraege if e.name == "Abend-Mitte")
-    assert eintrag.min_temp_c == 42.0
-    assert eintrag.nachtsperre_ueberschreiben is False
-
-    # 20 Uhr, mittig 41C (nach dem Duschen abgekuehlt): KEIN EIN mehr
-    erg = pc.evaluate_mindesttemp(
-        cfg.mindest_temp, {"mittig": 41.0}, 20,
-        cfg.sicherheit.nachtsperre_start, cfg.sicherheit.nachtsperre_ende,
-    )
-    e = finde(erg, "Abend-Mitte")
-    assert not e.aktiv and e.einschalten is None
-
-    # 18 Uhr, mittig 41C (kurz vor dem Duschen): EIN - Wasser wird warm
-    erg = pc.evaluate_mindesttemp(
-        cfg.mindest_temp, {"mittig": 41.0}, 18,
-        cfg.sicherheit.nachtsperre_start, cfg.sicherheit.nachtsperre_ende,
-    )
-    e = finde(erg, "Abend-Mitte")
-    assert e.aktiv and e.einschalten is True
+    namen = [e.name for e in cfg.mindest_temp.eintraege]
+    assert "Abend-Mitte" not in namen, "MinTemp-Abend-Mitte ist entfallen"
+    assert cfg.calculated_start.netz_fallback_erlaubt is True
+    abend = next(e for e in cfg.calculated_start.etappen if e.name == "Abend")
+    assert abend.temperaturfuehler == "unten"

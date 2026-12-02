@@ -180,17 +180,23 @@ async def test_ohne_ausnahme_gilt_die_antizipation_auch_fuer_die_garantie():
 
 
 def test_projektkonfiguration_entscheidet_abendkomfort_vor():
-    """Die Projektkonfiguration muss die Ausnahme aktiviert haben."""
+    """Die Projektkonfiguration sichert den Abendkomfort ueber CalcStart (Netz).
+
+    Frueher: MinTemp-Abend-Mitte (42 C, 17-22 Uhr). Jetzt: CalcStart-Abend
+    heizt auf 42 C (unten) und darf abends aus dem Netz nachheizen
+    (``netz_fallback_erlaubt``). Der MinTemp-Abend-Mitte-Eintrag ist entfallen.
+    """
     import json
 
     pfad = os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "wp_steuerung_parameter.json")
     with open(pfad, "r", encoding="utf-8") as f:
         daten = json.load(f)
-    ausnahme = daten["sicherheit"].get("start_vorhersage_ausnahme_regeln", [])
-    assert "MinTemp-Abend-Mitte" in ausnahme, (
-        "Die Abendgarantie braucht die Ausnahme von der Start-Antizipation "
-        "(Nutzerentscheidung 20.10.2026)")
+    assert daten["calculated_start"]["netz_fallback_erlaubt"] is True, (
+        "CalcStart muss abends aus dem Netz heizen dürfen (Abendkomfort)")
+    namen = [e["name"] for e in daten["mindest_temp"]["eintraege"]]
+    assert "Abend-Mitte" not in namen, (
+        "MinTemp-Abend-Mitte ist entfallen (CalcStart-Abend übernimmt)")
 
 
 # --- Notfallschutz ist ausgenommen (BEFUND 09.11.2026) ---------------------

@@ -69,26 +69,21 @@ def test_winterparameter_haben_keller_als_umgebung():
 
 
 def test_varianten_koennen_listen_eintraege_patchen():
-    """Die Zielkonflikt-Varianten muessen die MinTemp-Eintraege erreichen.
+    """Der ``__eintraege__``-Patchmechanismus wirkt auf Listen-Eintraege.
 
-    ``mindest_temp.eintraege`` ist eine Liste; ein Sektions-Patch
-    erreicht sie nicht. Ohne den Sonderfall ``__eintraege__`` waere die
-    Abendgarantie-Variante wirkungslos - und der Zielkonflikt waere
-    in der Simulation nicht reproduzierbar.
+    ``mindest_temp.eintraege`` ist eine Liste; ein Sektions-Patch erreicht sie
+    nicht. Der Sonderfall ``__eintraege__`` patcht einzelne Eintraege nach
+    ``name``. Hier direkt gegen die Default-Config geprueft (die Deployment-
+    Datei hat inzwischen keine MinTemp-Eintraege mehr).
     """
     from harness import Simulation
+    from json_config import WPSteuerungConfig
 
-    sz = umgebung.SZENARIEN["winter_wenig_pv"]
-    sz = type(sz)(**{**sz.__dict__, "tage": 1})
-    sim = Simulation(sz, parameter=None, lernpfad=None,
-                     config_patch={
-                         "mindest_temp": {"__eintraege__": {"Abend-Mitte": {
-                             "nachtsperre_ueberschreiben": True}}},
-                         "sicherheit": {"start_vorhersage_aktiv": False},
-                     })
-    eintraege = {e.name: e for e in sim.priority_config.mindest_temp.eintraege}
+    cfg = WPSteuerungConfig()  # Defaults enthalten "Abend-Mitte"
+    Simulation._patch_eintraege(
+        cfg.mindest_temp, {"Abend-Mitte": {"nachtsperre_ueberschreiben": True}})
+    eintraege = {e.name: e for e in cfg.mindest_temp.eintraege}
     assert eintraege["Abend-Mitte"].nachtsperre_ueberschreiben is True
-    assert sim.priority_config.sicherheit.start_vorhersage_aktiv is False
 
 
 def test_zielkonflikt_varianten_sind_vorhanden():
