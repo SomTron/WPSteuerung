@@ -153,12 +153,15 @@ def serve_chart_map():
     """Source-Map zu Chart.js.
 
     Die ausgelieferte chart.umd.min.js enthaelt einen
-    ``//# sourceMappingURL=chart.umd.js.map``-Hinweis. Fehlt die Map, meldet
-    der Browser einen 404 in den Devtools. Da die Map nicht im Repo liegt,
-    wird hier 204 (No Content) geliefert - kein 404, kein Fehler.
+    ``//# sourceMappingURL=chart.umd.js.map``-Hinweis. Der Browser PARST die
+    Antwort als JSON - ein leerer 204-Body erzeugt daher einen
+    "JSON.parse: unexpected end of data"-Fehler. Da die echte Map nicht im
+    Repo liegt, wird eine GUELTIGE minimale (leere) Source-Map als JSON
+    geliefert: kein 404, kein Parse-Fehler.
     """
     vendor_dir = os.path.join(api._webapp_dir, "vendor")
     path = os.path.join(vendor_dir, "chart.umd.js.map")
     if os.path.isfile(path):
         return FileResponse(path, media_type="application/json")
-    return Response(status_code=204)
+    leer = '{"version":3,"sources":[],"names":[],"mappings":""}'
+    return Response(content=leer, media_type="application/json", status_code=200)

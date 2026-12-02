@@ -127,15 +127,19 @@ def test_favicon_und_chart_source_map():
     assert antwort.media_type == "image/png"
     assert os.path.isfile(antwort.path)
 
-    # Source-Map (nicht vorhanden -> 204)
+    # Source-Map (nicht vorhanden -> gueltige minimale JSON-Map, 200)
     assert "/vendor/chart.umd.js.map" in vorhandene, "Source-Map-Route fehlt"
     karte = vorhandene["/vendor/chart.umd.js.map"]
     assert {"GET", "HEAD"} <= set(karte.methods)
     endpoints = _endpunkte_fuer("/vendor/chart.umd.js.map")
     assert [getattr(e, "__name__", "?") for e in endpoints] == ["serve_chart_map"]
     antwort = endpoints[0]()
-    assert antwort.status_code == 204, (
-        f"Source-Map ohne Datei liefert {antwort.status_code} - erwartet 204")
+    assert antwort.status_code == 200, (
+        f"Source-Map ohne Datei liefert {antwort.status_code} - erwartet 200")
+    import json as _json
+    karte_json = _json.loads(antwort.body)
+    assert karte_json.get("version") == 3, "keine gueltige Source-Map"
+    assert antwort.media_type == "application/json"
 
 
 def test_favicon_und_source_map_vom_rate_limit_ausgenommen():
