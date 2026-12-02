@@ -343,7 +343,12 @@ def _mittagstief_stunden(
         schwelle_w = max(schwelle_w, median * relativ_faktor)
 
     stunden = []
-    h = int(current_time) + 1
+    h = int(current_time)
+    # #3: Ist ``current_time`` exakt auf der Stunde (z. B. 08:00), zaehlt die
+    # aktuelle Stunde mit (sie liegt voll vor uns). Nur bei teil-verstrichener
+    # Stunde (08:30) wird sie zugunsten der naechsten uebersprungen.
+    if current_time != h:
+        h += 1
     while h < ziel_uhr and (h - current_time) <= 10.0:
         # BUGFIX (21.10.2026): Der Lookup muss beide Key-Typen
         # akzeptieren. Die Lernengine liefert int-Keys (get_surplus_
@@ -418,6 +423,12 @@ def _uhr_text(stunde: float) -> str:
     return f"{gesamt // 60}:{gesamt % 60:02d}"
 
 
+#: Cache fuer die Vorwaertssimulation (#2): wird pro 10-s-Zyklus je Etappe
+#: aufgerufen, obwohl sich die Temperaturen meist kaum aendern. Key auf die
+#: gerundeten Temperaturen + Etappen-Parameter; bei Ueberlauf wird geleert.
+_ETAPPEN_CACHE: dict = {}
+
+
 def _etappen_heizzeit_h(
     temp_dict: Dict[str, Optional[float]],
     etappe: object,
@@ -438,6 +449,9 @@ def _etappen_heizzeit_h(
     steigt er mit 3,75 K/h, bei delta > 8 K FAELLT er (-1,25 K/h), waehrend
     ``unten`` mit 17-21 K/h hochgeht. Eine Konstante liegt damit je nach
     Situation um Faktor 2-3 daneben und verschiebt den Start um Stunden.
+
+    #2: Das Ergebnis wird gecacht (gerundete Temperaturen + Parameter), weil
+    die Simulation sonst alle 10 s je Etappe neu laeuft.
     """
     try:
         from thermal_modell import Speicher, SpeicherParameter
@@ -455,22 +469,41 @@ def _etappen_heizzeit_h(
     feld = getattr(etappe, "temperaturfuehler", "unten")
     ziel = float(getattr(etappe, "solltemperatur_c", 42.0))
 
-    speicher = Speicher(parameter, start_unten=unten, start_mitte=mitte, start_oben=oben)  # type: ignore[arg-type]
-    if feld not in speicher.temperaturen:
+    if feld not in ("unten", "mitte", "oben"):
         return None
-    if speicher.temperaturen[feld] >= ziel:
-        return (0.0, True)
 
-    minuten = 0.0
-    while minuten < max_h * 60.0:
-        speicher.schritt(schritt_min * 60.0, kompressor_ein=True)
-        minuten += schritt_min
-        if speicher.temperaturen[feld] >= ziel:
-            return (minuten / 60.0, True)
-        if speicher.temperaturen["oben"] >= boiler_max_c:
-            # Boiler-Max erreicht: die reale WP schaltet ab, mehr geht nicht.
-            return (minuten / 60.0, False)
-    return (max_h, False)
+    # #2: Cache-Key. Temperaturen auf 0,1 K gerundet - der 10-s-Takt aendert
+    # sie oft nicht, dann trifft der Cache und die Simulation entfaellt.
+    schluessel = (
+        round(unten, 1), round(mitte, 1), round(oben, 1),
+        feld, round(ziel, 1), round(float(boiler_max_c), 1),
+        int(schritt_min), float(max_h),
+    )
+    zwischen = _ETAPPEN_CACHE.get(schluessel)
+    if zwischen is not None:
+        return zwischen
+
+    speicher = Speicher(parameter, start_unten=unten, start_mitte=mitte, start_oben=oben)  # type: ignore[arg-type]
+    if speicher.temperaturen[feld] >= ziel:
+        ergebnis: Tuple[float, bool] = (0.0, True)
+    else:
+        minuten = 0.0
+        ergebnis = (float(max_h), False)
+        while minuten < max_h * 60.0:
+            speicher.schritt(schritt_min * 60.0, kompressor_ein=True)
+            minuten += schritt_min
+            if speicher.temperaturen[feld] >= ziel:
+                ergebnis = (minuten / 60.0, True)
+                break
+            if speicher.temperaturen["oben"] >= boiler_max_c:
+                # Boiler-Max erreicht: die reale WP schaltet ab, mehr geht nicht.
+                ergebnis = (minuten / 60.0, False)
+                break
+
+    if len(_ETAPPEN_CACHE) > 2048:
+        _ETAPPEN_CACHE.clear()
+    _ETAPPEN_CACHE[schluessel] = ergebnis
+    return ergebnis
 
 
 def _etappen_plan(
@@ -552,13 +585,13 @@ def _etappen_plan(
             # "Start 10:15", gestartet wurde aber um 08:00 - weil die Regel
             # mit Aufschlag rechnet. Die angezeigte Startzeit war damit nicht
             # die geplante.
-            "start_uhr": round(ziel - stunden - dip_aufschlag, 2),
+            "start_uhr": round(max(0.0, min(24.0, ziel - stunden - dip_aufschlag)), 2),
             # Letzter moeglicher Start fuer DIESE Etappe (Ziel - Heizzeit -
             # Aufschlag - Spaetstart-Puffer). Bewusst je Etappe und mit
             # demselben Aufschlag wie oben, damit "geplant" und "spaetestens"
             # zueinander passen.
             "spaetester_start_uhr": round(
-                ziel - stunden - dip_aufschlag - spaetstart_puffer, 2),
+                max(0.0, min(24.0, ziel - stunden - dip_aufschlag - spaetstart_puffer)), 2),
             "solltemperatur_c": float(getattr(etappe, "solltemperatur_c", 42.0)),
             "temperaturfuehler": getattr(etappe, "temperaturfuehler", "unten"),
             "hours_needed": round(stunden, 2),
@@ -577,8 +610,16 @@ def _etappen_plan(
     if not plan:
         return (None, None, None, [])
 
-    offen = [e for e in plan if e["hours_needed"] > 0.0]
+    # #1: Nur ERREICHBARE Etappen mit Heizbedarf konkurrieren um "dringendste".
+    # Eine unerreichbare Etappe (Boiler-Max erreicht, Ziel nie erreichbar) darf
+    # keinen nutzlosen Fruehstart ausloesen - sie bleibt im Plan (erreichbar=
+    # False) fuer die Anzeige, wird aber nicht zur Entscheidung herangezogen.
+    offen = [e for e in plan
+             if e["hours_needed"] > 0.0 and e.get("erreichbar", True)]
     if not offen:
+        # Keine erreichbare Etappe offen: entweder alle Ziele erreicht, oder
+        # nur unerreichbare (Boiler-Max). In beiden Faellen kein erzwungener
+        # Start (hours_needed = 0.0 -> "Ziel erreicht"/"nichts zu tun").
         letzte = max(plan, key=lambda e: e["ziel_uhr"])
         return (letzte["ziel_uhr"], letzte["solltemperatur_c"], 0.0, plan)
     # Dringendste = kleinster Restpuffer; bei Gleichstand die fruehere Zielzeit.

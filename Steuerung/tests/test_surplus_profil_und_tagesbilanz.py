@@ -160,10 +160,11 @@ class TestVerbrauchsprofilUndMittagstief:
         tief, label = _mittagstief_stunden(8.0, 12.0, profil, schwelle_w=800.0)
         assert tief == 0.0, f"{tief} Tiefstunden bei konstanter Grundlast ({label})"
         # Mit abgeschalteter relativer Pruefung waere es die alte (falsche) Zahl.
+        # #3: current_time exakt 08:00 -> Stunde 8 zaehlt jetzt mit (4 statt 3).
         alt, _ = _mittagstief_stunden(
             8.0, 12.0, profil, schwelle_w=800.0, relativ_faktor=0.0
         )
-        assert alt == 3.0
+        assert alt == 4.0
 
     def test_echte_verbrauchsspitze_bleibt_tief(self, tmp_path):
         """Kochen (3000 W) bei 900 W Grundlast bleibt ein Tief."""
