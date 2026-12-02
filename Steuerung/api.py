@@ -318,11 +318,13 @@ app = FastAPI(
 # during installation", 17.10.2026).
 _APP_SHELL_PATHS = {
     "/", "/index.html", "/service-worker.js", "/manifest.json",
-    "/icon-192.png", "/icon-512.png",
+    "/icon-192.png", "/icon-512.png", "/favicon.ico",
     # CSS/JS der WebApp (aus index.html ausgelagert). Gehoeren zur Huelle und
     # werden bei jeder Installation nachgeladen - ein 429 wuerde die
     # Installation/Anzeige beschädigen (siehe Service-Worker-Hinweis oben).
     "/app.css", "/app.js",
+    # Source-Map zu Chart.js (kein 404 in den Devtools).
+    "/vendor/chart.umd.js.map",
 }
 # Die Huelle wird praktisch nie limitiert. Sie bekommt einen eigenen
 # Limit-Tier, damit sie sich das Kontingent nicht mit /status teilt.
@@ -1785,7 +1787,9 @@ from api_shell import (  # noqa: E402, F401
     serve_app_css,
     serve_app_js,
     serve_chart_js,
+    serve_chart_map,
     serve_chart_zoom_js,
+    serve_favicon,
     serve_icon_192,
     serve_icon_512,
     serve_index,

@@ -10,7 +10,7 @@ wirksam.
 import os
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 import api
 
@@ -100,6 +100,12 @@ def serve_app_js():
     return _serve_app_shell("app.js")
 
 
+@router.api_route("/favicon.ico", methods=["GET", "HEAD"])
+def serve_favicon():
+    """Browser fragt /favicon.ico - wir liefern das 192-px-Icon (als PNG)."""
+    return _serve_app_shell("icon-192.png")
+
+
 # --- Lokale Fremd-Bibliotheken (Chart.js + Zoom-Plugin) --------------------
 #
 # index.html laedt Chart.js und das Zoom-Plugin ueber "vendor/..." aus dem
@@ -140,3 +146,19 @@ def serve_chart_js():
 def serve_chart_zoom_js():
     """chartjs-plugin-zoom lokal - ohne CDN-Abhaengigkeit."""
     return _serve_vendor("chartjs-plugin-zoom.min.js")
+
+
+@router.api_route("/vendor/chart.umd.js.map", methods=["GET", "HEAD"])
+def serve_chart_map():
+    """Source-Map zu Chart.js.
+
+    Die ausgelieferte chart.umd.min.js enthaelt einen
+    ``//# sourceMappingURL=chart.umd.js.map``-Hinweis. Fehlt die Map, meldet
+    der Browser einen 404 in den Devtools. Da die Map nicht im Repo liegt,
+    wird hier 204 (No Content) geliefert - kein 404, kein Fehler.
+    """
+    vendor_dir = os.path.join(api._webapp_dir, "vendor")
+    path = os.path.join(vendor_dir, "chart.umd.js.map")
+    if os.path.isfile(path):
+        return FileResponse(path, media_type="application/json")
+    return Response(status_code=204)

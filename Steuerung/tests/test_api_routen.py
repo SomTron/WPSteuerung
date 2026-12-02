@@ -108,6 +108,46 @@ def test_app_shell_404_bei_fehlender_datei(monkeypatch, tmp_path):
     assert exc.value.status_code == 404
 
 
+def test_favicon_und_chart_source_map():
+    """Kein 404 mehr fuer /favicon.ico und die Chart-Source-Map.
+
+    /favicon.ico liefert das 192-px-Icon (PNG). Die Source-Map
+    chart.umd.js.map liegt nicht im Repo -> 204 (No Content), damit die
+    Devtools keinen 404 melden.
+    """
+    vorhandene = {getattr(route, "path", ""): route for route in api.app.routes}
+
+    # Favicon
+    assert "/favicon.ico" in vorhandene, "Route /favicon.ico fehlt (404)"
+    fav = vorhandene["/favicon.ico"]
+    assert {"GET", "HEAD"} <= set(fav.methods)
+    endpoints = _endpunkte_fuer("/favicon.ico")
+    assert [getattr(e, "__name__", "?") for e in endpoints] == ["serve_favicon"]
+    antwort = endpoints[0]()
+    assert antwort.media_type == "image/png"
+    assert os.path.isfile(antwort.path)
+
+    # Source-Map (nicht vorhanden -> 204)
+    assert "/vendor/chart.umd.js.map" in vorhandene, "Source-Map-Route fehlt"
+    karte = vorhandene["/vendor/chart.umd.js.map"]
+    assert {"GET", "HEAD"} <= set(karte.methods)
+    endpoints = _endpunkte_fuer("/vendor/chart.umd.js.map")
+    assert [getattr(e, "__name__", "?") for e in endpoints] == ["serve_chart_map"]
+    antwort = endpoints[0]()
+    assert antwort.status_code == 204, (
+        f"Source-Map ohne Datei liefert {antwort.status_code} - erwartet 204")
+
+
+def test_favicon_und_source_map_vom_rate_limit_ausgenommen():
+    """Ein 429 auf Favicon/Source-Map waere unnötiger Fehler-Lärm."""
+    from api import RateLimitMiddleware
+
+    middleware = RateLimitMiddleware(app=api.app, limiter=api.app.state.limiter)
+    assert middleware._get_limit_for_path("/favicon.ico") == api._APP_SHELL_LIMIT
+    assert middleware._get_limit_for_path(
+        "/vendor/chart.umd.js.map") == api._APP_SHELL_LIMIT
+
+
 def test_pwa_huelle_liegt_an_der_wurzel():
     """Regression (17.10.2026): Die PWA-Huelle lag nur unter /static.
 
