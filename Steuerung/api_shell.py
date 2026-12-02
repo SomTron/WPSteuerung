@@ -28,6 +28,11 @@ _APP_SHELL_FILES = {
     "manifest.json": "application/manifest+json",
     "icon-192.png": "image/png",
     "icon-512.png": "image/png",
+    # CSS/JS der WebApp (aus index.html ausgelagert). Ohne diese Routen
+    # lieferte /app.css und /app.js ein 404 - die Seite blieb unformatiert
+    # bzw. leer (genau der Befund: "GET /app.js 404").
+    "app.css": "text/css",
+    "app.js": "application/javascript",
 }
 
 
@@ -81,6 +86,18 @@ def serve_icon_192():
 def serve_icon_512():
     """PWA-Icon 512x512."""
     return _serve_app_shell("icon-512.png")
+
+
+@router.api_route("/app.css", methods=["GET", "HEAD"])
+def serve_app_css():
+    """Stylesheet der WebApp (aus index.html ausgelagert)."""
+    return _serve_app_shell("app.css")
+
+
+@router.api_route("/app.js", methods=["GET", "HEAD"])
+def serve_app_js():
+    """JavaScript der WebApp (aus index.html ausgelagert)."""
+    return _serve_app_shell("app.js")
 
 
 # --- Lokale Fremd-Bibliotheken (Chart.js + Zoom-Plugin) --------------------

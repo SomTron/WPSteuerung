@@ -64,10 +64,48 @@ def test_stale_helper_behandelt_fehler_fail_safe():
 def test_wichtige_routen_vorhanden():
     """Smoke-Check: Alle vom Webapp benoetigten Routen existieren."""
     pfade = {"/", "/index.html", "/status", "/history", "/history/regeln",
-             "/config", "/control", "/service-worker.js", "/manifest.json"}
+             "/config", "/control", "/service-worker.js", "/manifest.json",
+             "/app.css", "/app.js"}
     vorhandene = {getattr(route, "path", "") for route in api.app.routes}
     for p in pfade:
         assert p in vorhandene, f"Route {p} fehlt"
+
+
+def test_app_css_js_werden_ausgeliefert():
+    """Regression: /app.css und /app.js lieferten 404 - die Seite blieb leer.
+
+    index.html lag die Huelle an der Wurzel, aber die ausgelagerten Dateien
+    app.css/app.js hatten KEINE Route. Der Browser meldete
+    "GET /app.js 404" und "GET /app.css 404", die WebApp blieb unformatiert
+    bzw. ganz leer. Beide Routen muessen existieren, GET/HEAD erlauben und
+    auf eine vorhandene Datei zeigen.
+    """
+    erwartet = {
+        "/app.css": ("serve_app_css", "text/css"),
+        "/app.js": ("serve_app_js", "application/javascript"),
+    }
+    vorhandene = {getattr(route, "path", ""): route for route in api.app.routes}
+    for pfad, (name, mime) in erwartet.items():
+        assert pfad in vorhandene, f"Route {pfad} fehlt (404 im Browser)"
+        route = vorhandene[pfad]
+        assert {"GET", "HEAD"} <= set(route.methods), (
+            f"{pfad} erlaubt nur {sorted(route.methods)}")
+        endpoints = _endpunkte_fuer(pfad)
+        assert [getattr(e, "__name__", "?") for e in endpoints] == [name]
+        antwort = endpoints[0]()
+        assert antwort.media_type == mime, (
+            f"{pfad} wird als {antwort.media_type} ausgeliefert - erwartet {mime}")
+        assert os.path.isfile(antwort.path), f"{pfad} verweist auf eine fehlende Datei"
+
+
+def test_app_shell_404_bei_fehlender_datei(monkeypatch, tmp_path):
+    """Fehlt app.js in webapp/, muss /app.js ein 404 liefern (kein 500)."""
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(api, "_webapp_dir", str(tmp_path))
+    with pytest.raises(HTTPException) as exc:
+        api.serve_app_js()
+    assert exc.value.status_code == 404
 
 
 def test_pwa_huelle_liegt_an_der_wurzel():

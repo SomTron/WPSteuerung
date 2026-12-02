@@ -1782,6 +1782,8 @@ def get_history(hours: int = Query(default=24, ge=1, le=168)):
 # zu - deshalb steht der Import bewusst hier am Ende (nach `app`, `_webapp_dir`).
 from api_shell import (  # noqa: E402, F401
     router as _shell_router,
+    serve_app_css,
+    serve_app_js,
     serve_chart_js,
     serve_chart_zoom_js,
     serve_icon_192,
