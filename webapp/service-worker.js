@@ -28,10 +28,9 @@
 // waehrend die Regel schon "ZU SPAET" meldet.
 // v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
 // unter der Temperaturkarte - die Huelle muss neu geladen werden.
-const CACHE_NAME = 'wp-webapp-shell-v31';
-// v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
-// NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
-// FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.
+const CACHE_NAME = 'wp-webapp-shell-v30';
+// v30 (02.12.2026): Start-Korrektur (adaptiv/EWMA) wird im Lernstand-Paket
+// angezeigt (je Tagtyp+Etappe) - Huelle neu laden, sonst fehlt die Zeile.
 const APP_SHELL = [
     './',
     './index.html',
