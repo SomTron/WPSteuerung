@@ -16,7 +16,7 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | **Strom-Priorität: PV direkt > Batterie > Netz** | PV-Regeln + AdaptivePV reagieren auf echte Netzeinspeisung; Batterie-Regel nutzt nur SOC-Überschuss ohne Netzkauf; sonst läuft nichts |
 | **Boiler als PV-Buffer** | Bei Überschuss heizen bis 48 °C; bei schlechter Prognose morgen → heute vorheizen; bei guter Prognose → heute sparen |
 | **Dauer-Sonne → Buffer nicht voll laden** | Sommermodus senkt nach 3 guten Tagen den Abweichungs-Soll (−3 K) und die PV-Abschaltpunkte (−2 K → 46 °C statt 48 °C) |
-| **Komfort-Garantien** | MinTemp-Garantien (Prio 65): **Mitte mittags ≥ 42 °C** (9–16 Uhr) und **Mitte abends ≥ 42 °C** (17–22 Uhr) zum Duschen – Vorheizen bis zum Nachtsperren-Beginn (19 Uhr), danach kein Nacht-Heizen mehr |
+| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Ziel 12:00) und CalcStart-Abend (Fühler unten, Ziel gelernt ~18:11) heizen bei Bedarf **auch aus dem Netz** (Netz-Fallback) und sind von der Start-Antizipation ausgenommen. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
 
 ---
 
@@ -32,7 +32,7 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | 78 | **AdaptivePV** | Exklusive PV-Schwelle, sobald Forecast vorhanden | `adaptive_pv` |
 | 78 | PV_unten / PV_mitte | PV-Backup bei fehlendem Forecast (500/700 W). **Derzeit praktisch ruhend**: seit AdaptivePV (Sep. 2026) greift es nur noch, wenn keine Prognose vorliegt | `pv_regeln[]` |
 | 75 | **Batterie** | Heizen aus voller Hausbatterie ohne Netzbezug. **Derzeit `aktiv=false`** – den Batterie-Pfad deckt das Quellen-Gate der Abweichungs-Regel ab (SOC ≥ 90 % ohne Netzkauf) | `batterie` |
-| 65 | **MinTemp-\*** | Mindest-Temperatur-Garantien pro Fühler+Zeitfenster | `mindest_temp` |
+| 65 | **MinTemp-\*** | Mindest-Temperatur-Garantien pro Fühler+Zeitfenster. **Derzeit ohne Einträge** (Abend-Garantie via CalcStart-Abend, P82) | `mindest_temp` |
 | 60 | Komfort | PV-Komfort ≤ 38 °C mit etwas PV (nur PV); Notfall liegt bei Prio 110. **Derzeit `aktiv=false`** – den Komfort-Boden decken die MinTemp-Garantien (42 °C) | `komfort` |
 | 57 | Forecast | Morgen schlecht → heute vorheizen; morgen gut → sparen | `forecast` |
 | 53 | Zeitfenster | Zeitfenster 16–17 Uhr mit min. 410 W PV. **Derzeit `aktiv=false`** (von AdaptivePV abgelöst) | `zeitfenster` |
@@ -271,8 +271,10 @@ Nutzerentscheidung: **„der Abendkomfort geht vor"**.
 
 * Neues Config-Feld `sicherheit.start_vorhersage_ausnahme_regeln`
   (Liste von Regelnamen, Standard: leer = unverändertes Verhalten).
-* Die Projektkonfiguration trägt `["MinTemp-Mittag-Mitte",
-  "MinTemp-Abend-Mitte"]`.
+* Die Projektkonfiguration trägt `["CalcStart-Mittag",
+  "CalcStart-Abend", "Notfallschutz"]` – die CalcStart-Regeln sind
+  jetzt die Garantie (Abendkomfort) und dürfen nicht von der
+  Start-Antizipation blockiert werden.
 * Die Nachtsperre bleibt **unverändert** (19–8 Uhr). Die Abendgarantie
   feuert ohnehin um 17:36–18:47 Uhr, also innerhalb des erlaubten
   Fensters – ein verlängertes Garantiefenster bis 22 Uhr bringt

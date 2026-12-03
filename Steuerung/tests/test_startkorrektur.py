@@ -643,6 +643,22 @@ class TestMittagNetzFallback:
         assert "PV" in erg.grund, erg.grund
 
 
+class TestCalcStartAntizipationAusnahme:
+    """Manifest-Optimum: CalcStart (Abendkomfort) ist von der Start-Antizipation ausgenommen."""
+
+    def test_deployment_config_nimmt_calcstart_aus(self):
+        import json
+        import os
+        pfad = os.path.join(os.path.dirname(__file__), "..", "wp_steuerung_parameter.json")
+        with open(pfad, encoding="utf-8") as f:
+            daten = json.load(f)
+        ausnahme = daten["sicherheit"].get("start_vorhersage_ausnahme_regeln", [])
+        assert "CalcStart-Abend" in ausnahme, (
+            "CalcStart-Abend (Abend-Garantie) muss von der Start-Antizipation ausgenommen sein")
+        assert "CalcStart-Mittag" in ausnahme, (
+            "CalcStart-Mittag muss von der Start-Antizipation ausgenommen sein")
+
+
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v"])
