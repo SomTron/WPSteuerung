@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from learning_engine import LearningEngine
-from json_config import CalculatedStartConfig
+from json_config import CalculatedStartConfig, CalcEtappeConfig
 from priority_control import evaluate_calculated_start
 
 # 12.10.2026 = Montag (siehe test_zapfmenge_vorhaltung). Daraus:
@@ -594,6 +594,53 @@ class TestNachZielzeit:
         assert r.regel_dict is not None, "Nach Zielzeit liefert kein Regel-Dict"
         assert r.regel_dict.get("nach_zielzeit") is True
         assert r.regel_dict.get("start_korrektur_min") == pytest.approx(12.0)
+
+
+class TestMittagNetzFallback:
+    """CalcStart-Mittag (Fühler mitte) darf wie Abend aus dem Netz heizen."""
+
+    @staticmethod
+    def _cfg(netz=True):
+        return CalculatedStartConfig(
+            aktiv=True, prioritaet=82, solltemperatur_c=42.0, target_uhr=17,
+            tmax_c=48.0, netz_fallback_erlaubt=netz, netz_fallback_ab_uhr=0,
+            etappen=[CalcEtappeConfig(name="Mittag", ziel_uhr=12.0,
+                                      solltemperatur_c=40.0,
+                                      temperaturfuehler="mitte", puffer_h=0.5)],
+        )
+
+    @staticmethod
+    def _ruf(netz, feedin, soc, pv_acpower):
+        return evaluate_calculated_start(
+            CalculatedStartConfig(
+                aktiv=True, prioritaet=82, solltemperatur_c=42.0, target_uhr=17,
+                tmax_c=48.0, netz_fallback_erlaubt=netz, netz_fallback_ab_uhr=0,
+                etappen=[CalcEtappeConfig(name="Mittag", ziel_uhr=12.0,
+                                          solltemperatur_c=40.0,
+                                          temperaturfuehler="mitte", puffer_h=0.5)],
+            ),
+            {"unten": 40.0, "mittig": 38.0, "oben": 45.0},
+            11, 0,  # 11:00 -> Restpuffer 0,5 h <= 0,5 h -> SPAETEST-START
+            learned_heating_rate_unten=3.0, learned_heating_rate_gesamt=2.0,
+            learned_target_hour=17.0,
+            feedin_watt=feedin, soc=soc, pv_acpower=pv_acpower,
+            battery_power=0.0, fc_ratio=1.0, surplus_profile=None,
+        )
+
+    def test_mittag_ohne_pv_heizt_aus_netz(self):
+        erg = self._ruf(netz=True, feedin=0.0, soc=10.0, pv_acpower=0.0)
+        assert erg.einschalten is True, erg.grund
+        assert "SPAETEST-START" in erg.grund, erg.grund
+
+    def test_mittag_ohne_netzfallback_wartet(self):
+        # Gegenprobe: ohne Netz-Fallback wird auf PV/Batterie gewartet.
+        erg = self._ruf(netz=False, feedin=0.0, soc=10.0, pv_acpower=0.0)
+        assert erg.einschalten is not True, erg.grund
+
+    def test_mittag_mit_pv_heizt_aus_pv(self):
+        erg = self._ruf(netz=True, feedin=4000.0, soc=95.0, pv_acpower=5000.0)
+        assert erg.einschalten is True, erg.grund
+        assert "PV" in erg.grund, erg.grund
 
 
 if __name__ == "__main__":
