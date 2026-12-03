@@ -141,6 +141,7 @@
     "tmax_c": 48,
     "netz_solltemperatur_c": 0,
     "netz_fallback_erlaubt": true,
+    "netz_fallback_ab_uhr": 0,
     "netz_einschalten_ab_k": 1.0,
     "notfall_mindestdefizit_k": 1.0,
     "mittagstief_relativ_faktor": 1.4,
