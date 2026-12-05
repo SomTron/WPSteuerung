@@ -10,7 +10,13 @@ def _infer_reason_code(name: str, enabled: bool, action: Optional[bool], reason:
         return "nachtsperre"
     if "sensor" in text and ("fehlt" in text or "nicht verfuegbar" in text or "invalid" in text):
         return "sensor_unavailable"
-    if "stale" in text or "veraltet" in text:
+    # "veraltet" darf nur dann ein Stale-Code sein, wenn die Regel selbst
+    # pausiert ist. Bei CalcStart steht das Wort in der QUELENBEGRUENDUNG
+    # (PV wird verworfen), waehrend die Garantie ganz normal EIN entscheidet.
+    if (
+        ("stale" in text or "veraltet" in text)
+        and (not enabled or action is None)
+    ):
         return "data_stale"
     if action is None:
         if "legionellen" in name.lower() and ("warte" in text or "quelle" in text):

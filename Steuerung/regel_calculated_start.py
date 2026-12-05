@@ -54,6 +54,8 @@ def evaluate_calculated_start(
     start_korrektur_min: float = 0.0,
     # #2: Monat fuer die saisonale Modellwahl der Etappenrechnung.
     now_month: Optional[int] = None,
+    # Netz-Fallback pro Etappe; None = globaler Config-Wert.
+    netz_fallback_ab_uhr_override: Optional[int] = None,
 ) -> RegelErgebnis:
     """
     Berechnete-Startzeit-Regel: Schaltet rechtzeitig vor der Zielzeit ein.
@@ -103,9 +105,14 @@ def evaluate_calculated_start(
     temp_mitte = _parse_sensor(temp_dict, "mitte")
     temp_oben = _parse_sensor(temp_dict, "oben")
 
-    if temp_unten is None or temp_mitte is None:
+    # Der untere Fuehler ist der Referenzpunkt der Zapf-Garantie und zwingend
+    # erforderlich. `mittig`/`oben` sind optional: Fällt einer aus, entfaellt
+    # nur die Vorwaertssimulation des Speichers; die Regel rechnet dann mit
+    # den verbleibenden Fuehlern und gelernten Raten weiter. Das verhindert,
+    # dass ein einzelner Sensorausfall die gesamte Komfort-Garantie deaktiviert.
+    if temp_unten is None:
         result.aktiv = False
-        result.grund = "Sensoren nicht verfuegbar"
+        result.grund = "Sensor 'unten' nicht verfuegbar"
         return result
 
     # Bereits erreicht? Nur unteren Fuehler pruefen (kaltester Punkt im Boiler)
@@ -120,6 +127,19 @@ def evaluate_calculated_start(
 
     # Aktuelle Zeit
     current_time = now_hour + now_minute / 60.0
+
+    # Netz-Fallback-Stunde EINMAL bestimmen: Etappen-Override schlaegt den
+    # globalen Wert. Der globale Default bleibt 12, damit ein fehlender
+    # Etappenwert nicht ungewollt ab 0 Uhr Netzstrom freigibt.
+    try:
+        netzfallback_ab_uhr = int(
+            netz_fallback_ab_uhr_override
+            if netz_fallback_ab_uhr_override is not None
+            else getattr(calc_cfg, "netz_fallback_ab_uhr", 12)
+        )
+    except (TypeError, ValueError):
+        netzfallback_ab_uhr = 12
+    netzfallback_ab_uhr = max(0, min(23, netzfallback_ab_uhr))
 
     # BEFUND 04.10.2026: Die Zielzeit wird ZWEIMAL bestimmt, und die beiden
     # Stellen unterschieden sich:
@@ -268,9 +288,13 @@ def evaluate_calculated_start(
 
     # Temperaturdifferenz berechnen
     diff_unten = max(0, soll_effektiv_c - temp_unten)
-    diff_mitte = max(0, soll_effektiv_c - temp_mitte)
+    # Fehlende optionale Fuehler zahlen mit 0 K - die Berechnung laeuft mit den
+    # verbleibenden Messpunkten weiter, statt die ganze Regel abzuschalten.
+    diff_mitte = (
+        max(0, soll_effektiv_c - temp_mitte) if temp_mitte is not None else 0.0
+    )
     diff_oben = (
-        max(0, soll_effektiv_c - temp_oben) if temp_oben is not None else 0
+        max(0, soll_effektiv_c - temp_oben) if temp_oben is not None else 0.0
     )
     diff_gesamt = diff_unten + diff_mitte + diff_oben
 
@@ -489,10 +513,9 @@ def evaluate_calculated_start(
     if not quelle_ok and netz_soll > 0.0:
         min_defizit = float(getattr(calc_cfg, "netz_einschalten_ab_k", 1.0))
         # Bedarf NUR fuer das reduzierte Ziel (unten bzw. mitte, der kältere zählt).
-        std_n = max(
-            max(0.0, netz_soll - float(temp_unten)),
-            max(0.0, netz_soll - float(temp_mitte)),
-        )
+        std_n = max(0.0, netz_soll - float(temp_unten))
+        if temp_mitte is not None:
+            std_n = max(std_n, netz_soll - float(temp_mitte))
         stunden_n = std_n / max(heizrate_unten, 0.1)
         if std_n < min_defizit:
             # Reduzierter Soll praktisch erreicht: Netzstrom für <1 K lohnt nicht.
@@ -549,7 +572,7 @@ def evaluate_calculated_start(
         notfall_grenze = float(getattr(calc_cfg, "notfall_unten_c", 32.0))
         netzfallback_ok = (
             bool(getattr(calc_cfg, "netz_fallback_erlaubt", False))
-            and now_hour >= int(getattr(calc_cfg, "netz_fallback_ab_uhr", 12))
+            and now_hour >= netzfallback_ab_uhr
         )
         if not quelle_ok and not netzfallback_ok and temp_unten > notfall_grenze:
             result.einschalten = None
@@ -602,7 +625,7 @@ def evaluate_calculated_start(
         # freigegeben; sonst wartet die Regel auf PV/Batterie.
         netzfallback_ok = (
             bool(getattr(calc_cfg, "netz_fallback_erlaubt", False))
-            and now_hour >= int(getattr(calc_cfg, "netz_fallback_ab_uhr", 12))
+            and now_hour >= netzfallback_ab_uhr
         )
         if not quelle_ok and not netzfallback_ok:
             result.einschalten = None

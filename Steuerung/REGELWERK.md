@@ -13,10 +13,10 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 |---|---|
 | **Nie wärmer als 48 °C (normal) / 65 °C (Legionellen)** | `sicherheit.max_temp_c = 48` im Normalbetrieb; während Legionellenprophylaxe temporär auf `legionellen_max_temp_c = 65` angehoben |
 | **Nachts so wenig wie möglich laufen** | Nachtsperre 19–8 Uhr: keine Einschaltungen außer expliziten Garantien |
-| **Strom-Priorität: PV direkt > Batterie > Netz** | PV-Regeln + AdaptivePV reagieren auf echte Netzeinspeisung; Batterie-Regel nutzt nur SOC-Überschuss ohne Netzkauf; sonst läuft nichts |
+| **Strom-Priorität: PV direkt > Batterie > Netz** | PV-Regeln + AdaptivePV reagieren auf echte Netzeinspeisung; Batterie-Regel nutzt nur SOC-Überschuss ohne Netzkauf; Netzstrom nur für die expliziten CalcStart-Komfortgarantien nach etappenweiser Freigabestunde |
 | **Boiler als PV-Buffer** | Bei Überschuss heizen bis 48 °C; bei schlechter Prognose morgen → heute vorheizen; bei guter Prognose → heute sparen |
 | **Dauer-Sonne → Buffer nicht voll laden** | Sommermodus senkt nach 3 guten Tagen den Abweichungs-Soll (−3 K) und die PV-Abschaltpunkte (−2 K → 46 °C statt 48 °C) |
-| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Ziel 12:00) und CalcStart-Abend (Fühler unten, Ziel gelernt ~18:11) heizen bei Bedarf **auch aus dem Netz** (Netz-Fallback) und sind von der Start-Antizipation ausgenommen. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
+| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Ziel 12:00, Netz ab 10:00) und CalcStart-Abend (Fühler unten, Ziel gelernt ~18:11, Netz ab 16:00) heizen bei Bedarf **auch aus dem Netz** und sind von der Start-Antizipation ausgenommen. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
 
 ---
 
@@ -28,12 +28,12 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | 100 | Wochenende | Wochenend-Vorheizen ab `fruehestens_uhr` (9 Uhr). **Blockt auch den Legionellen-Start** vor 9 Uhr – die Fahrt wird ab 9 Uhr nachgeholt (`test_legionellen_mode.py`) | `wochenende` |
 | 90 | Legionellen | Legionellenprophylaxe 1×/Woche (Ziel 60 °C, Limit 65 °C); **temporär hebt Boiler-Limit von 48 auf 65 °C** | `legionellen` |
 | 85 | **Einspeisung** | PV-Shaping am Netzlimit (7500 W) – gratis Strom nutzen | `einspeisung` |
-| 82 | CalcStart | Berechneter Start für gelernte Zapf-Zeit (17:00) | `calculated_start` |
+| 82 | CalcStart | Berechneter Start je Etappe (Mittag 12:00, Abend gelernte Zielzeit; Standard 17:00) | `calculated_start` |
 | 78 | **AdaptivePV** | Exklusive PV-Schwelle, sobald Forecast vorhanden | `adaptive_pv` |
 | 78 | PV_unten / PV_mitte | PV-Backup bei fehlendem Forecast (500/700 W). **Derzeit praktisch ruhend**: seit AdaptivePV (Sep. 2026) greift es nur noch, wenn keine Prognose vorliegt | `pv_regeln[]` |
 | 75 | **Batterie** | Heizen aus voller Hausbatterie ohne Netzbezug. **Derzeit `aktiv=false`** – den Batterie-Pfad deckt das Quellen-Gate der Abweichungs-Regel ab (SOC ≥ 90 % ohne Netzkauf) | `batterie` |
-| 65 | **MinTemp-\*** | Mindest-Temperatur-Garantien pro Fühler+Zeitfenster. **Derzeit ohne Einträge** (Abend-Garantie via CalcStart-Abend, P82) | `mindest_temp` |
-| 60 | Komfort | PV-Komfort ≤ 38 °C mit etwas PV (nur PV); Notfall liegt bei Prio 110. **Derzeit `aktiv=false`** – den Komfort-Boden decken die MinTemp-Garantien (42 °C) | `komfort` |
+| 65 | **MinTemp-\*** | Mindest-Temperatur-Garantien pro Fühler+Zeitfenster. **Derzeit ohne Einträge** – die Komfortgarantie läuft über CalcStart (P82) | `mindest_temp` |
+| 60 | Komfort | PV-Komfort ≤ 38 °C mit etwas PV (nur PV); Notfall liegt bei Prio 110. **Derzeit `aktiv=false`** – den Komfort-Boden deckt CalcStart (42 °C) | `komfort` |
 | 57 | Forecast | Morgen schlecht → heute vorheizen; morgen gut → sparen | `forecast` |
 | 53 | Zeitfenster | Zeitfenster 16–17 Uhr mit min. 410 W PV. **Derzeit `aktiv=false`** (von AdaptivePV abgelöst) | `zeitfenster` |
 | 47 | Abweichung | Solltemperatur ± Hysterese am unteren Fühler | `abweichung` |
@@ -95,6 +95,15 @@ und startete bei Bewölkung notfalls schon Stunden vorher mit Netzstrom. Jetzt:
   die Zapf-Garantie Vorrang – geheizt wird notfalls auch mit Netz, aber nur im
   letzten halben Stunde statt stundenlang vorher
 - Der „ZU SPÄT"-Notfall (Puffer negativ) bleibt unverändert als letzte Rettung
+- **Netz-Fallback etappenweise:** `calculated_start.etappen[].netz_fallback_ab_uhr`
+  (Deployment: Mittag ab 10:00, Abend ab 16:00). Der globale Wert 12 gilt nur,
+  wenn eine Etappe keinen eigenen Wert trägt – es gibt also keinen Netzstart
+  mehr ab 0:00.
+- **Sensor-Fallback:** `unten` ist zwingend; `mittig` und `oben` sind optional.
+  Fehlen sie, entfällt nur die Vorwärtssimulation des Speichers; die Regel
+  rechnet mit den verbleibenden Fühlern und gelernten Heizraten weiter.
+- **Solar-Stale:** CalcStart bleibt auch bei veralteten Solax-Daten aktiv, weil
+  es die Komfortgarantie trägt. Nur die PV-Quelle wird im Quellen-Gate verworfen.
 
 ### 3.3 PV-Regeln — Prio 78
 
@@ -308,9 +317,9 @@ im Betrieb.
 
 ### 3.6 Komfort — Prio 60
 
-**Derzeit `aktiv=false`.** Den Komfort-Boden decken die MinTemp-Garantien
-(42 °C, 3.5); der frühere „Komfort-Notfall" ist als eigenständige Regel
-**Notfallschutz** (Prio 110, 3.11) ausgekoppelt.
+**Derzeit `aktiv=false`.** Den Komfort-Boden deckt CalcStart (42 °C, 3.2);
+MinTemp ist derzeit ohne Einträge. Der frühere „Komfort-Notfall" ist als
+eigenständige Regel **Notfallschutz** (Prio 110, 3.11) ausgekoppelt.
 
 - **Komfort:** unten ≤ 38 °C UND etwas PV (≥ 50 W) → EIN
 
@@ -855,13 +864,15 @@ Schlüssel nehmen ihre Defaults an, siehe `json_config.py`):
 ```jsonc
 {
   "sicherheit":   { "max_temp_c": 48, "boiler_max_fuehler": "unten", "boiler_max_hysterese_k": 2.0, "boiler_max_ein_abstand_k": 3.0, "nachtsperre_start": 19, "nachtsperre_ende": 8, "start_vorhersage_aktiv": true, "start_vorhersage_puffer_min": 1.0, "start_vorhersage_mindestlaufzeit_min": 25,
-    "start_vorhersage_ausnahme_regeln": ["MinTemp-Mittag-Mitte", "MinTemp-Abend-Mitte"], "ueberhitzung_c": 58, "notfall_c": 36, "legionellen_nachlauf_min": 180 },
+    "start_vorhersage_ausnahme_regeln": ["CalcStart-Mittag", "CalcStart-Abend", "Notfallschutz"], "ueberhitzung_c": 58, "notfall_c": 36, "legionellen_nachlauf_min": 180 },
   "abweichung":   { "solltemperatur_c": 42, "einschalten_bei_abweichung_k": 4.9, "ausschalten_bei_abweichung_k": 0.0, "schichtung_min_oben_c": 42, "schichtung_netz_max_oben_c": 45, "pv_warten_aktiv": true, "pv_warten_forecast_schwelle_wh_qm": 1200, "pv_warten_bis_uhr": 12, "pv_warten_unten_min_c": 20 },
   "einspeisung":  { "einspeisegrenze_watt": 7500, "weiterlauf_ab_watt": 6500, "ausschalten_bei_c": 48, "einschalten_bis_c": 43, "oben_max_start_c": 55 },
   "zyklus":       { "mindestlaufzeit_minuten": 60, "mindestpausenzeit_minuten": 30, "pv_min_laufzeit_minuten": 10, "pv_weiterlauf_abschalt_delay_min": 3.0 },
   "batterie":     { "aktiv": false, "min_soc_prozent": 90, "max_netzbezug_watt": -50 },
   "adaptive_pv":  { "base_threshold_watt": 300, "tmax_c": 48, "einschalten_bis_c": 43, "oben_max_start_c": 55, "sparen_hysterese_k": 1.0, "hysterese_forecast_schwelle_wh_qm": 2500 },
-  "calculated_start": { "solltemperatur_c": 42, "target_uhr": 17, "netz_solltemperatur_c": 38, "netz_einschalten_ab_k": 1.0, "notfall_mindestdefizit_k": 1.0 },
+  "calculated_start": { "solltemperatur_c": 42, "target_uhr": 17, "netz_fallback_erlaubt": true, "netz_fallback_ab_uhr": 12,
+    "etappen": [ { "name": "Mittag", "ziel_uhr": 12, "netz_fallback_ab_uhr": 10 }, { "name": "Abend", "netz_fallback_ab_uhr": 16 } ],
+    "netz_einschalten_ab_k": 1.0, "notfall_mindestdefizit_k": 1.0 },
   "mindest_temp": { "eintraege": [ /* Fuehler+Fenster+min_temp_c+fenster_aus_lernen+nachtsperre_ueberschreiben */ ] },
   "sommer_modus": { "temperatur_offset_c": -3.0, "pv_ausschalt_offset_c": -2.0 },
   "legionellen":  { "aktiv": true, "target_temp_c": 60, "legionellen_max_temp_c": 65, "max_duration_hours": 24, "bevorzugter_tag": 4, "letzter_tag": 6, "start_uhr": 8, "spaeteste_start_uhr": 16, "probezeit_minuten": 10, "probezeit_min_temp_c": 55 }

@@ -495,6 +495,18 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         _cs_etappen = (
             [_cs_name.split("-", 1)[1].strip().lower()] if "-" in _cs_name else None
         )
+        # Netz-Fallback pro Etappe: Mittag darf frueher aus Netz heizen als
+        # Abend. Ohne Etappenwert gilt der globale calculated_start-Wert.
+        _cs_netzfallback_stunde = next(
+            (
+                etappe.netz_fallback_ab_uhr
+                for etappe in config.calculated_start.etappen
+                if _cs_etappen
+                and etappe.netz_fallback_ab_uhr is not None
+                and str(etappe.name).strip().lower() == _cs_etappen[0]
+            ),
+            None,
+        )
         ergebnis = evaluate_calculated_start(
             config.calculated_start,
             temp_dict,
@@ -533,6 +545,8 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             ),
             # #2: Monat fuer die saisonale Modellwahl der Etappenrechnung.
             now_month=now.month,
+            # Netz-Fallback jetzt je Etappe statt global ab 0 Uhr.
+            netz_fallback_ab_uhr_override=_cs_netzfallback_stunde,
         )
         ergebnisse.append(ergebnis)
 
@@ -571,9 +585,12 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         # Keine aktive Regel mit klarer EIN/AUS-Entscheidung.
         return None, ergebnisse
 
-    # Solar-Daten veraltet: PV-/Batterie-/Prognose-Regeln duerfen nicht
-    # auf eingefrorenen Werten entscheiden. Garantien (MinTemp) und
-    # Abweichung (Netzstrom) bleiben bewusst aktiv.
+    # Solar-Daten veraltet: reine PV-/Batterie-/Prognose-Regeln duerfen nicht
+    # auf eingefrorenen Werten entscheiden. CalcStart bleibt bewusst aktiv:
+    # seit der Umstellung ist es die Komfort-Garantie mit Netz-Fallback. Ein
+    # veralteter PV-Wert wird bereits im Quellen-Gate ueber `solar_stale`
+    # verworfen (`_energiequelle_mit_grund`); pausiert wird nur die erneuerbare
+    # Quelle, nicht der Garantie-Start.
     #
     # BUGFIX (11.11.2026): Zeitfenster stand fest in dieser Liste, obwohl die
     # Regel PV nur als OPTIONALE Zusatzbedingung nutzt (min_pv_watt > 0).
@@ -585,8 +602,6 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     if solar_stale:
         _stale_namen = {
             "Einspeisung",
-            "CalcStart-Mittag",
-            "CalcStart-Abend",
             "Batterie",
             "AdaptivePV",
             "Forecast",
@@ -617,7 +632,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             or (to_naive(jetzt) - to_naive(_last_stale_warning))
             >= timedelta(minutes=STALE_LOG_INTERVAL_MIN)
         ):
-            pausiert = "PV/Batterie/Einspeisung/CalcStart/Forecast"
+            pausiert = "PV/Batterie/Einspeisung/Forecast"
             if _zeitfenster_pv_abhaengig:
                 pausiert += "/Zeitfenster"
             logging.warning("Solar-Daten veraltet: %s pausiert", pausiert)

@@ -142,7 +142,7 @@
     "tmax_c": 48,
     "netz_solltemperatur_c": 0,
     "netz_fallback_erlaubt": true,
-    "netz_fallback_ab_uhr": 0,
+    "netz_fallback_ab_uhr": 12,
     "netz_einschalten_ab_k": 1.0,
     "notfall_mindestdefizit_k": 1.0,
     "mittagstief_relativ_faktor": 1.4,
@@ -152,13 +152,15 @@
         "ziel_uhr": 12.0,
         "solltemperatur_c": 40.0,
         "temperaturfuehler": "mitte",
-        "puffer_h": 0.5
+        "puffer_h": 0.5,
+        "netz_fallback_ab_uhr": 10
       },
       {
         "name": "Abend",
         "solltemperatur_c": 42.0,
         "temperaturfuehler": "unten",
-        "puffer_h": 0.5
+        "puffer_h": 0.5,
+        "netz_fallback_ab_uhr": 16
       }
     ]
   },

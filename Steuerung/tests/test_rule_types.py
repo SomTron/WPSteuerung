@@ -76,6 +76,17 @@ def test_sonderfaelle_werden_erkannt(name, grund, erwartet):
     assert _infer_reason_code(name, True, None, grund) == erwartet
 
 
+def test_stale_im_quellengrund_ist_kein_data_stale_bei_aktiver_regel():
+    """CalcStart startet aus Netz, obwohl die PV-Quelle verworfen wurde."""
+    e = mache(
+        "CalcStart-Abend",
+        aktiv=True,
+        einschalten=True,
+        grund="CalcStart: SPAETEST-START ... Netz: Solar-Daten veraltet",
+    )
+    assert e.reason_code == "start"
+
+
 @pytest.mark.parametrize(
     "einschalten,erwartet",
     [(True, "start"), (False, "stop"), (None, "no_action")],

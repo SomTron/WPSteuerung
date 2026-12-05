@@ -999,6 +999,13 @@ class CalcEtappeConfig(BaseModel):
         default=0.5,
         description="Sicherheitszuschlag auf die berechnete Heizzeit (h)",
     )
+    netz_fallback_ab_uhr: Optional[int] = Field(
+        default=None,
+        description=(
+            "Freigabestunde fuer den Netz-Fallback DIESER Etappe (0-23). "
+            "None = globaler calculated_start.netz_fallback_ab_uhr."
+        ),
+    )
 
     @model_validator(mode="after")
     def _plausibel(self):
@@ -1010,6 +1017,10 @@ class CalcEtappeConfig(BaseModel):
             raise ValueError("etappe: temperaturfuehler muss unten/mitte/oben sein")
         if not (0.0 <= self.puffer_h <= 6.0):
             raise ValueError("etappe: puffer_h ausserhalb 0-6 h")
+        if self.netz_fallback_ab_uhr is not None and not (
+            0 <= int(self.netz_fallback_ab_uhr) <= 23
+        ):
+            raise ValueError("etappe: netz_fallback_ab_uhr ausserhalb 0-23")
         return self
 
 

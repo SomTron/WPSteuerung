@@ -211,8 +211,9 @@ Ablauf:
    Die Regeln `Einspeisung`, `Batterie`, `AdaptivePV`, `Zeitfenster`, `Forecast`
    und alle `PV_*`-Regeln werden **pausiert** (aktiv=False, einschalten=None,
    Grund „Solar-Daten veraltet -> Regel pausiert"). **Bewusst NICHT** pausiert:
-   Notfallschutz, MinTemp-Garantien, Komfort und Abweichung (Netzstrom als
-   Rückfallebene).
+   Notfallschutz, `CalcStart` (Komfortgarantie mit Netz-Fallback), Komfort und
+   Abweichung. Bei CalcStart wird nur die PV-Quelle verworfen, nicht die
+   Garantie; MinTemp ist derzeit ohne Einträge.
 
 4. **Sortieren & Gewinner wählen:** `aktive_regeln.sort(key=prioritaet,
    reverse=True)`; `gewinner = aktive_regeln[0]` → die **höchstpriore Regel mit
@@ -388,7 +389,7 @@ Einschaltungen bzw. erzwingen Abschaltungen):
 | **Taktschutz** | Echte Hardware-Schaltvorgänge werden separat von reinen Gewinnerwechseln gezählt; erst `max_wechsel_pro_stunde` löst die Zusatzpause aus | `taktschutz.*` |
 | **Mindestlaufzeit** | Laufender Lauf wird nicht vor Ablauf unterbrochen (außer Sicherheit/Boiler-Max). **PV-Läufe** (von `PV_*`/`AdaptivePV`/`Einspeisung` gestartet) dürfen nach Ablauf der Hardware-Schutzzeit `pv_min_laufzeit_minuten` (10–15 min) bei PV-Einbruch abschalten – ohne 60 min Netzbezug zu erzwingen | `zyklus.mindestlaufzeit_minuten` (60) / `zyklus.pv_min_laufzeit_minuten` (10) |
 | **Mindestpause** | Kein Neustart vor Ablauf nach dem AUS | `zyklus.mindestpausenzeit_minuten` (30) |
-| **Solar-stale** | PV-/Batterie-/Forecast-/AdaptivePV-Regeln pausieren bei fehlendem/ungültigem Zeitstempel oder nach 15 min ohne Solax-Daten (Notfallschutz/Garantien bleiben) | `SOLAR_DATA_STALE_THRESHOLD_MIN` |
+| **Solar-stale** | PV-/Batterie-/Forecast-/AdaptivePV-Regeln pausieren bei fehlendem/ungültigem Zeitstempel oder nach 15 min ohne Solax-Daten. CalcStart bleibt als Komfortgarantie aktiv; veraltete PV-Werte werden nur als Quelle verworfen | `SOLAR_DATA_STALE_THRESHOLD_MIN` |
 | **Forecast-stale** | Nach 12 h ohne erfolgreichen Open-Meteo-Abruf werden alle prognoseabhängigen Felder neutralisiert; Status/Log enthalten `forecast_stale` und `forecast_age_s` | `FORECAST_MAX_AGE_HOURS` |
 ---
 
@@ -645,7 +646,9 @@ Konfigurationsschlüsseln.
   1. Config inaktiv → inaktiv.
   2. Nachtsperre → inaktiv (mit Konflikt-Hinweis, wenn die Zielzeit innerhalb/
      hinter der Sperre liegt – dann kann die Regel NIE feuern).
-  3. `temp_unten`/`temp_mitte` fehlen → inaktiv.
+  3. `temp_unten` fehlt → inaktiv. `mittig`/`oben` sind optional: ohne sie
+     entfällt die Speicher-Simulation, die Regel rechnet mit gelernten Raten
+     weiter.
   4. `temp_unten >= tmax_c` (48) → `AUS` (Ziel bereits erreicht).
   5. `current_time >= target_uhr` → inaktiv („Nach Zielzeit").
   6. **Temperatur-Differenz:** `diff = max(0, soll - ist)` für unten/mittig/oben;
@@ -679,12 +682,14 @@ Konfigurationsschlüsseln.
       - Quelle vorhanden **und** `effektiver_puffer < 0.5 h` → `EIN`.
       - `buffer_hours <= spaetstart_puffer_h` (0.5) → `EIN`
         („SPAETEST-START … Zapf-Garantie; Quelle: …") – ebenfalls auch ohne
-        akzeptierte Energiequelle.
+        akzeptierte Energiequelle, aber erst nach der etappenweiten
+        `netz_fallback_ab_uhr` (Deployment: Mittag 10:00, Abend 16:00).
       - Sonst → `None` („Puffer reicht, warte auf PV/Batterie").
 - **Konfig:** `calculated_start.{aktiv (true), prioritaet (82),
-  solltemperatur_c (44), target_uhr (17), heizrate_unten_c_h (3.0),
-  heizrate_gesamt_c_h (2.0), tmax_c (48), netz_solltemperatur_c (38),
-  netz_einschalten_ab_k (1.0)}`.
+  solltemperatur_c (42), target_uhr (17), heizrate_unten_c_h (3.0),
+  heizrate_gesamt_c_h (2.0), tmax_c (48), netz_fallback_erlaubt (true),
+  netz_fallback_ab_uhr (12), etappen[].netz_fallback_ab_uhr
+  (Mittag 10 / Abend 16), netz_einschalten_ab_k (1.0)}`.
 - **Lernintegration:** nutzt `gelernte_zielzeit`, gelernte Heizraten,
   `fc_ratio` (Forecast-Kalibrierung) und das Surplus-Profil.
 

@@ -1,6 +1,6 @@
 import logging
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Callable
 from telegram_api import send_telegram_message
 from logic_utils import is_valid_temperature, check_log_throttle
