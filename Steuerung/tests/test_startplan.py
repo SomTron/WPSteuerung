@@ -155,6 +155,74 @@ def test_startplan_wird_nicht_bei_jedem_lauf_geschrieben(sammler):
     assert len(_startplan_zeilen(sammler)) == 1
 
 
+def test_startplan_zeigt_gelernte_korrektur(sammler):
+    """Nutzeranfrage 07.12.2026: Die Startplan-Zeile nennt die angewandte
+    Lern-Korrektur explizit ('Korrektur +23min (gelernt)'), damit aus dem
+    Log erkennbar ist, DASS das Learning den Start frueher/spaeter legt."""
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(
+        control=SimpleNamespace(kompressor_ein=False, active_rule_sensor="Unten")
+    )
+    calc = _Erg({
+        "planned_start_hour": 16.0, "spaetester_start_hour": 15.0,
+        "target_hour": 17.0, "hours_needed": 1.0, "time_left_hours": 3.0,
+        "start_korrektur_min": 23.0,
+    })
+    pcl._last_heizplan_log = None
+    pcl._logge_heizplan(
+        state, calc, [calc], 40.0, "unten", 42.0, 3.0,
+        datetime(2026, 9, 28, 14, 0),
+    )
+    zeilen = _startplan_zeilen(sammler)
+    assert len(zeilen) == 1
+    assert "Korrektur +23min (gelernt)" in zeilen[0]
+
+
+def test_startplan_ohne_korrektur_bleibt_ruhig(sammler):
+    """Neutrale oder fehlende Korrektur fuegt KEINE Zusatzinfos hinzu."""
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(
+        control=SimpleNamespace(kompressor_ein=False, active_rule_sensor="Unten")
+    )
+    for korr in (None, 0.0, 0.3, -0.4):
+        pcl._last_heizplan_log = None
+        sammler.clear()
+        calc = _Erg({
+            "planned_start_hour": 16.0, "target_hour": 17.0,
+            "hours_needed": 1.0, "time_left_hours": 3.0,
+            "start_korrektur_min": korr,
+        })
+        pcl._logge_heizplan(
+            state, calc, [calc], 40.0, "unten", 42.0, 3.0,
+            datetime(2026, 9, 28, 14, 0),
+        )
+        zeilen = _startplan_zeilen(sammler)
+        assert zeilen and "Korrektur" not in zeilen[0], f"korr={korr}: {zeilen}"
+
+
+def test_startplan_negative_korrektur_wird_als_spaeter_markiert(sammler):
+    """Vorzeichen-Convention wie WebApp: negativ = spaeter heizen."""
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(
+        control=SimpleNamespace(kompressor_ein=False, active_rule_sensor="Unten")
+    )
+    pcl._last_heizplan_log = None
+    calc = _Erg({
+        "planned_start_hour": 16.0, "target_hour": 17.0,
+        "hours_needed": 1.0, "time_left_hours": 3.0,
+        "start_korrektur_min": -8.0,
+    })
+    pcl._logge_heizplan(
+        state, calc, [calc], 40.0, "unten", 42.0, 3.0,
+        datetime(2026, 9, 28, 14, 0),
+    )
+    zeilen = _startplan_zeilen(sammler)
+    assert "Korrektur -8min (gelernt)" in zeilen[0]
+
+
 def test_startplan_kein_ergebnis_ist_kein_absturz(sammler):
     from types import SimpleNamespace
 

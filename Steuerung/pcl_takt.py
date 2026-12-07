@@ -244,6 +244,19 @@ def _logge_heizplan(
         wert = plan.get(schluessel)
         if isinstance(wert, (int, float)) and not isinstance(wert, bool):
             teile.append(f"{label} {float(wert):.1f}h")
+    # Nutzeranfrage 07.12.2026: Die angewandte Lern-Korrektur (EWMA, +/-45 min
+    # geklemmt) im Startplan-Zeilen-Format EXPLIZIT zeigen. Bisher floss sie
+    # nur unsichtbar in die Heizzeit - aus dem Log war nicht erkennbar, DASS
+    # das Learning den Start frueher/spaeter legt. Vorzeichen wie in der
+    # WebApp: positiv = frueher, negativ = spaeter. Unter 0,5 min bleibt die
+    # Zeile ruhig (kein Rauschen um neutral).
+    korr = plan.get("start_korrektur_min")
+    if (
+        isinstance(korr, (int, float))
+        and not isinstance(korr, bool)
+        and abs(float(korr)) >= 0.5
+    ):
+        teile.append(f"Korrektur {float(korr):+.0f}min (gelernt)")
     logging.info(" | ".join(teile))
 
 
