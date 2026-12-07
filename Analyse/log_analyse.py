@@ -18,6 +18,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from statistics import median
 
 # Die Log-Dateien rotieren tagesbasiert (heizungssteuerung.log.2026-10-19,
 # .2026-10-20, ...). Fuer die Analyse muss der GESAMTE Bestand gelesen
@@ -67,6 +68,50 @@ MORGEN_FENSTER = (6, 12)         # Uhrzeiten fuer "Morgen-Netzbezug"-Analyse
 # damit eine Log-Luecke (Dienst-Ausfall) nicht als Zustandsdauer durchschlaegt.
 DT_CAP_LAEUFT_S = 120.0          # laufende WP: Herzschlag 75 s (< 120 s)
 DT_CAP_STILLSTAND_S = 900.0      # Stillstand: Herzschlag 900 s (blockierte Starts)
+
+# Menschlich lesbare Labels fuer Abschaltgruende (Report-Abschnitt Zyklen).
+# Die Roh-Codes bleiben in zyklen.csv fuer Filter; der Bericht zeigt beides.
+END_GRUND_LABELS = {
+    "boiler_max": "Boiler-Obergrenze erreicht",
+    "regel_aus": "Regel hat ausgeschaltet",
+    "keine_regel": "Keine Regel aktiv",
+    "mindestlaufzeit": "Mindestlaufzeit",
+    "mindestpause": "Mindestpause",
+    "uebertemperatur": "Ueberhitzung",
+    "sensorfehler": "Sensorfehler",
+    "druckfehler": "Druckschalter",
+    "hardwarefehler": "Hardwarefehler",
+    "kompressor_verifizierung": "Kompressor-Verifizierung",
+    "verifizierung_fehler": "Verifizierungsfehler",
+    "legionellen_timeout": "Legionellen-Fahrt abgebrochen",
+    "dienst_neustart": "Dienst-Neustart",
+    "api_manuell": "Manuell (API)",
+    "boiler_bereits_warm": "Boiler bereits warm",
+    "regelungsfehler": "Regelungsfehler",
+    "nachtsperre": "Nachtsperre",
+    "warte_quelle": "Warten auf Stromquelle",
+    "verdampfer": "Verdampfer",
+    "daten_stale": "Daten veraltet",
+    "sonstige_sperre": "Sonstige Sperre",
+    "schichtung": "Schichtung",
+    "schichtungsdeckel": "Schichtungsdeckel",
+    "overshoot_vorhersage": "Overshoot-Vorhersage",
+    "komfortverletzung": "Komfortverletzung",
+    "start_vorhersage": "Start-Antizipation",
+    "unbekannt": "Unbekannt",
+}
+
+
+def _end_grund_label(code) -> str:
+    """Menschliches Label fuer einen Abschaltgrund; Legacy-Freitext bleibt."""
+    code = str(code or "")
+    if code in END_GRUND_LABELS:
+        return END_GRUND_LABELS[code]
+    if code.startswith("regel:"):
+        return f"Regel '{code[6:]}' hat ausgeschaltet"
+    if code.startswith("wechsel:"):
+        return f"Regelwechsel zu '{code[8:]}'"
+    return code
 
 # --------------------------------------------------------------------------- #
 # Normalisierung des Logs (bekannte MojiBake-Folgen aus cp1252-Fehltranskodierung)
@@ -244,6 +289,7 @@ def parse_log(pfad):
     """Parst das Log und liefert strukturierte Daten fuer die Analyse."""
     pv_kontext, soc_kontext, feedin_kontext = [None], [None], [None]
     snapshots, zyklen, ereignisse = [], [], []
+    sonstiges_beispiele = []
     forecast_pro_tag = {}
     gelernter_zyklus = []
     git_version = None
@@ -470,6 +516,11 @@ def parse_log(pfad):
             code = _code_klassifiziere(msg)
             ereignisse.append((ts, (code, level, msg[:300], None)))
             stats[code] += 1
+            # BEFUND-Nachvollziehbarkeit: Der Sample-Bucket "SONSTIGES" ist
+            # sonst eine tote Zaehlung - hier bleiben Beispielzeilen, damit
+            # der Benutzer sie den Rohdaten zuordnen kann.
+            if code == "SONSTIGES" and len(sonstiges_beispiele) < 20:
+                sonstiges_beispiele.append((ts, level, msg[:160]))
             if code == "WARN_BOILERMAX":
                 # BOILERMAX-Warnung kommt unmittelbar NACH der AUS-Zeile:
                 # letzten beendeten Zyklus nachtraeglich als boiler_max markieren
@@ -528,6 +579,7 @@ def parse_log(pfad):
         "ereignisse": ereignisse,
         "forecast_pro_tag": forecast_pro_tag,
         "gelernter_zyklus": gelernter_zyklus,
+        "sonstiges_beispiele": sonstiges_beispiele,
         "stats": stats,
         "git_version": git_version,
         "quality": {
@@ -586,6 +638,130 @@ def _blockiert_nachlauf_je_tag(rows):
     return je_tag
 
 
+def _schatten_ereignisse(snapshots):
+    """(ts, Gewinner, [verdeckte EIN-Regeln]) je Regel-Bewertungs-Block.
+
+    Befund-Luecke: Eine AUS-Regel mit hoechster Prioritaet verdeckt jede
+    rangniedrigere EIN-Regel ("Schatten-Ereignis"). Das analysierte bisher
+    nur log_analyse_text.py - das Hauptprotokoll kennt den Befund nicht.
+    """
+    ergebnisse = []
+    for s in snapshots:
+        mit_meinung = [r for r in s["regeln"] if r["verdict"] in ("EIN", "AUS")]
+        if not mit_meinung:
+            continue
+        gewinner = max(mit_meinung, key=lambda r: r["prio"])
+        if gewinner["verdict"] != "AUS":
+            continue
+        verdeckt = [r["name"] for r in s["regeln"]
+                    if r["verdict"] == "EIN" and r["prio"] < gewinner["prio"]]
+        if verdeckt:
+            ergebnisse.append((s["ts"], gewinner["name"], sorted(verdeckt)))
+    return ergebnisse
+
+
+def _fehler_phasen(ereignisse, gap_min: float = 10.0, zeige: int = 5):
+    """Gruppiert ERR_/WARN_-Ereignisse zu Phasen (Luecke > gap_min = neu).
+
+    Beantwortet den Befund "WANN sind die Fehler aufgetreten?" - eine reine
+    Gesamtzaehlung sagt nichts ueber zusammenhaengendestoerungen.
+    """
+    fehler = sorted(
+        (e for e in ereignisse if str(e[1][0]).startswith(("ERR_", "WARN_"))),
+        key=lambda e: e[0],
+    )
+    phasen: list[dict] = []
+    aktiv = None
+    for e in fehler:
+        if aktiv is not None and (e[0] - aktiv["bis"]).total_seconds() > gap_min * 60:
+            phasen.append(aktiv)
+            aktiv = None
+        if aktiv is None:
+            aktiv = {"von": e[0], "bis": e[0], "n": 0, "codes": Counter()}
+        aktiv["bis"] = e[0]
+        aktiv["n"] += 1
+        aktiv["codes"][e[1][0]] += 1
+    if aktiv is not None:
+        phasen.append(aktiv)
+    phasen.sort(key=lambda p: -p["n"])
+    return phasen[:zeige]
+
+
+def _blockiert_phasen(decision_rows, cap_s: float | None = None):
+    """Laengste Phasen "Regel will EIN, Kompressor laeuft nicht" (Top 3).
+
+    Dauer ist wie bei _blockiert_nachlauf_je_tag pro Zeile gedeckelt
+    (Log-Luecke darf nicht als Zustandsdauer durchschlagen).
+    """
+    cap_s = DT_CAP_STILLSTAND_S if cap_s is None else cap_s
+    eintraege = []
+    for r in decision_rows or []:
+        ts = parse_timestamp(r.get("ts"))
+        if ts is None:
+            continue
+        eintraege.append((ts, bool(r.get("soll_einschalten")),
+                          bool(r.get("kompressor_laeuft")), r))
+    eintraege.sort(key=lambda x: x[0])
+    phasen = []
+    start = None
+    dauer_s = 0.0
+    letzter_grund = ""
+    prev_ts = None
+    for ts, soll, laeuft, r in eintraege:
+        if soll and not laeuft:
+            if start is None:
+                start, dauer_s = ts, 0.0
+            elif prev_ts is not None:
+                dauer_s += min((ts - prev_ts).total_seconds(), cap_s)
+            letzter_grund = str(
+                r.get("grund") or r.get("blocking_code") or r.get("reason_code") or ""
+            )[:90]
+        elif start is not None:
+            # Der Zustand hielt bis zum Ausstieg (diese Zeile) an - auch
+            # dieses Intervall zaehlen, sonst fehlt das letzte Stueck.
+            if prev_ts is not None:
+                dauer_s += min((ts - prev_ts).total_seconds(), cap_s)
+            phasen.append({"von": start, "bis": ts,
+                           "min": round(dauer_s / 60.0, 1), "grund": letzter_grund})
+            start = None
+        prev_ts = ts
+    if start is not None:
+        phasen.append({"von": start, "bis": prev_ts,
+                       "min": round(dauer_s / 60.0, 1), "grund": letzter_grund})
+    phasen.sort(key=lambda p: -p["min"])
+    return phasen[:3]
+
+
+def _log_zeitraum(snapshots, zyklen):
+    """(erste, letzte) Zeitmarke des geparsten Logs; (None, None) wenn leer."""
+    zeitstempel = [s["ts"] for s in snapshots] + [z["start_ts"] for z in zyklen]
+    if not zeitstempel:
+        return None, None
+    return min(zeitstempel), max(zeitstempel)
+
+
+def _netzbezug_beim_start(z, decision_rows, fenster_s: float = 900.0):
+    """Vorzeichenbehaftete Einspeisung aus dem Entscheidungslog kurz vor dem
+    Zyklusstart; negative Werte = Haus bezieht Netzstrom.
+
+    Befund-Luecke: morgen_netzbezug.csv hatte die Spalte netzbezug_w hart
+    leer. Der Textlog parst nur positive Einspeisung ("Einspeisung [\\d.]+W"),
+    deshalb kommt der Wert hier aus dem strukturierten Entscheidungslog.
+    Rueckgabe: float oder None (keine Daten im Fenster).
+    """
+    von = z["start_ts"] - timedelta(seconds=fenster_s)
+    bester_ts, bester_wert = None, None
+    for r in decision_rows or []:
+        ts = parse_timestamp(r.get("ts"))
+        if ts is None or ts > z["start_ts"] or ts < von:
+            continue
+        wert = r.get("feedin_w")
+        if isinstance(wert, (int, float)) and not isinstance(wert, bool):
+            if bester_ts is None or ts >= bester_ts:
+                bester_ts, bester_wert = ts, float(wert)
+    return bester_wert
+
+
 # ------------------------------------------------------- Auswertungen ---- #
 def analysiere(parsed):
     snapshots, zyklen, ereignisse = parsed["snapshots"], parsed["zyklen"], parsed["ereignisse"]
@@ -595,20 +771,28 @@ def analysiere(parsed):
     # --- Tages-KPIs ---
     tage = defaultdict(lambda: {
         "starts": 0, "laufzeit_min": 0.0, "netz_min": 0.0, "pv_bat_min": 0.0,
-        "kurzzylen": 0, "boiler_max": 0, "overshoot": 0,
+        "unbekannt_min": 0.0, "kurzzylen": 0, "boiler_max": 0, "overshoot": 0,
     })
     for z in zyklen:
         tag = z["start_ts"].strftime("%Y-%m-%d")
         t = tage[tag]
         t["starts"] += 1
         t["laufzeit_min"] += z["dauer_min"] or 0.0
+        # BEFUND-FIX: unbekannte Quellen zaehlen weder als Netz noch als
+        # PV/Bat - vorher inflationsierte der else-Zweig die kritische
+        # Netz-KPI mit Zyklen ohne belastbare Quellenklasse.
         if z["quelle"] in ("pv", "batterie"):
             t["pv_bat_min"] += z["dauer_min"] or 0.0
-        else:
+        elif z["quelle"] == "netz":
             t["netz_min"] += z["dauer_min"] or 0.0
+        else:
+            t["unbekannt_min"] += z["dauer_min"] or 0.0
         if (z["dauer_min"] or 0) < KURZZYKLUS_MIN:
             t["kurzzylen"] += 1
-        if z.get("ueberschreitung_k"):
+        # Overshoot wird IDENTISCH zu Abschnitt "Overshoot/BOILERMAX"
+        # gezaehlt (max_unten >= Schwelle), nicht nur wenn ueberschreitung_k
+        # berechenbar ist - sonst widersprechen sich zwei Abschnittszahlen.
+        if (z.get("max_unten") or 0.0) >= OVERSHOOT_SCHWELLE_C:
             t["overshoot"] += 1
     # BoilerMax direkt aus den Warnereignissen je Tag zaehlen
     for e in ereignisse:
@@ -622,7 +806,24 @@ def analysiere(parsed):
     # --- Blockierte Starts / Nachlauf je Tag (aus dem Entscheidungslog) ---
     # Diese beiden Bremsposten lassen sich nur aus dem strukturierten
     # Entscheidungslog ableiten (soll vs. laeuft), nicht aus dem Textlog.
-    je_tag_entscheidung = _blockiert_nachlauf_je_tag(parsed.get("decision_rows") or [])
+    #
+    # BEFUND-FIX (Smoke-Test, Log 31.10.): Das Entscheidungslog ist eine
+    # LAUFENDE Datei und kann Monate neben dem analysierten Log liegen.
+    # Ohne Zeitraumfilter vermischen die Tages-KPIs blockierte Minuten
+    # fremder Tage - der Kernbefund "blockierte Starts" wurde sonst aus
+    # Daten eines ANDEREN Zeitraums gefaehrt (im Test: Dezember-Daten
+    # unter dem 31.10.-Log, 545 min/Tag als Rot-Befund).
+    von_zeitraum, bis_zeitraum = _log_zeitraum(snapshots, zyklen)
+    decision_rows = parsed.get("decision_rows") or []
+    if von_zeitraum is not None and bis_zeitraum is not None:
+        von_tag = von_zeitraum.strftime("%Y-%m-%d")
+        bis_tag = bis_zeitraum.strftime("%Y-%m-%d")
+        decision_rows = [
+            r for r in decision_rows
+            if (ts := parse_timestamp(r.get("ts"))) is not None
+            and von_tag <= ts.strftime("%Y-%m-%d") <= bis_tag
+        ]
+    je_tag_entscheidung = _blockiert_nachlauf_je_tag(decision_rows)
     for tag, werte in je_tag_entscheidung.items():
         tage[tag]["blockiert_min"] = round(werte["blockiert_min"], 1)
         tage[tag]["nachlauf_min"] = round(werte["nachlauf_min"], 1)
@@ -651,18 +852,24 @@ def analysiere(parsed):
         if gap_end is None or (gap_end - bts) > timedelta(hours=12):
             gap_end = bts + timedelta(hours=12)  # Analyse auf 12 h begrenzen
         pv_min = 0.0
+        pv_wh = 0.0
         for i, s in enumerate(snapshots):
             if s["ts"] < bts or s["ts"] > gap_end or s["status_ein"]:
                 continue
-            if (s.get("feedin_w") or 0) >= PV_VERPASST_AB_W:
+            feedin = s.get("feedin_w")
+            if (feedin or 0) >= PV_VERPASST_AB_W:
                 nxt = (snapshots[i + 1]["ts"] if i + 1 < len(snapshots) and
                        snapshots[i + 1]["ts"] <= gap_end else gap_end)
                 dt = min((nxt - s["ts"]).total_seconds(), 330.0)
                 pv_min += max(dt, 0) / 60.0
+                # Einspeisung >= 500 W waehrend der Kuehlphase waere
+                # nutzbar gewesen -> Wh als obere Schwelle.
+                pv_wh += (feedin or 0.0) * max(dt, 0) / 3600.0 / 1000.0
         verpasst.append({
             "von": bts, "bis": gap_end,
             "dauer_min": round((gap_end - bts).total_seconds() / 60.0, 1),
             "pv_min_geschaeetzt": round(pv_min, 1),
+            "pv_wh_geschaeetzt": round(pv_wh, 2),
         })
     out["verpasst_pv"] = verpasst
 
@@ -708,6 +915,29 @@ def analysiere(parsed):
     stale_pro_tag = Counter(e[0].strftime("%Y-%m-%d") for e in stale_events)
     out["stale_pro_tag"] = stale_pro_tag
     out["stale_gesamt"] = len(stale_events)
+
+    # --- Schatten-Ereignisse: AUS-Gewinner verdeckt rangniedrigere EIN-Regeln ---
+    schatten = _schatten_ereignisse(snapshots)
+    out["schatten"] = schatten
+    out["schatten_top"] = Counter(
+        (gew, tuple(verdeckt)) for _ts, gew, verdeckt in schatten
+    )
+
+    # --- Fehlerphasen (zusammenhaengende ERR_/WARN_-Lauf) ---
+    out["fehler_phasen"] = _fehler_phasen(ereignisse)
+
+    # --- Laengste blockierte Phasen (aus dem Entscheidungslog, Zeitraumfix) ---
+    out["blockiert_phasen"] = _blockiert_phasen(decision_rows)
+
+    # --- FEHLER- vs. BETRIEBSEREIGNISSE trennen ---
+    # Abschnitt "Warnungen/Fehler" zaehlte bisher CYCLE_* und FORECAST mit -
+    # normale Betriebsereignisse sahen aus wie Stoerungen.
+    out["stat_fehler_codes"] = Counter(
+        e[1][0] for e in ereignisse if str(e[1][0]).startswith(("ERR_", "WARN_"))
+    )
+    out["stat_betrieb_codes"] = Counter(
+        e[1][0] for e in ereignisse if not str(e[1][0]).startswith(("ERR_", "WARN_"))
+    )
     return out
 
 
@@ -772,20 +1002,27 @@ def export_csve(parsed, out, outdir):
 
     # 3) Tages-KPIs
     felder = ["tag", "starts", "laufzeit_min", "netz_min", "pv_bat_min",
-              "kurzzylen", "boiler_max", "overshoot", "blockiert_min",
-              "nachlauf_min", "forecast_today", "forecast_tomorrow"]
+              "unbekannt_min", "kurzzylen", "boiler_max", "overshoot",
+              "blockiert_min", "nachlauf_min", "forecast_today",
+              "forecast_tomorrow"]
     tage_sort = sorted(out["tage"].items())
     _schreibe_csv(os.path.join(outdir, "tagesuebersicht.csv"),
                   [{"tag": k, **v} for k, v in tage_sort], felder)
 
     # 4) Morgen-Netzbezug vs. Prognose
     felder = ["tag", "start", "regel", "quelle", "netzbezug_w", "forecast_today"]
+    decision_rows = parsed.get("decision_rows") or []
     morgen = []
     for z in out["morgen_zyklen"]:
         tag = z["start_ts"].strftime("%Y-%m-%d")
+        # BEFUND-FIX: netzbezug_w war hart leer. Der Wert kommt aus dem
+        # Entscheidungslog (vorzeichenbehaftet); negativ = Netzbezug.
+        feedin = _netzbezug_beim_start(z, decision_rows)
+        netzbezug = round(max(0.0, -(feedin or 0.0)), 1) if feedin is not None else ""
         morgen.append({
             "tag": tag, "start": z["start_ts"].strftime("%H:%M"),
-            "regel": z["start_regel"], "quelle": z["quelle"], "netzbezug_w": "",
+            "regel": z["start_regel"], "quelle": z["quelle"],
+            "netzbezug_w": netzbezug,
             "forecast_today": (parsed["forecast_pro_tag"].get(tag) or {}).get("today"),
         })
     _schreibe_csv(os.path.join(outdir, "morgen_netzbezug.csv"), morgen, felder)
@@ -801,113 +1038,305 @@ def export_csve(parsed, out, outdir):
 
 
 # ------------------------------------------------------------- Report ---- #
+_GRUEN = "🟢"
+_GELB = "🟡"
+_ROT = "🔴"
+
+
+def _kernbefunde(parsed, out):
+    """Automatische Befunde fuer die Uebersichts-Sektion (Abschnitt 1).
+
+    Jeder Befund nennt Zahl, Schwelle hinter der Ampelstufe und die
+    Fundstelle (CSV + Filter), mit der sich die Zahl in den Rohdaten
+    nachpruefen laesst. Rueckgabe: Liste von (Ampel, Befund, Zahl, Fundstelle).
+    """
+    b = []
+    zyklen = parsed["zyklen"]
+    n_zyk = len(zyklen)
+    quality = parsed.get("quality") or {}
+
+    # 1) Datenqualitaet: nicht erklaerbare Abschaltgruende
+    unknown = quality.get("unknown_end_grund", 0)
+    if n_zyk:
+        anteil = 100.0 * unknown / n_zyk
+        ampel = _ROT if anteil >= 20.0 else (_GELB if unknown else _GRUEN)
+        b.append((ampel, "Abschaltgrund unbekannt (Datenqualitaet)",
+                  f"{unknown} von {n_zyk} Zyklen ({anteil:.0f} %)",
+                  "zyklen.csv: `end_grund_quality == 'missing'`; rot >= 20 %"))
+
+    # 2) Kurzzyklen (Kompressor-Belastung)
+    kz = out.get("kurzzyklen") or []
+    if n_zyk:
+        anteil = 100.0 * len(kz) / n_zyk
+        ampel = _ROT if anteil >= 30.0 else (_GELB if anteil >= 15.0 else _GRUEN)
+        b.append((ampel, "Kurzzyklen (Kompressor-Belastung)",
+                  f"{len(kz)} von {n_zyk} ({anteil:.0f} %)",
+                  f"zyklen.csv: `dauer_min < {KURZZYKLUS_MIN:.0f}`; rot >= 30 %, gelb >= 15 %"))
+
+    # 3) Overshoot-Zyklen
+    osz = out.get("overshoot_zyklen") or []
+    if n_zyk:
+        anteil = 100.0 * len(osz) / n_zyk
+        ampel = _ROT if anteil >= 10.0 or len(osz) >= 10 else (_GELB if osz else _GRUEN)
+        b.append((ampel, "Overshoot-Zyklen (unten ueber Schwelle)",
+                  f"{len(osz)} von {n_zyk} Zyklen",
+                  f"zyklen.csv: `max_unten >= {OVERSHOOT_SCHWELLE_C} °C`; rot >= 10 %"))
+
+    # 4) Fehler/Warnungen (nur ERR_/WARN_-Codes, keine Betriebsereignisse)
+    fehler = sum((out.get("stat_fehler_codes") or Counter()).values())
+    ampel = _ROT if fehler >= 50 else (_GELB if fehler else _GRUEN)
+    b.append((ampel, "Fehler-/Warn-Ereignisse (ERR_/WARN_-Codes)",
+              f"{fehler} Ereignisse",
+              "ereignisse.csv: `code` beginnt mit ERR_/WARN_; rot >= 50"))
+
+    # 5) Blockierte Starts (Tagesmaximum aus dem Entscheidungslog)
+    max_blockiert = max(
+        ((t.get("blockiert_min") or 0.0) for t in (out.get("tage") or {}).values()),
+        default=0.0,
+    )
+    ampel = _ROT if max_blockiert >= 360 else (_GELB if max_blockiert >= 120 else _GRUEN)
+    b.append((ampel, "Blockierte Starts (Regel will EIN, laengster Tag)",
+              f"{max_blockiert:.0f} min/Tag",
+              "tagesuebersicht.csv: `blockiert_min`; rot >= 360, gelb >= 120 min/Tag"))
+
+    # 6) Entscheidungen auf veralteten PV-Daten
+    stale = out.get("stale_gesamt", 0)
+    if stale:
+        b.append((_GELB, "Entscheidungen auf veralteten PV-Daten",
+                  f"{stale} Warnungen",
+                  "ereignisse.csv: `code == 'WARN_SOLAR_STALE'`"))
+
+    # 7) Schatten-Ereignisse (hoeherpriorige AUS-Regel verdeckt EIN-Regeln)
+    schatten = out.get("schatten") or []
+    bloecke = parsed["stats"].get("snapshots", 0)
+    if bloecke and schatten:
+        anteil = 100.0 * len(schatten) / bloecke
+        ampel = _GELB if anteil >= 5.0 else _GRUEN
+        b.append((ampel, "Schatten-Ereignisse (AUS verdeckt EIN-Regel)",
+                  f"{len(schatten)} von {bloecke} Bewertungen ({anteil:.1f} %)",
+                  "entscheidungen_kontext.csv; gelb >= 5 %"))
+    return b
+
+
 def erzeuge_bericht(parsed, out, outdir, stats_roh):
     l = []
     ap = l.append
-    ap("# Verbesserter Log-Analysereport\n")
-    ap(f"**Quelle:** `{os.path.basename(LOG_PFAD)}`  ")
-    _anz_quellen = len(log_generationen(LOG_PFAD))
-    if _anz_quellen > 1:
-        ap(f"**Gelesene Log-Dateien:** {_anz_quellen} (aktive + Rotationen)  ")
-    if parsed.get("git_version"):
-        ap(f"**Git-Version (Start):** `{parsed['git_version']}`  ")
-    ap(f"**Ausgabe:** `{outdir}`\n")
 
-    ap("## 1. Log-Volumen & Verarbeitung\n")
+    # -- Metadaten: Zeitraum, Erstellung, Versionen (Nachvollziehbarkeit) --
+    zeitstempel = [s["ts"] for s in parsed["snapshots"]]
+    zeitstempel += [z["start_ts"] for z in parsed["zyklen"]]
+    zeitstempel += [z["end_ts"] for z in parsed["zyklen"] if z.get("end_ts")]
+    von_zeit = min(zeitstempel) if zeitstempel else None
+    bis_zeit = max(zeitstempel) if zeitstempel else None
+    report = parsed.get("quality_report") or {}
+    try:
+        ausgabe = os.path.relpath(outdir)
+    except (ValueError, OSError):  # unterschiedliche Laufwerke unter Windows
+        ausgabe = outdir
+    dateien = log_generationen(LOG_PFAD)
+
+    ap("# Analyse-Protokoll: WPSteuerung\n")
+    ap("## 0. Metadaten\n")
+    if von_zeit and bis_zeit:
+        ap(f"- **Datenzeitraum:** {von_zeit:%Y-%m-%d %H:%M} bis {bis_zeit:%Y-%m-%d %H:%M}")
+    else:
+        ap("- **Datenzeitraum:** keine auswertbaren Zeitstempel")
+    ap(f"- **Erstellt:** {datetime.now():%Y-%m-%d %H:%M:%S}")
+    ap(f"- **Quelle:** `{os.path.basename(LOG_PFAD)}` "
+       f"({len(dateien)} Datei(en): aktive + Rotationen)")
+    if parsed.get("git_version"):
+        ap(f"- **Steuerungs-Code-Version (aus Log):** `{parsed['git_version']}`")
+    if report.get("git_revision"):
+        ap(f"- **Analyse-Code-Version:** `{report['git_revision']}`")
+    status = str(report.get("status", "n/a"))
+    status_label = {
+        "ok": "OK",
+        "degraded": "ACHTUNG - eingeschraenkt (Luecken s. Abschnitt 2)",
+    }.get(status, status)
+    ap(f"- **Datenqualitaet (quality_report.json):** {status_label}")
+    if report.get("summary"):
+        zs = report["summary"]
+        ap(f"  - Zyklen: {zs.get('cycles', 0)}, Entscheidungen: {zs.get('decisions', 0)}, "
+           f"ungueltige Zeilen: {zs.get('invalid_rows', 0)}, "
+           f"unbekannte Codes: {zs.get('unknown_reason_codes', 0)}, "
+           f"fehlende Decision-Codes: {zs.get('missing_decision_reason_codes', 0)}")
+    ap(f"- **Ausgabe:** `{ausgabe}` (diese Datei, 5 CSVs, quality_report.json)\n")
+
+    # -- Kernbefunde: schnell erkennbar, mit Fundstelle --
+    ap("## 1. Kernbefunde (Zusammenfassung)\n")
+    ap("Jeder Befund nennt Ampel, Zahl **und** die Fundstelle, mit der sich die "
+       "Zahl in den CSV-Rohdaten nachpruefen laesst. Schwellen in Klammern.\n")
+    if not parsed["zyklen"]:
+        ap("- Keine Kompressor-Zyklen im analysierten Zeitraum gefunden.")
+    ap("| Ampel | Befund | Zahl | Fundstelle (Schwelle) |")
+    ap("|---|---|---|---|")
+    for ampel, text, zahl, fundstelle in _kernbefunde(parsed, out):
+        ap(f"| {ampel} | {text} | {zahl} | {fundstelle} |")
+
+    ap("\n## 2. Log-Volumen & Verarbeitung\n")
+    ap("> Fundstelle: alle Log-Generationen (Rohdatei); Zaehlungen aus dem Parser.\n")
     gesamt = stats_roh.get("zeilen_gesamt", 0)
     regelzeilen = parsed["stats"].get("regelzeilen", 0)
+    anteil_regel = 100.0 * regelzeilen / gesamt if gesamt else 0.0
     ap(f"- Zeilen gesamt (Rohdatei): **{gesamt}**  ")
-    ap(f"- Davon Regel-Detailzeilen (15er-Bloecke): **{regelzeilen}** = "
-       f"**{100.0 * regelzeilen / gesamt:.1f} %** (Redundanz)")
-    quality = parsed.get("quality", {})
-    ap(f"- Unbekannte Abschlussgründe: **{quality.get('unknown_end_grund', 0)}**  ")
-    ap(f"- Abschlussgrund-Qualität: `{quality.get('end_grund_quality', {})}`  ")
-    ap(f"- Quellenqualität: `{quality.get('source_quality', {})}`  ")
-    report = parsed.get("quality_report") or {}
-    ap(f"- Analyse-Qualität: **{report.get('status', 'n/a')}**  ")
-    ap(f"- Qualitätsschema: `{report.get('schema_version', 'n/a')}`  ")
-    ap(f"- Fehlende Decision-Codes: **{report.get('summary', {}).get('missing_decision_reason_codes', 'n/a')}**  ")
-    ap(f"- Szenarien: `{report.get('scenarios', {})}`")
+    ap(f"- Davon Regel-Detailzeilen (15-Zeilen-Bloecke): **{regelzeilen}** = "
+       f"**{anteil_regel:.1f} %** (Redundanz by Design)  ")
     ap(f"- Regel-Bewertungs-Bloecke: **{parsed['stats'].get('snapshots')}**  ")
     ap(f"- Level: INFO {stats_roh.get('level_INFO', 0)} / "
        f"DEBUG {stats_roh.get('level_DEBUG', 0)} / "
        f"WARNING {stats_roh.get('level_WARNING', 0)} / "
-       f"ERROR {stats_roh.get('level_ERROR', 0)}")
+       f"ERROR {stats_roh.get('level_ERROR', 0)} / "
+       f"CRITICAL {stats_roh.get('level_CRITICAL', 0)}")
+    quality = parsed.get("quality", {})
+    ap(f"- Abschlussgrund-Qualitaet: `{quality.get('end_grund_quality', {})}`  ")
+    ap(f"- Quellen-Qualitaet: `{quality.get('source_quality', {})}`")
+    if report.get("scenarios"):
+        ap(f"- Szenarien (quality_report): `{report['scenarios']}`")
+    n_sonstiges = parsed["stats"].get("SONSTIGES", 0)
+    if n_sonstiges:
+        ap(f"- Nicht klassifizierte Warnungen/Fehler (`SONSTIGES`): **{n_sonstiges}** "
+           "- Beispiele (Rohzeilen):")
+        for ts, level, msg in (parsed.get("sonstiges_beispiele") or [])[:4]:
+            ap(f"    - {ts:%d.%m %H:%M} {level}: {msg}")
 
-    ap("\n## 2. Tages-KPIs\n")
-    ap("| Tag | Starts | Laufzeit (min) | davon Netz | davon PV/Bat | Kurzzyklen (<20m) | "
-       "BoilerMax | Overshoot | Blockiert (min) | Nachlauf (min) | Prognose heute |")
-    ap("|---|---|---|---|---|---|---|---|---|---|---|")
+    ap("\n## 3. Tages-KPIs\n")
+    ap("> Fundstelle: `tagesuebersicht.csv` (eine Zeile je Tag). Quellenklassen "
+       "aus `source_at_start`/`source_quality` (zyklen.csv); unbekannte Quellen "
+       "bleiben in 'davon unbekannt' und verfaelschen keine andere KPI.\n")
+    ap("| Tag | Starts | Laufzeit (min) | davon Netz | davon PV/Bat | davon unbek. | "
+       "Kurzzyklen (<20m) | BoilerMax | Overshoot | Blockiert (min) | "
+       "Nachlauf (min) | Prognose heute | Prognose morgen |")
+    ap("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for tag, t in sorted(out["tage"].items()):
         fc = t.get("forecast_today")
         fc_s = (f"{fc:.2f}" if fc is not None else "–")
+        ftc = t.get("forecast_tomorrow")
+        ftc_s = (f"{ftc:.2f}" if ftc is not None else "–")
         ap(f"| {tag} | {t['starts']} | {t['laufzeit_min']:.0f} | {t['netz_min']:.0f} | "
-           f"{t['pv_bat_min']:.0f} | {t['kurzzylen']} | {t['boiler_max']} | "
+           f"{t['pv_bat_min']:.0f} | {t.get('unbekannt_min', 0.0):.0f} | "
+           f"{t['kurzzylen']} | {t['boiler_max']} | "
            f"{t['overshoot']} | {t.get('blockiert_min', 0.0):.0f} | "
-           f"{t.get('nachlauf_min', 0.0):.0f} | {fc_s} |")
+           f"{t.get('nachlauf_min', 0.0):.0f} | {fc_s} | {ftc_s} |")
 
-    ap("\n## 3. Zyklen-Analyse\n")
+    ap("\n## 4. Zyklen-Analyse\n")
+    ap("> Fundstelle: `zyklen.csv` (eine Zeile je Zyklus); Filter wie unten "
+       "genannt. Endgruende: Code (Filter) + menschliches Label.\n")
     zyklen = parsed["zyklen"]
     ap(f"- Zyklen gesamt: **{len(zyklen)}**")
     dauren = [z["dauer_min"] or 0 for z in zyklen]
     if dauren:
         ap(f"- Gesamtlaufzeit: **{sum(dauren):.0f} min** "
-           f"(= {sum(dauren) / 60:.1f} h)", )
-        ap(f"- Median: **{sorted(dauren)[len(dauren) // 2]:.0f} min**, "
+           f"(= {sum(dauren) / 60:.1f} h)")
+        # statistics.median: bei gerader Anzahl gilt der fruehere Index
+        # len//2 nur als oberer der beiden Mittelwerte - hier korrekt.
+        ap(f"- Median: **{median(dauren):.1f} min**, "
            f"min {min(dauren):.0f}, max {max(dauren):.0f}")
     q = Counter(z.get("quelle") for z in zyklen)
-    ap(f"- Quelle: {dict(q)}")
+    ap("- Quelle: " + ", ".join(
+        f"{k}: {v}" for k, v in sorted(q.items(), key=lambda kv: -kv[1])))
     g = Counter(z.get("end_grund") for z in zyklen)
-    ap(f"- Abschaltgruende: {dict(g)}")
+    ap("- Abschaltgruende (Code - Label: Anzahl):")
+    for grund, n in sorted(g.items(), key=lambda kv: -kv[1]):
+        ap(f"    - `{grund}` - {_end_grund_label(grund)}: **{n}**")
     kz = out["kurzzyklen"]
     ap(f"- **Kurzzyklen (< {KURZZYKLUS_MIN:.0f} min): {len(kz)}** "
-       f"({100.0 * len(kz) / max(len(zyklen), 1):.0f} %)")
-    for z in kz[:12]:
-        ap(f"    - {z['start_ts'].strftime('%d.%m %H:%M')} | {z['dauer_min']:.0f} min | "
-           f"Regel {z['start_regel']} | Ende: {z['end_grund']}")
+       f"({100.0 * len(kz) / max(len(zyklen), 1):.0f} % aller Zyklen)")
+    if kz:
+        # Drill-down: Dauer-Verteilung, Start-Regel und Abschaltgrund der
+        # Kurzzyklen - der Zaehlung allein fehlt sonst der Befund "warum".
+        bucket = Counter()
+        for z in kz:
+            d = z["dauer_min"] or 0
+            bucket["< 5 min" if d < 5 else ("5-10 min" if d < 10 else "10-20 min")] += 1
+        ap("  - Dauer-Verteilung: " + ", ".join(
+            f"{k}: {bucket[k]}" for k in ("< 5 min", "5-10 min", "10-20 min") if bucket[k]))
+        ap("  - Nach Start-Regel: " + ", ".join(
+            f"{name or '?'}: {n}" for name, n in
+            Counter(z["start_regel"] or "" for z in kz).most_common()))
+        ap("  - Nach Abschaltgrund: " + ", ".join(
+            f"{_end_grund_label(grund)}: {n}" for grund, n in
+            Counter(z.get("end_grund") for z in kz).most_common()))
+        ap(f"  - Die ersten 12 (vollstaendig: zyklen.csv, Filter "
+           f"`dauer_min < {KURZZYKLUS_MIN:.0f}`):")
+        for z in kz[:12]:
+            ap(f"    - {z['start_ts'].strftime('%d.%m %H:%M')} | {z['dauer_min']:.0f} min | "
+               f"Regel {z['start_regel']} | Ende: {_end_grund_label(z['end_grund'])} "
+               f"(`{z['end_grund']}`)")
 
-    ap("\n## 4. Overshoot / BOILERMAX (Kritischste Stelle)\n")
+    ap("\n## 5. Overshoot / BOILERMAX (Kritischste Stelle)\n")
+    ap(f"> Fundstelle: `zyklen.csv` (`max_unten`). Formel: Ueberschreitung = "
+       f"max(unten) - {OVERSHOOT_SCHWELLE_C} °C. Die Steuerung schaltet bei "
+       f"48,0 °C ab; {OVERSHOOT_SCHWELLE_C} °C ist die Gefahrenschwelle dieser "
+       f"Analyse - gleiche Zaehlung wie die Spalte 'Overshoot' in Abschnitt 3.\n")
     osz = out["overshoot_zyklen"]
     ap(f"- Zyklen mit `unten max >= {OVERSHOOT_SCHWELLE_C}°C`: **{len(osz)}**")
     for z in sorted(osz, key=lambda x: x.get("ueberschreitung_k") or 0, reverse=True):
+        ueb = z.get("ueberschreitung_k")
         ap(f"    - {z['start_ts'].strftime('%d.%m %H:%M')} | Dauer {z['dauer_min']} min | "
-           f"max unten {z['max_unten']}°C | Regeln {z['start_regel']} -> {z['end_grund']}")
+           f"max unten {z['max_unten']}°C"
+           + (f" (Ueberschreitung {ueb}K)" if ueb else "")
+           + f" | Regel {z['start_regel']} -> {_end_grund_label(z['end_grund'])}")
     vp = out["verpasst_pv"]
     if vp:
-        ap("- **Geschaetzte verschenkte PV-Nutzung nach BOILERMAX:**")
+        ap(f"- **Geschaetzte verschenkte PV-Nutzung nach BOILERMAX** "
+           f"(Einspeisung >= {PV_VERPASST_AB_W:.0f} W in der Kuehlphase, "
+           f"dann Stillstand):")
         for v in vp:
             ap(f"    - {v['von'].strftime('%d.%m %H:%M')}–{v['bis'].strftime('%H:%M')}: "
-               f"Kuehlphase {v['dauer_min']} min, davon schaetzbar "
-               f"**{v['pv_min_geschaeetzt']} min** mit >= {PV_VERPASST_AB_W:.0f} W Einspeisung")
+               f"Kuehlphase {v['dauer_min']} min, davon nutzbar "
+               f"**{v['pv_min_geschaeetzt']} min** ~ "
+               f"**{v.get('pv_wh_geschaeetzt', 0)} Wh** (obere Schwelle)")
 
-    ap("\n## 5. Morgendlicher Netzbezug vs. Prognose\n")
-    ap("| Tag | Start | Start-Regel | Quelle | Prognose heute (kWh/m²) |")
-    ap("|---|---|---|---|---|")
+    ap("\n## 6. Morgendlicher Netzbezug vs. Prognose\n")
+    ap(f"> Fundstelle: `morgen_netzbezug.csv` (Zyklen mit Start zwischen "
+       f"{MORGEN_FENSTER[0]} und {MORGEN_FENSTER[1]} Uhr). 'Netzbezug (W)' kommt "
+       f"aus dem Entscheidungslog (negative Einspeisung = Haus bezieht Netz); "
+       f"leer = keine Decision-Daten im 15-Min-Fenster vor dem Start.\n")
+    ap("| Tag | Start | Start-Regel | Quelle | Netzbezug (W) | Prognose heute (kWh/m²) |")
+    ap("|---|---|---|---|---|---|")
+    decision_rows = parsed.get("decision_rows") or []
     for z in out["morgen_zyklen"]:
         tag = z["start_ts"].strftime("%Y-%m-%d")
         fc = (parsed["forecast_pro_tag"].get(tag) or {}).get("today")
         fc_s = (f"{fc:.2f}" if fc is not None else "–")
+        feedin = _netzbezug_beim_start(z, decision_rows)
+        nb_s = f"{max(0.0, -(feedin or 0.0)):.0f}" if feedin is not None else "–"
         ap(f"| {tag} | {z['start_ts'].strftime('%H:%M')} | {z['start_regel']} | "
-           f"{z['quelle']} | {fc_s} |")
+           f"{z['quelle']} | {nb_s} | {fc_s} |")
 
-    ap("\n## 6. ZU-FRUEH-Ereignisse (Lernsignal)\n")
+    ap("\n## 7. ZU-FRUEH-Ereignisse (Lernsignal)\n")
+    ap("> Fundstelle: `ereignisse.csv`, Code `WARN_ZU_FRUEH`.\n")
     for z in out["zu_frueh"]:
         ap(f"- {z['ts'].strftime('%d.%m %H:%M:%S')}: {z['msg'][:130]}")
+    if not out["zu_frueh"]:
+        ap("- Keine.")
 
-    ap("\n## 7. Warnungen/Fehler (stabile Codes)\n")
-    ap("| Code | Anzahl | | Code | Anzahl |")
-    ap("|---|---|---|---|---|")
-    codes = sorted(out["stat_ereignis_codes"].items(), key=lambda x: -x[1])
-    mid = (len(codes) + 1) // 2
-    for i in range(mid):
-        c1, n1 = codes[i]
-        row = f"| {c1} | {n1} |"
-        if i + mid < len(codes):
-            c2, n2 = codes[i + mid]
-            row += f" {c2} | {n2} |"
-        ap(row)
+    ap("\n## 8. Warnungen und Fehler (stabile Codes)\n")
+    ap("> Fundstelle: `ereignisse.csv`, Spalte `code`. Hier zaehlen NUR "
+       "ERR_/WARN_-Codes - Betriebsereignisse (CYCLE_*, FORECAST, WECHSEL) "
+       "sind keine Stoerungen und stehen separat darunter.\n")
+    codes = sorted(out.get("stat_fehler_codes", Counter()).items(),
+                   key=lambda x: -x[1])
+    if codes:
+        ap("| Code | Anzahl |")
+        ap("|---|---|")
+        for c, n in codes:
+            ap(f"| {c} | {n} |")
+    else:
+        ap("- Keine Warn-/Fehler-Ereignisse im Zeitraum.")
+    betrieb = sorted(out.get("stat_betrieb_codes", Counter()).items(),
+                     key=lambda x: -x[1])
+    if betrieb:
+        ap("\nBetriebsereignisse (keine Fehler): "
+           + ", ".join(f"{c}: {n}" for c, n in betrieb))
 
-    ap("\n### 7b. Stale-Daten-Phasen (Entscheidungen auf veralteten PV-Daten)\n")
+    if out.get("fehler_phasen"):
+        ap("\n### 8a. Groesste Fehler-/Warn-Phasen (Luecke > 10 min = neue Phase)\n")
+        for p in out["fehler_phasen"]:
+            top = ", ".join(f"{c}×{n}" for c, n in p["codes"].most_common(3))
+            ap(f"- {p['von']:%d.%m %H:%M}–{p['bis']:%H:%M}: {p['n']} Ereignisse ({top})")
+
+    ap("\n### 8b. Stale-Daten-Phasen (Entscheidungen auf veralteten PV-Daten)\n")
     gesamt_stale = out.get("stale_gesamt", 0)
     ap(f"- Warnungen 'Solar-Daten veraltet' (waehrend Ausfall alle 5 min): "
        f"**{gesamt_stale}**")
@@ -919,12 +1348,51 @@ def erzeuge_bericht(parsed, out, outdir, stats_roh):
     else:
         ap("- Keine Stale-Phasen im analysierten Zeitraum.")
 
-    ap("\n## 8. Regel-Einschalt-Haeufigkeit (alle Bewertungen)\n")
+    schatten = out.get("schatten") or []
+    if schatten:
+        ap(f"\n### 8c. Schatten-Ereignisse: AUS-Gewinner verdeckt EIN-Regeln "
+           f"({len(schatten)} von {parsed['stats'].get('snapshots', 0)} Bewertungen)\n")
+        ap("> Fundstelle: Rohlog 'Regel-Bewertung'-Bloecke; hoechste Prioritaet "
+           "mit EIN/AUS gewinnt - eine AUS-Regel verdeckt darunterstehende EIN-Regeln.\n")
+        for (gew, verdeckt), n in out["schatten_top"].most_common(8):
+            ap(f"- {n}×  **{gew}** (AUS) verdeckt: {', '.join(verdeckt)}")
+
+    ap("\n## 9. Regel-Einschalt-Haeufigkeit (alle Bewertungen)\n")
+    ap("> Fundstelle: `entscheidungen_kontext.csv` (je Bewertungs-Block alle "
+       "Regeln mit verdict).\n")
     ap("| Regel | EIN | AUS |")
     ap("|---|---|---|")
     for name in sorted(set(out["regel_ein"]) | set(out["regel_aus"]),
                        key=lambda n: -out["regel_ein"][n]):
         ap(f"| {name} | {out['regel_ein'][name]} | {out['regel_aus'][name]} |")
+
+    ap("\n## 10. Laengste blockierte Phasen (Regel will EIN, Kompressor laeuft nicht)\n")
+    ap(f"> Fundstelle: Entscheidungslog (entscheidungs_log.jsonl), Felder "
+       f"`soll_einschalten`/`kompressor_laeuft`. Dauer pro Zeile gedeckelt auf "
+       f"{DT_CAP_STILLSTAND_S:.0f} s (Herzschlag-Intervall), damit eine Log-Luecke "
+       f"nicht als Zustandsdauer durchschlaegt.\n")
+    for p in out.get("blockiert_phasen") or []:
+        ap(f"- {p['von']:%d.%m %H:%M}–{p['bis']:%H:%M}: **{p['min']} min**"
+           + (f" - letzter Grund: {p['grund']}" if p.get("grund") else ""))
+    if not out.get("blockiert_phasen"):
+        ap("- Keine blockierten Phasen gefunden (oder kein Entscheidungslog).")
+
+    ap("\n## 11. Schwellen und Formeln (Auditierbarkeit)\n")
+    ap("| Groesse | Wert | Bedeutung |")
+    ap("|---|---|---|")
+    ap(f"| KURZZYKLUS_MIN | {KURZZYKLUS_MIN:.0f} min | Zyklus darunter = Kurzzyklus |")
+    ap(f"| OVERSHOOT_SCHWELLE_C | {OVERSHOOT_SCHWELLE_C} °C | "
+       f"max(unten) >= Schwelle = Overshoot-Zyklus |")
+    ap("| Steuer-Abschaltgrenze | 48,0 °C | unten >= Grenze -> Regel AUS (Steuerung) |")
+    ap(f"| PV_VERPASST_AB_W | {PV_VERPASST_AB_W:.0f} W | Einspeisung in Kuehlphase "
+       f"= verschenkte PV-Nutzung |")
+    ap(f"| MORGEN_FENSTER | {MORGEN_FENSTER[0]}-{MORGEN_FENSTER[1]} Uhr | "
+       f"Fenster fuer Morgen-Netzbezug |")
+    ap(f"| DT_CAP_LAEUFT_S | {DT_CAP_LAEUFT_S:.0f} s | Nachlauf-Dauer-Cap je Zeile |")
+    ap(f"| DT_CAP_STILLSTAND_S | {DT_CAP_STILLSTAND_S:.0f} s | "
+       f"Blockiert-Dauer-Cap je Zeile |")
+    ap(f"| NETZKAUF_GRENZE_W | {NETZKAUF_GRENZE_W} W | Quellen-Klassifizierung "
+       f"(feedin darunter = Netz, siehe analysis_core.py) |")
 
     md = "\n".join(l) + "\n"
     with open(os.path.join(outdir, "analyse_bericht.md"), "w", encoding="utf-8") as f:
@@ -981,6 +1449,14 @@ def _write_quality_report(report, outdir):
 
 def main(argv=None):
     global LOG_PFAD, AUSGABE_DIR
+
+    # Der Bericht enthaelt Umlaute, Grad-Zeichen und Ampel-Symbole. Auf der
+    # Windows-Konsole (cp1252) sonst UnicodeEncodeError; errors="replace"
+    # garantiert, dass die Analyse nie am Printing scheitert.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError):
+        pass
 
     args = _parse_args(argv)
     LOG_PFAD = args.log
