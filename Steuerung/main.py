@@ -481,6 +481,17 @@ async def setup_application():
     
     # 2. State init
     state = State(config_manager)
+
+    # 3. Logging setup - bewusst VOR der Zustands-Wiederherstellung.
+    # BEFUND 07.12.2026: setup_logging lief bisher NACH load_plan/load_abschluss.
+    # Deren INFO-Meldungen (z. B. "Legionellen-Abschluss wiederhergestellt:
+    # <datum> (KW <n>)") gingen damit nach JEDEM Neustart verloren - das Log
+    # bestaetigte nie, dass das Wochen-Gate wieder aktiv ist. Auch der
+    # Runtime-Contract-critical (unten) war bisher nur im Journal sichtbar,
+    # nicht im Logfile.
+    setup_logging(enable_full_log=True, telegram_config=state.config.Telegram)
+    logging.info("Starten der Wärmepumpensteuerung (Refactored)...")
+
     try:
         validate_runtime_contract(state)
     except RuntimeContractError:
@@ -499,10 +510,6 @@ async def setup_application():
     restore_persisted_compressor_pause(state)
     learning_engine = LearningEngine()
     state.learning_engine = learning_engine
-    
-    # 3. Logging setup
-    setup_logging(enable_full_log=True, telegram_config=state.config.Telegram)
-    logging.info("Starten der Wärmepumpensteuerung (Refactored)...")
 
     # 3b. Startup-Diagnose: Wurde der VORIGE Lauf unsauber beendet (z. B.
     # OOM-Kill)? Muss VOR markiere_lauf_start() passieren, sonst ist die

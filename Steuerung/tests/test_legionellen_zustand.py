@@ -95,6 +95,23 @@ def _beende_state():
     )
 
 
+def test_logging_setup_laeuft_vor_der_zustands_wiederherstellung():
+    """BEFUND 07.12.2026: setup_logging lief NACH load_plan/load_abschluss -
+    die Meldung 'Legionellen-Abschluss wiederhergestellt' wurde ohne Handler
+    verworfen und tauchte nach keinem Neustart im Log auf. Vertrags-Test:
+    Das Logging-Setup muss vor der Zustands-Wiederherstellung stehen, damit
+    der Wochen-Gate-Zustand nach jedem Start im Log pruefbar ist."""
+    import inspect
+
+    import main
+    src = inspect.getsource(main.setup_application)
+    i_setup = src.index("setup_logging(")
+    i_plan = src.index("load_plan(state)")
+    i_abschluss = src.index("load_abschluss(state)")
+    assert i_setup < i_plan, "setup_logging muss vor load_plan stehen"
+    assert i_setup < i_abschluss, "setup_logging muss vor load_abschluss stehen"
+
+
 def test_abschluss_ueberlebt_den_neustart():
     """Datum, KW und Endzeit stehen nach dem Neustart wieder im State."""
     vorher = _leerer_state()
