@@ -276,10 +276,44 @@ def evaluate_legionellen(
         result.set_reason_code("waiting_source")
         result.grund = f"Legionellen wartet auf PV/Batterie: {quelle_text}"
         return result
+    # BEFUND 07.12.2026 (Produktion): Die Prophylaxe startete an einem
+    # Montag. Das war korrekt (Wochentags-Gate geloest), ABER im Log nicht
+    # erkennbar: "faellig: Starte mit PV auf 60C" liest sich exakt wie ein
+    # normaler Freitag-Start. Wer das Gate geloest hat (Nachversuch oder
+    # Hygiene-Frist) muss in der Meldung stehen - sonst wirkt ein
+    # erlaubter Ausnahmelauf wie ein Regel-Fehler.
+    gate_hinweis = ""
+    if nachversuch:
+        gate_hinweis = (
+            "Nachversuch der abgebrochenen Fahrt - Wochentags-Gate "
+            "bewusst geloest"
+        )
+    elif hygiene_notfall:
+        frist_tage = 14
+        try:
+            frist_tage = int(getattr(legionellen_cfg, "max_tage_ohne_lauf", 14))
+        except (TypeError, ValueError):
+            frist_tage = 14
+        vergangen = ""
+        if legionellen_last_done is not None:
+            try:
+                ref = (
+                    legionellen_last_done.date()
+                    if hasattr(legionellen_last_done, "date")
+                    else legionellen_last_done
+                )
+                vergangen = f", letzter Lauf vor {(now.date() - ref).days} Tagen"
+            except (AttributeError, TypeError, ValueError):
+                vergangen = ""
+        gate_hinweis = (
+            f"Hygiene-Notfall: Frist von {frist_tage} Tagen ueberschritten"
+            f"{vergangen} - Wochentags-Gate bewusst geloest"
+        )
     result.einschalten = True
     result.grund = (
         f"Legionellenprophylaxe faellig: Starte mit {quelle_text} auf "
         f"{legionellen_cfg.target_temp_c:.0f}C (unten {t_unten:.1f}C)"
+        + (f" [{gate_hinweis}]" if gate_hinweis else "")
     )
     return result
 
