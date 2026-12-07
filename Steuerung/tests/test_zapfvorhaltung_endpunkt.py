@@ -43,6 +43,24 @@ def mit_engine(monkeypatch, tmp_path):
 
 
 class TestEndpunkt:
+    def test_findet_engine_im_live_state_nach_snapshot_umbau(
+            self, monkeypatch, tmp_path):
+        """BUGFIX 07.12.2026 (Produktionsfall): shared_state ist der
+        Status-Snapshot (ohne learning_engine-Referenz) - die lebende
+        Engine haengt am control_state. Ohne den Fix meldete der
+        Endpunkt im Betrieb immer 'keine Lernengine im State' und die
+        WebApp zeigte 'Zapfungs-Vorhaltung: nicht verfuegbar'."""
+        from types import SimpleNamespace
+        monkeypatch.setattr(api, "API_KEY", "test-secret")
+        eng = _engine(tmp_path)
+        monkeypatch.setattr(
+            api, "shared_state", SimpleNamespace(_is_status_snapshot=True))
+        live = type("_Live", (), {})()
+        live.learning_engine = eng
+        monkeypatch.setattr(api, "control_state", live)
+        r = api.debug_zapfvorhaltung(x_api_key="test-secret")
+        assert r["verfuegbar"] is True, r
+
     def test_ohne_lernengine_meldet_es(self, monkeypatch):
         monkeypatch.setattr(api, "API_KEY", "test-secret")
         monkeypatch.setattr(api, "shared_state", None)

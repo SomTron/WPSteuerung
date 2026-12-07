@@ -1830,8 +1830,25 @@
                             const ev = lrn.letzte_zapfung;
                             const ts = ev.timestamp ? ev.timestamp.slice(11, 16) : '?';
                             const drop = Number(ev.drop_gesamt_k || 0).toFixed(1);
-                            const nutzen = Math.round(drop * 0.5 * 10) / 10;
-                            lzEl.textContent = ts + ' Uhr &rarr; Abfall ' + drop + 'K (gew.), CalcStart-Einsparung ~' + nutzen + 'h';
+                            // BUGFIX 07.12.2026: Bisher wurde drop*0.5 (KELVIN)
+                            // direkt mit "h"-Label angezeigt. Die Regel rechnet
+                            // aber Stunden: hours_needed -= drop*0.5/Rate
+                            // (regel_calculated_start.py). Bei 15,7K Abfall und
+                            // 5,02 C/h sind ~1,6h gemeint, nicht ~7,9h - die
+                            // Anzeige ueberschaetzte die Learning-Wirkung um
+                            // den Faktor Rate. Rate = gelernte Heizrate der
+                            // aktuellen Saison (wie die Regel), Default 3,0 C/h
+                            // wenn noch nicht genuegend Samples.
+                            const saisonKey = {
+                                winter: 'winter', fruehling: 'transition',
+                                herbst: 'transition', sommer: 'summer'
+                            }[lrn.saison] || 'winter';
+                            const hr = ((lrn.heat_rates || {})[saisonKey] || {});
+                            const rate = (Number(hr.count) >= 3 && Number(hr.avg) > 0)
+                                ? Number(hr.avg) : 3.0;
+                            const nutzen = Math.round((Number(drop) * 0.5 / Math.max(rate, 0.1)) * 10) / 10;
+                            const rateStr = rate.toFixed(1).replace('.', ',');
+                            lzEl.textContent = ts + ' Uhr &rarr; Abfall ' + drop + 'K (gew.), CalcStart-Einsparung ~' + nutzen + 'h (bei ' + rateStr + ' C/h)';
                             lzEl.title = 'Temp-Verlauf: unten ' + (ev.drop_unten_k ?? '?') + 'K, mitte ' + (ev.drop_mitte_k ?? '?') + 'K, oben ' + (ev.drop_oben_k ?? '?') + 'K';
                         } else if (lzEl) {
                             lzEl.textContent = 'keine erkannte Zapfung';

@@ -82,7 +82,12 @@ def debug_lernstand(
     Kein Schreibzugriff, keine sensiblen Daten (nur Aggregate).
     """
     api._check_api_key(x_api_key)
-    le = getattr(api.shared_state, "learning_engine", None)
+    # BUGFIX 07.12.2026: shared_state ist der Status-SNAPSHOT ohne lebende
+    # Engine-Referenz (nur learning_engine_summary). Der Live-State haengt
+    # an control_state - _control_state() waehlt die passende State-Art. Ohne
+    # diesen Fix meldete der Endpunkt im Betrieb immer "keine Lernengine
+    # im State", obwohl /status Lerndaten aus dem Snapshot liefert.
+    le = getattr(api._control_state(), "learning_engine", None)
     if le is None:
         return {"verfuegbar": False, "grund": "keine Lernengine im State"}
     try:

@@ -32,6 +32,25 @@ def test_endpunkt_ohne_engine_meldet_verfuegbar_false(monkeypatch):
     assert "grund" in antwort
 
 
+def test_endpunkt_findet_engine_im_live_state_nach_snapshot_umbau(
+        monkeypatch, lern_engine):
+    """BUGFIX 07.12.2026 (Produktionsfall): /debug/lernstand las die Engine
+    aus ``shared_state`` - das ist aber der Status-SNAPSHOT aus
+    ``build_status_snapshot`` und traegt keine lebende Engine-Referenz
+    (nur ``learning_engine_summary``). Im Betrieb meldete der Endpunkt
+    deshalb dauerhaft 'keine Lernengine im State', obwohl /status volle
+    Lerndaten lieferte. Production-Verdrahtung: shared_state = Snapshot,
+    control_state = Live-State mit Engine."""
+    monkeypatch.setattr(api, "API_KEY", "test-secret")
+    monkeypatch.setattr(
+        api, "shared_state", SimpleNamespace(_is_status_snapshot=True))
+    monkeypatch.setattr(
+        api, "control_state", SimpleNamespace(learning_engine=lern_engine))
+    antwort = api.debug_lernstand(x_api_key="test-secret")
+    assert antwort["verfuegbar"] is True, antwort
+    assert "eintraege" in antwort
+
+
 def test_endpunkt_zeigt_die_gelernten_aggregate(monkeypatch, lern_engine):
     monkeypatch.setattr(api, "API_KEY", "test-secret")
     monkeypatch.setattr(api, "shared_state", SimpleNamespace(

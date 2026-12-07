@@ -1522,7 +1522,15 @@ def debug_zapfvorhaltung(
     Kein Schreibzugriff, keine sensiblen Daten (nur Aggregate).
     """
     _check_api_key(x_api_key)
-    le = getattr(shared_state, "learning_engine", None)
+    # BUGFIX 07.12.2026: shared_state ist der STATUS-SNAPSHOT
+    # (build_status_snapshot) und traegt bewusst keine lebenden
+    # Objekt-Referenzen - sein learning_engine-Attribut existiert nicht.
+    # Der Endpunkt meldete deshalb im Betrieb dauerhaft
+    # "keine Lernengine im State" (WebApp: "Zapfungs-Vorhaltung: nicht
+    # verfuegbar"), obwohl die Engine laeuft. Die lebende Engine haengt
+    # am Main-State; _control_state() waehlt Snapshot- oder Live-State
+    # passend zur Verdrahtung.
+    le = getattr(_control_state(), "learning_engine", None)
     if le is None:
         return {"verfuegbar": False, "grund": "keine Lernengine im State"}
     try:
