@@ -2065,13 +2065,19 @@ class LearningEngine:
         except (TypeError, ValueError):
             return
         # Alle drei Fuehler muessen vorliegen - sonst keine Aussage.
-        werte = [temp_dict.get(k) for k in ("unten", "mittig", "oben")]
-        if any(v is None for v in werte):
-            return
-        try:
-            min_sensor = min(float(v) for v in werte)
-        except (TypeError, ValueError):
-            return
+        # Explizite Schleife statt any()-Check: mypy verfeinert den Typ so
+        # (CI-Fehler learning_engine.py:2072 - float() auf float|None).
+        # Zur Laufzeit bleibt das Verhalten identisch.
+        werte: List[float] = []
+        for k in ("unten", "mittig", "oben"):
+            v = temp_dict.get(k)
+            if v is None:
+                return
+            try:
+                werte.append(float(v))
+            except (TypeError, ValueError):
+                return
+        min_sensor = min(werte)
 
         # Schutz: ungewoehnliche Zapfung in der Naehe -> nicht werten.
         if self._zapfung_in_naehe(start):

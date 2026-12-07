@@ -56,7 +56,11 @@ def _aufrufen(records, laeuft, ziel, regel_dict, jetzt=None):
     pcl._last_heizplan_log = None
     pcl._logge_heizplan(
         state,
-        _Erg(regel_dict, name="CalcStart") if regel_dict is not None or True else None,
+        # Bewusst AUCH bei regel_dict=None ein _Erg: _logge_heizplan muss den
+        # Fall "keine Planung" ueber ein CalcStart-Ergebnis mit leerem
+        # regel_dict abbilden (Test "kein Start geplant"). Das fruehere
+        # "... is not None or True" war ein toter Zweig (SIM222).
+        _Erg(regel_dict, name="CalcStart"),
         [_Erg(regel_dict)] if regel_dict is not None else [],
         40.0, "unten", ziel, 3.0,
         jetzt or datetime(2026, 9, 28, 14, 0),

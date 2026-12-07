@@ -7,10 +7,15 @@ erhaelt die Abwaertskompatibilitaet.
 import logging
 from collections import OrderedDict
 from datetime import datetime, timedelta
-from typing import Optional, Dict, Tuple, List
+from typing import TYPE_CHECKING, Optional, Dict, Tuple, List
 
 from json_config import ForecastConfig
 from rule_types import RegelErgebnis
+
+if TYPE_CHECKING:
+    # Nur fuer die Annotation von _default_parameter(): das Modell wird im
+    # Betrieb lazy importiert (import teuer, erst bei Cache-Miss noetig).
+    from thermal_modell import SpeicherParameter
 
 
 class MemoCache:
@@ -280,7 +285,7 @@ def _energiequelle_mit_grund(
     battery_min_watt: float = 50.0,
     solar_stale: bool = False,
     pv_erlaubt: bool = True,
-) -> tuple:
+) -> Tuple[bool, str]:
     """Wie _energiequelle_ok, aber mit stabiler Quelle und lesbarem Grund."""
     from priority_control import classify_energy_source as _ces
     status = _ces(
@@ -426,14 +431,14 @@ def _uhr_text(stunde: float) -> str:
 #: Cache fuer die Vorwaertssimulation (#2): wird pro 10-s-Zyklus je Etappe
 #: aufgerufen, obwohl sich die Temperaturen meist kaum aendern. Key auf die
 #: gerundeten Temperaturen + Etappen-Parameter; bei Ueberlauf wird geleert.
-_ETAPPEN_CACHE: dict = {}
+_ETAPPEN_CACHE: Dict[Tuple, Tuple[float, bool]] = {}
 
 #: #4: Einmalig gebautes Standard-Modell (kalibriert). Verhindert, dass bei
 #: jedem Cache-Miss ein neues SpeicherParameter-Objekt erzeugt wird.
-_GEMESSENE_PARAMETER = None
+_GEMESSENE_PARAMETER: "Optional[SpeicherParameter]" = None
 
 
-def _default_parameter():
+def _default_parameter() -> "SpeicherParameter":
     """Gemeinsames, kalibriertes Standardmodell (Singleton, #4)."""
     global _GEMESSENE_PARAMETER
     if _GEMESSENE_PARAMETER is None:

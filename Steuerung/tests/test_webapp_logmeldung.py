@@ -11,6 +11,7 @@ import os
 import sys
 
 import pytest
+from pydantic import ValidationError
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
@@ -120,8 +121,10 @@ def test_clientfehler_ohne_key_wird_abgewiesen(caplog):
 
 def test_clientfehler_begrenzt_laenge():
     """Ein fehlerhafter Client darf das Log nicht mit Romanen fuellen."""
-    with pytest.raises(Exception):
-        # Pydantic weist zu lange Meldungen ab (max_length=500)
+    with pytest.raises(ValidationError):
+        # Pydantic weist zu lange Meldungen ab (max_length=500).
+        # ValidationError statt Exception: der Test darf auch technische
+        # Fehler (Import/Tippfehler) nicht als Bestehen werten.
         api.ClientFehler(meldung="x" * 5000)
 
 

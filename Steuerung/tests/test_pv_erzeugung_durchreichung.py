@@ -76,7 +76,11 @@ def test_erzeugung_statt_ac_wert_bei_der_quellepruefung(solar_rufe):
         # pv_acpower traegt ab hier die ERZEUGUNG, nicht mehr den
         # Wechselrichterausgang.
         assert kwargs.get("pv_acpower") == 2914.0, kwargs
-        assert kwargs.get("pv_erzeugung_watt") is None or True
+        # Das Feld darf fehlen ODER den korrekten Erzeugungswert tragen -
+        # ein dort landender veralteter AC-Wert (210) waere die
+        # Regression, die dieser Test auffangen soll. Das fruehere
+        # "... is None or True" hat niemals etwas geprueft.
+        assert kwargs.get("pv_erzeugung_watt") in (None, 2914.0), kwargs
 
 
 def test_alle_drei_stellen_sehen_denselben_wert(solar_rufe):

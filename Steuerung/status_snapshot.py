@@ -86,9 +86,11 @@ def build_status_snapshot(state):
         "last_api_call", "last_forecast_update", "last_forecast_attempt",
         "last_state_write_ok", "last_state_write_error",
     )
-    setattr(snapshot, "learning_engine_summary", _learning_summary(
+    # Direkte Zuweisung statt setattr mit Konstante (B010): identisches
+    # Verhalten auf dem SimpleNamespace, aber statisch pruefbar.
+    snapshot.learning_engine_summary = _learning_summary(
         getattr(state, "learning_engine", None)
-    ))
+    )
     for name in root_fields:
         if name == "learning_engine_summary":
             continue

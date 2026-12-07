@@ -98,4 +98,5 @@ class TestGemessenesPreset:
             speicher.schritt(900.0, kompressor_ein=True)
         t = speicher.temperaturen
         assert all(-1.0 <= wert <= 99.0 for wert in t.values()), t
-        assert t["unten"] > t["mitte"] or True      # nur Plausibilitaet, kein Zwang
+        # Die Schichtungs-Plausibilitaet ("unten > mitte") war als
+        # "... or True" toter Code - keine Zwangs-Anforderung des Modells.

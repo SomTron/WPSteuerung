@@ -96,7 +96,7 @@ def test_yaml_ist_wohlgeformt():
     """
     try:
         import yaml
-    except ImportError:
+    except ImportError as err:
         # Nur mit Begruendung ueberspringen, wenn das Paket fuer diese
         # Python-Version gar kein Wheel hat. Sonst ist es ein echter Fehler.
         if sys.version_info >= (3, 14):
@@ -106,7 +106,7 @@ def test_yaml_ist_wohlgeformt():
                 "die YAML-Pruefung laeuft in der CI (3.12)")
         raise AssertionError(
             "PyYAML fehlt - es steht in requirements-dev.txt. Ohne das Paket "
-            "wird die Workflow-Datei nie geprueft (stiller Skip).")
+            "wird die Workflow-Datei nie geprueft (stiller Skip).") from err
 
     with open(WORKFLOW, encoding='utf-8') as fh:
         d = yaml.safe_load(fh)

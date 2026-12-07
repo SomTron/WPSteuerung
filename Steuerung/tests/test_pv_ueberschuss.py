@@ -11,6 +11,7 @@ import os
 import sys
 
 import pytest
+from pydantic import ValidationError
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -198,7 +199,10 @@ def test_ohne_sommer_schwelle_bleibt_der_winterwert():
 
 
 def test_sommer_schwelle_kleiner_als_winter_wird_abgelehnt():
-    with pytest.raises(Exception):
+    # Pydantic-Model-Validator: ValueError wird zu ValidationError.
+    # Der blinde pytest.raises(Exception) haette auch jeden anderen Fehler
+    # (Import, Tippfehler) als "bestanden" gewertet.
+    with pytest.raises(ValidationError):
         PVUeberschussConfig(einspeisung_min_watt=1000.0,
                             einspeisung_min_watt_sommer=500.0)
 
@@ -240,7 +244,7 @@ def test_einspeisung_hat_vorrang_und_heizt_bis_48():
 
 
 def test_batterie_abschaltgrenze_wird_validiert():
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         # Ueber der Ausschaltgrenze (48 C) -> unzulaessig
         PVUeberschussConfig(batterie_ausschalten_bei_c=50.0)
 

@@ -187,6 +187,14 @@ def bewerte_alle_regeln(*args, **kwargs):
     if args and isinstance(args[0], RuleContext):
         return _bewerte_alle_regeln(args[0])
     if args:
+        # Guard: zip() schneidet ueberzählige Positional-Args sonst STILL ab
+        # (B905-Klasse). Lieber laut scheitern als falsch durchrechnen.
+        if len(args) > len(_CTX_FIELD_ORDER):
+            raise TypeError(
+                f"bewerte_alle_regeln: {len(args)} positionale Argumente, "
+                f"erwartet hoechstens {len(_CTX_FIELD_ORDER)} - zusaetzliche "
+                "Argumente muessten verworfen werden"
+            )
         for _name, _wert in zip(_CTX_FIELD_ORDER, args):
             kwargs[_name] = _wert
     return _bewerte_alle_regeln(RuleContext(**kwargs))
