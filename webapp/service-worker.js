@@ -28,7 +28,10 @@
 // waehrend die Regel schon "ZU SPAET" meldet.
 // v24 (12.11.2026): Die Energiekarte steht wieder in einer eigenen Zeile direkt
 // unter der Temperaturkarte - die Huelle muss neu geladen werden.
-const CACHE_NAME = 'wp-webapp-shell-v31';
+// v32 (09.12.2026): Keine Inline-Handler mehr (data-action-Delegation) und
+// stale-while-revalidate fuer app.js/app.css/vendor - Huelle neu laden,
+// sonst laeuft die alte Fassung weiter.
+const CACHE_NAME = 'wp-webapp-shell-v32';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.
@@ -117,23 +120,27 @@ self.addEventListener('fetch', event => {
         return;
     }
 
-    // Vendor-Bibliotheken (Chart.js, Zoom-Plugin): cache-first. Die Dateien
-    // liegen lokal im Repo und aendern sich nur mit dem Deployment - dafuer
-    // sorgt der Cache-Name. Ohne diesen Zweig waeren sie offline nicht
-    // verfuegbar und der Temperaturverlauf fehlte.
+    // Vendor-Bibliotheken (Chart.js, Zoom-Plugin) + app.css/app.js:
+    // stale-while-revalidate. Frueher cache-first: eine geaenderte Huelle
+    // wurde erst nach einem vergessenen CACHE_NAME-Bump sichtbar - also
+    // potentiell nie. Jetzt sofort aus dem Cache antworten UND im
+    // Hintergrund frisch laden + Cache aktualisieren; offline bleibt die
+    // letzte Fassung die Rueckfallebene. Ohne diesen Zweig waeren die
+    // Bibliotheken offline nicht verfuegbar und der Chart fehlte.
     if (url.pathname.startsWith('/vendor/') ||
         url.pathname === '/app.css' || url.pathname === '/app.js') {
         event.respondWith(
             caches.match(event.request).then(cached => {
-                if (cached) return cached;
-                return fetch(event.request).then(response => {
+                const aktualisieren = fetch(event.request).then(response => {
                     if (response && response.ok) {
                         const copy = response.clone();
                         caches.open(CACHE_NAME)
                             .then(cache => cache.put(event.request, copy));
                     }
                     return response;
-                });
+                }).catch(() => cached);
+                event.waitUntil(aktualisieren);
+                return cached || aktualisieren;
             })
         );
     }

@@ -111,7 +111,10 @@
         // durchgaengig "Mittagsstromtief" (Haushaltsstrom, nicht Zapfungen).
         // 1.10.42: CalcStart-Etappen zeigen den Mittagsstromtief-Aufschlag im
         // Puffer (vorher stand "Puffer 1.4 h" neben "ZU SPAET" der Regel).
-        const APP_VERSION = '1.10.50';
+        // 1.10.51: Keine Inline-Handler mehr (data-action-Delegation) -
+        // Voraussetzung fuer die strikte CSP (api.py); Huelle per
+        // Cache-Header + Service-Worker-v32 immer frisch.
+        const APP_VERSION = '1.10.51';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');

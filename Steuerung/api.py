@@ -450,13 +450,50 @@ _LIVE_NO_STORE_PATHS = {
 }
 
 
+# --- Sicherheits-/Cache-Header fuer die App-Huelle (Punkte 4+5) ----------
+# Strikte CSP nur fuer die Huelle (HTML/JS/CSS/Vendor/Manifest/Icons), NICHT
+# fuer die API: /docs (Swagger) braucht Inline-Skripte und wuerde sonst
+# brechen; JSON-Antworten brauchen keine CSP. Skripte ausschliesslich 'self'
+# (keine Inline-Handler mehr - data-action-Delegation in app.js); die von
+# app.js generierten Karten nutzen viele Inline-Style-Attribute, dafuer ist
+# style-src-attr gezielt erlaubt, Stylesheet-Elemente bleiben 'self'+Fonts.
+_WEBAPP_CSP = (
+    "default-src 'self'; script-src 'self'; "
+    "style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; "
+    "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
+    "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
+    "worker-src 'self'; manifest-src 'self'; object-src 'none'; "
+    "base-uri 'self'; frame-ancestors 'none'"
+)
+_SHELL_PATHS = {
+    "/", "/index.html", "/app.js", "/app.css",
+    "/service-worker.js", "/manifest.json",
+    "/icon-192.png", "/icon-512.png", "/favicon.ico",
+}
+_SHELL_PREFIXE = ("/vendor/", "/static/")
+
+
+def _ist_shell_pfad(pfad: str) -> bool:
+    """True fuer alle Pfade der WebApp-Huelle (fuer CSP/Cache-Header)."""
+    return pfad in _SHELL_PATHS or pfad.startswith(_SHELL_PREFIXE)
+
+
 @app.middleware("http")
 async def add_live_no_store_headers(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path in _LIVE_NO_STORE_PATHS or request.url.path.startswith("/history/"):
+    pfad = request.url.path
+    if pfad in _LIVE_NO_STORE_PATHS or pfad.startswith("/history/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+    elif _ist_shell_pfad(pfad):
+        # Huelle: nie blind aus dem HTTP-Cache ausliefern (sonst alte Fassung
+        # nach einem Deploy), aber bedingte Anfrage erlaubt (ETag/Last-Modified
+        # der FileResponse) - Wiederholungsladung kostet nur einen 304.
+        response.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
+        response.headers["Content-Security-Policy"] = _WEBAPP_CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
 # CORS: Standardmaessig keine fremden Origins. Auf dem Pi koennen erlaubte

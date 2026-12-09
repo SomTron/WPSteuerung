@@ -688,3 +688,41 @@ def test_app_template_div_balance_und_energie_karte():
     )
 
 
+# --- Punkte 4+5+6 (09.12.2026): CSP, Cache-Header, SW-Update-Strategie --------
+def test_shell_header_csp_und_cache_differenziert():
+    """Punkte 4+5 (api.py): Die Huelle bekommt CSP + Revalidierung, Live-Daten
+    bleiben no-store, die API (/docs) bekommt KEINE CSP (Swagger braucht
+    Inline-Skripte). Die Pruefung laeuft gegen die echten Header-Funktionen.
+    """
+    import api
+
+    assert api._ist_shell_pfad("/")
+    assert api._ist_shell_pfad("/app.js")
+    assert api._ist_shell_pfad("/vendor/chart.umd.min.js")
+    assert api._ist_shell_pfad("/service-worker.js")
+    assert not api._ist_shell_pfad("/status")
+    assert not api._ist_shell_pfad("/docs")
+    assert not api._ist_shell_pfad("/health")
+
+    csp = api._WEBAPP_CSP
+    assert "script-src 'self'" in csp
+    assert "unsafe-inline" not in csp.split("style-src-attr")[0], (
+        "script-src darf kein unsafe-inline enthalten")
+    assert "object-src 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "fonts.googleapis.com" in csp and "fonts.gstatic.com" in csp
+
+
+def test_service_worker_aktualisiert_huelle_im_hintergrund():
+    """Punkt 6: app.js/app.css/vendor werden stale-while-revalidate (nicht
+    cache-first) geliefert - eine geaenderte Huelle kommt ohne vergessenen
+    CACHE_NAME-Bump an; offline bleibt der Cache die Rueckfallebene.
+    """
+    worker = (WEBAPP / "service-worker.js").read_text(encoding="utf-8")
+    assert "return cached || aktualisieren" in worker
+    assert "event.waitUntil(aktualisieren)" in worker
+    # Frueheres cache-first-Muster darf nicht wiederkommen.
+    assert "if (cached) return cached;" not in worker
+    assert re.search(r"const CACHE_NAME = 'wp-webapp-shell-v\d+'", worker)
+
+
