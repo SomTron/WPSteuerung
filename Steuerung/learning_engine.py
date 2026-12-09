@@ -516,7 +516,10 @@ class LearningData:
     #: Vorhaltung ist der schlimmste Fall relevant, nicht der Mittelwert.
     learned_zapfmenge_peak_l: float = 0.0
 
-    version: int = 4
+    # v5 (12/2026, Prio 1): Stunden-Abweichungen vor dem Watt-Fix
+    # (doppelte Flaechen-Multiplikation, Commit a849c55, Deploy 09.12.)
+    # werden beim Laden einmalig verworfen - siehe _migriere_stunden_abweichungen.
+    version: int = 5
     komfort_verletzungen: List[str] = field(default_factory=list)
 
     # ── Baustein A: Quellen-Attribution ──
@@ -619,6 +622,49 @@ def _get_season(month: int) -> str:
     return "summer"
 
 
+# Erster voller Tag mit sauberer Stundenbuchung nach dem Watt-Fix
+# (Commit a849c55, deployed 09.12.2026): Die Buckets vom 09.12. selbst sind
+# gemischt (vor dem Deploy x10, danach korrekt) und werden mit verworfen.
+# Eintraege davor (21.10.-08.12.) wurden korrekt als W/m2 x Flaeche
+# gerechnet und bleiben erhalten.
+_STUNDEN_ABWEICHUNG_AB_TAG = "2026-12-10"
+
+
+def _migriere_stunden_abweichungen(raw_deviations, version):
+    """Einmalige Migration (v4 -> v5): verfälschte Stunden-Abweichungen weg.
+
+    Vor dem Watt-Fix (a849c55) rechnete ``_erfasse_stunden_abweichung``
+    die bereits in Watt vorliegenden Eingaben nochmals mit der
+    Arrayflaeche (Faktor ~10 zu gross, live: 14 Uhr = 16048 Wh statt
+    ~1605 Wh). Solange solche Tage im Median der Stundenfaktoren
+    stecken, klemmen die Faktoren auf 0,2 und das PV-Fenster faellt auf
+    den globalen fc_ratio zurueck statt auf die Stundenkorrektur.
+
+    Strategie: Nur Eintraege mit Tag >= ``_STUNDEN_ABWEICHUNG_AB_TAG``
+    behalten (die sind nachweislich sauber gebucht). Bei ``version >= 5``
+    passiert nichts mehr (idempotent). Unlesbare Keys fallen weg.
+    """
+    if not isinstance(raw_deviations, dict) or not raw_deviations:
+        return {}
+    try:
+        ver = int(version)
+    except (TypeError, ValueError):
+        ver = 0
+    if ver >= 5:
+        return dict(raw_deviations)
+    behalten = {
+        k: v for k, v in raw_deviations.items()
+        if isinstance(v, dict) and str(k)[:10] >= _STUNDEN_ABWEICHUNG_AB_TAG
+    }
+    verworfen = len(raw_deviations) - len(behalten)
+    if verworfen:
+        logging.info(
+            "Learning: Stunden-Abweichungen migriert (v%d -> v5): "
+            "%d verfaelschte Buckets vor %s verworfen, %d behalten",
+            ver, verworfen, _STUNDEN_ABWEICHUNG_AB_TAG, len(behalten))
+    return behalten
+
+
 def _learning_data_aus_raw(raw, defaults, usage_events):
     """Generischer Loader: alle ``LearningData``-Felder aus ``raw``.
 
@@ -629,7 +675,8 @@ def _learning_data_aus_raw(raw, defaults, usage_events):
     Werte fallen auf den Dataclass-Default zurueck, Fremdfelder werden
     ignoriert. Die bekannten Spezialbehandlungen bleiben erhalten:
     Heat-Rate-Sanitisierung, Surplus-Pruning (28 Tage), Tagesbilanz-
-    Filter (nur Eintraege mit "saison"), Start-Korrektur-Migration und
+    Filter (nur Eintraege mit "saison"), Start-Korrektur-Migration,
+    Stunden-Abweichungs-Migration (v4 -> v5, Prio 1) und
     Config-Key-Filterung.
     """
     if not isinstance(raw, dict):
@@ -659,6 +706,14 @@ def _learning_data_aus_raw(raw, defaults, usage_events):
                 dict(e) for e in (raw.get("tages_haushalt", []) or [])
                 if isinstance(e, dict) and e.get("saison")
             ]
+            continue
+        if f.name == "forecast_hourly_deviations":
+            # Prio-1-Migration (v4 -> v5): Vor dem Watt-Fix mit der
+            # Flaeche doppelt multiplizierte Tages-Buckets verwerfen.
+            # Version aus dem Roh-JSON lesen (noch nicht verarbeitet).
+            kwargs[f.name] = _migriere_stunden_abweichungen(
+                raw.get("forecast_hourly_deviations", {}) or {},
+                raw.get("version", 0))
             continue
         if f.name == "start_korrektur":
             kwargs[f.name] = _sanitisiere_start_korrektur(
@@ -692,6 +747,17 @@ def _learning_data_aus_raw(raw, defaults, usage_events):
     for _pflicht in ("cycles", "learned_target_hour", "target_hour_samples"):
         if _pflicht not in kwargs:
             kwargs[_pflicht] = getattr(defaults, _pflicht)
+    # Versions-Anhebung der Stunden-Abweichungs-Migration (Prio 1):
+    # Der generische Durchlauf uebernimmt sonst die alte Version (4) aus
+    # dem JSON - dann wuerde beim naechsten Start erneut migriert und
+    # dabei evtl. schon sauber gelernte Eintraege verworfen. Wer migriert
+    # wurde, traegt ab jetzt v5 (Dataclass-Default der neuen Datei).
+    try:
+        _ver_geladen = int(kwargs.get("version", 0) or 0)
+    except (TypeError, ValueError):
+        _ver_geladen = 0
+    if _ver_geladen < 5:
+        kwargs["version"] = 5
     return LearningData(**kwargs)
 
 
@@ -772,7 +838,7 @@ class LearningEngine:
             heat_rates={"winter": {"avg": 3.0, "count": 0},
                        "transition": {"avg": 3.0, "count": 0},
                        "summer": {"avg": 3.0, "count": 0}},
-            learned_target_hour=17.0, target_hour_samples=0, version=4
+            learned_target_hour=17.0, target_hour_samples=0, version=5
         )
         try:
             if os.path.exists(self.data_path):

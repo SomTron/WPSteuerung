@@ -84,6 +84,84 @@ class TestGenerischerLoader:
         assert eng.data.morning_target_hour_samples_we == 0
 
 
+class TestStundenAbweichungsMigration:
+    """Prio 1 (12/2026): Vor dem Watt-Fix (a849c55) wurden die Eingaben
+    (bereits Watt) nochmals mit der Arrayflaeche multipliziert - die
+    Tages-Buckets bis inkl. 09.12.2026 sind um den Flaechenfaktor zu
+    gross und klemmen alle Stunden-Korrekturfaktoren auf 0,2.
+    Die Loader-Migration (v4 -> v5) verwirft sie einmalig; danach
+    greift wieder der globale forecast_ratio (Fallback im PV-Fenster),
+    bis >= 3 saubere Tage je Stunde gelernt sind."""
+
+    def _schreibe(self, pfad, version, deviations):
+        pfad.write_text(json.dumps({
+            "cycles": [], "usage_events": [],
+            "heat_rates": {},
+            "learned_target_hour": 18.0, "target_hour_samples": 9,
+            "version": version,
+            "forecast_hourly_deviations": deviations,
+        }), encoding="utf-8")
+
+    def test_v4_altlast_wird_verworfen(self, tmp_path):
+        from learning_engine import _STUNDEN_ABWEICHUNG_AB_TAG
+        pfad = tmp_path / "lern.json"
+        self._schreibe(pfad, 4, {
+            "2026-10-22-12": {"forecast": 67.42, "actual": 17.49,
+                               "deviation": -49.93, "n": 360},
+            "2026-12-09-14": {"forecast": 16048.31, "actual": 1565.51,
+                               "deviation": -14482.8, "n": 360},
+            "2026-12-10-12": {"forecast": 300.0, "actual": 200.0,
+                               "deviation": -100.0, "n": 360},
+        })
+        eng = LearningEngine(data_path=str(pfad))
+        assert "2026-12-10-12" in eng.data.forecast_hourly_deviations
+        assert "2026-10-22-12" not in eng.data.forecast_hourly_deviations
+        assert "2026-12-09-14" not in eng.data.forecast_hourly_deviations
+        # Version wird auf v5 angehoben (Dataclass-Default beim Speichern
+        # und Loader schreiben 5) - naechster Start migriert nicht erneut.
+        assert eng.data.version >= 5
+        assert _STUNDEN_ABWEICHUNG_AB_TAG == "2026-12-10"
+
+    def test_v5_wird_nicht_mehr_migriert(self, tmp_path):
+        pfad = tmp_path / "lern.json"
+        alt = {"2026-10-22-12": {"forecast": 67.42, "actual": 17.49,
+                                  "deviation": -49.93, "n": 360}}
+        self._schreibe(pfad, 5, alt)
+        eng = LearningEngine(data_path=str(pfad))
+        assert eng.data.forecast_hourly_deviations == alt
+
+    def test_migration_ist_idempotent_und_persistiert(self, tmp_path):
+        pfad = tmp_path / "lern.json"
+        self._schreibe(pfad, 4, {
+            "2026-12-09-13": {"forecast": 12103.39, "actual": 1064.97,
+                               "deviation": -11038.42, "n": 251},
+            "2026-12-10-13": {"forecast": 400.0, "actual": 300.0,
+                               "deviation": -100.0, "n": 360},
+        })
+        eng = LearningEngine(data_path=str(pfad))
+        eng._save(force=True)
+        eng2 = LearningEngine(data_path=str(pfad))
+        assert eng2.data.version >= 5
+        assert list(eng2.data.forecast_hourly_deviations) == ["2026-12-10-13"]
+        # Ohne saubere Stunden-Daten kein Stundenfaktor (PV-Fenster faellt
+        # auf den globalen forecast_ratio zurueck - bewusste Reihenfolge).
+        assert eng2.get_stunden_korrekturfaktor() == {}
+
+    def test_ohne_version_oder_kaputt_wird_auch_migriert(self, tmp_path):
+        pfad = tmp_path / "lern.json"
+        pfad.write_text(json.dumps({
+            "cycles": [], "usage_events": [],
+            "learned_target_hour": 18.0, "target_hour_samples": 9,
+            "forecast_hourly_deviations": {
+                "2026-12-09-14": {"forecast": 16048.31, "actual": 1.0,
+                                   "deviation": -16047.31, "n": 360},
+                "kaputt": "kein dict",
+            },
+        }), encoding="utf-8")
+        eng = LearningEngine(data_path=str(pfad))
+        assert eng.data.forecast_hourly_deviations == {}
+
+
 def _zapfe(eng, start):
     temps_vor = {"unten": 43.0, "mittig": 47.0, "oben": 47.5}
     temps_nach = {"unten": 27.0, "mittig": 46.5, "oben": 46.5}
