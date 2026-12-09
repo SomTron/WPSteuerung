@@ -136,7 +136,13 @@ class LearningConfig:
     # BUGFIX (22.10.2026): Speichervolumen fuer die Schaetzung der
     # Zapfungsmenge. Ohne Volumen laesst sich der Temperaturabfall nicht
     # in eine Menge umrechnen.
+    # Konsistenz (12/2026): Volumen und Kaltwasser kommen aus EINER
+    # Quelle - der WP-Config `boiler_modell` (volumen_l/kaltwasser_c).
+    # `_hole_gelernte_werte` synchronisiert sie bei jedem update() hierher
+    # (analog pv_array_size_qm); die Werte hier sind nur noch Fallback,
+    # wenn der Aufrufer sie nicht liefert.
     speicher_volumen_l: float = 300.0
+    kaltwasser_c: float = 10.0
     # Mindestanzahl gelernter Zapfungen, bevor die Menge verwendet wird.
     zapfmenge_min_samples: int = 2
     # Mindestanzahl Zapfungen je Wochentag, bevor der wochentags-
@@ -1107,6 +1113,7 @@ class LearningEngine:
         now: Optional[datetime] = None,
         tage: int = 14,
         min_samples: int = 4,
+        wochentag: Optional[int] = None,
     ) -> Optional[tuple]:
         """Gelerntes MORGEN-Zapffenster (05-12 Uhr) analog zum Abendfenster.
 
@@ -1118,6 +1125,15 @@ class LearningEngine:
             now = datetime.now()
         grenze = to_naive(now - timedelta(days=tage))
         stunden = []
+        stunden_tagtyp = []
+        _wd = None
+        if wochentag is not None:
+            try:
+                _wd = int(wochentag)  # type: ignore[arg-type]
+                if not 0 <= _wd <= 6:
+                    _wd = None
+            except (TypeError, ValueError):
+                _wd = None
         for e in self.data.usage_events:
             # Nur plausible Zapfungen: Sonst verschieben Sensorrauschen und das
             # langsame Abkuehlen des Speichers das gelernte Fenster (Befund
@@ -1130,6 +1146,11 @@ class LearningEngine:
             if ts < grenze or not (5 <= ts.hour < 12):
                 continue
             stunden.append(ts.hour + ts.minute / 60.0)
+            # Tagtyp-Filterung: Werktag/Wochenende getrennt (wie Zielzeit).
+            if _wd is not None and (ts.weekday() >= 5) == (_wd >= 5):
+                stunden_tagtyp.append(ts.hour + ts.minute / 60.0)
+        if _wd is not None and len(stunden_tagtyp) >= min_samples:
+            stunden = stunden_tagtyp
         if len(stunden) < min_samples:
             return None
         # Nr. 7: Perzentile statt min/max - ein einzelnes fruehes/spaetes
@@ -1151,6 +1172,7 @@ class LearningEngine:
             now: Optional[datetime] = None,
             tage: int = 14,
             min_samples: int = 4,
+            wochentag: Optional[int] = None,
         ) -> Optional[tuple]:
             """Gelerntes Abend-Zapffenster aus den letzten `tage` Tagen.
 
@@ -1167,6 +1189,15 @@ class LearningEngine:
                 now = datetime.now()
             grenze = to_naive(now - timedelta(days=tage))
             stunden = []
+            stunden_tagtyp = []
+            _wd = None
+            if wochentag is not None:
+                try:
+                    _wd = int(wochentag)  # type: ignore[arg-type]
+                    if not 0 <= _wd <= 6:
+                        _wd = None
+                except (TypeError, ValueError):
+                    _wd = None
             for e in self.data.usage_events:
                 # Nur plausible Zapfungen (Befund 18.10.2026): Sensorrauschen
                 # und langsames Abkuehlen wuerden das Fenster verbreitern.
@@ -1178,6 +1209,10 @@ class LearningEngine:
                 if ts < grenze or not (16 <= ts.hour < 24):
                     continue
                 stunden.append(ts.hour + ts.minute / 60.0)
+                if _wd is not None and (ts.weekday() >= 5) == (_wd >= 5):
+                    stunden_tagtyp.append(ts.hour + ts.minute / 60.0)
+            if _wd is not None and len(stunden_tagtyp) >= min_samples:
+                stunden = stunden_tagtyp
             if len(stunden) < min_samples:
                 return None
             # Nr. 7: Perzentile statt min/max (s. Morgenfenster).
@@ -1921,6 +1956,8 @@ class LearningEngine:
         hausverbrauch_stunden_profil: bool = False,
         calcstart_soll_c: Optional[float] = None,
         lauf_start_regel: Optional[str] = None,
+        kaltwasser_c: Optional[float] = None,
+        speicher_volumen_l: Optional[float] = None,
     ):
         """
         Wird jeden Regelzyklus aufgerufen.
@@ -1939,6 +1976,25 @@ class LearningEngine:
         ):
             if float(pv_array_size_qm) > 0:
                 self.data.config.pv_array_size_qm = float(pv_array_size_qm)
+        # Konsistenz: Kaltwasser/Volumen aus der WP-Config (boiler_modell)
+        # hierher synchronisieren, damit Zapfmenge und Vorhaltung mit
+        # derselben Quelle rechnen wie Boiler-Modell/Anzeige.
+        if isinstance(kaltwasser_c, (int, float)) \
+                and not isinstance(kaltwasser_c, bool):
+            try:
+                _kw = float(kaltwasser_c)
+                if -5.0 <= _kw <= 30.0:
+                    self.data.config.kaltwasser_c = _kw
+            except (TypeError, ValueError):
+                pass
+        if isinstance(speicher_volumen_l, (int, float)) \
+                and not isinstance(speicher_volumen_l, bool):
+            try:
+                _vol = float(speicher_volumen_l)
+                if 20.0 <= _vol <= 2000.0:
+                    self.data.config.speicher_volumen_l = _vol
+            except (TypeError, ValueError):
+                pass
         # Sensorfilter vor Lernentscheidungen (12/2026): Unplausible
         # Werte (wie _parse_sensor: -20..100 C) werden als None
         # behandelt, damit Glitches keine Zapf-/Raten-/Komfort-
@@ -3153,7 +3209,10 @@ class LearningEngine:
                 )
                 delta_t = 45.0
                 if t_oben_vor_f is not None:
-                    kandidat = t_oben_vor_f - 10.0
+                    # Konsistenz: Kaltwasser aus der Config (boiler_modell),
+                    # synchronisiert in update() - keine zweite Hartkopie.
+                    _kalt = float(getattr(cfg, "kaltwasser_c", 10.0) or 10.0)
+                    kandidat = t_oben_vor_f - _kalt
                     if 10.0 <= kandidat <= 55.0:
                         delta_t = kandidat
                 zapfmenge_l = round(waerme_wh / (1.163 * delta_t), 1)

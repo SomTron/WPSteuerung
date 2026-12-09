@@ -317,13 +317,22 @@ def _hole_gelernte_werte(
             except (TypeError, ValueError):
                 gelernte_zapfmenge_l = 0.0
     _cfg_menge = getattr(getattr(learning_engine, "data", None), "config", None)
-    _vol_l = float(getattr(_cfg_menge, "speicher_volumen_l", 0.0) or 0.0)
+    # Konsistenz: Volumen/Kaltwasser aus EINER Quelle (WP-Config
+    # boiler_modell); Fallback auf die synchronisierten Engine-Werte.
+    _bm = getattr(effektive_config, "boiler_modell", None)
+    _vol_l = float(
+        getattr(_bm, "volumen_l", 0.0)
+        or getattr(_cfg_menge, "speicher_volumen_l", 0.0) or 0.0)
+    _kalt_c = float(
+        getattr(_bm, "kaltwasser_c", None)
+        if getattr(_bm, "kaltwasser_c", None) is not None
+        else getattr(_cfg_menge, "kaltwasser_c", 10.0) or 10.0)
     if gelernte_zapfmenge_l > 0 and _vol_l > 0:
         # Waermebilanz: Q * (T - T_kalt) / (rho * c_p * V), 1,163 Wh/(l*K).
         _soll_c = float(
             getattr(effektive_config.abweichung, "solltemperatur_c", 42.0))
         zapf_vorhaltung_k = (
-            gelernte_zapfmenge_l * (_soll_c - 10.0) / (1.163 * _vol_l))
+            gelernte_zapfmenge_l * (_soll_c - _kalt_c) / (1.163 * _vol_l))
     _calc_soll_basis = float(
         getattr(effektive_config.calculated_start, "solltemperatur_c", 0.0)
         or 0.0)
@@ -368,6 +377,9 @@ def _hole_gelernte_werte(
         pv_acpower_watt=getattr(state.solar, "acpower", None),
         pv_erzeugung_watt=getattr(state.solar, "pv_erzeugung", None),
         soc=getattr(state.solar, "soc", None),
+        # Konsistenz: Kaltwasser/Volumen aus boiler_modell synchronisieren.
+        kaltwasser_c=_kalt_c,
+        speicher_volumen_l=_vol_l,
         forecast_today_wh_qm=forecast_today_wh,
         forecast_hourly_wh=hourly_forecast_watt,
         pv_array_size_qm=pv_flaeche,
