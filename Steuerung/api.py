@@ -5,9 +5,10 @@ Alle schreibenden Endpunkte sind durch einen API-Key geschuetzt
 und rate-limitiert.
 """
 try:
-    from constants import SOLAR_DATA_STALE_THRESHOLD_MIN
+    from constants import DEFAULT_BOILER_MAX_C, SOLAR_DATA_STALE_THRESHOLD_MIN
 except ImportError:
     SOLAR_DATA_STALE_THRESHOLD_MIN = 15
+    DEFAULT_BOILER_MAX_C = 48.0
 
 import hmac
 import json
@@ -1584,14 +1585,14 @@ def debug_zapfvorhaltung(
         # Default (48.0) stammte - bei abweichender Config also ein falscher
         # Grenzwert ohne jede Spur im Log. Jetzt wird der Grund protokolliert
         # und der Fallback in der Antwort gekennzeichnet.
-        grenze = 48.0
+        grenze = DEFAULT_BOILER_MAX_C
         grenze_Quelle = "default"
         try:
             from json_config import WPSteuerungConfigManager
             mgr = WPSteuerungConfigManager()
             mgr.load_config()
             grenze = float(
-                getattr(mgr.config.sicherheit, "max_temp_c", 48.0))
+                getattr(mgr.config.sicherheit, "max_temp_c", DEFAULT_BOILER_MAX_C))
             grenze_Quelle = "config"
         except Exception:
             logging.warning(

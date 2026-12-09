@@ -9,6 +9,7 @@ from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Optional, Dict, Tuple, List
 
+from constants import DEFAULT_BOILER_MAX_C
 from json_config import ForecastConfig
 from rule_types import RegelErgebnis
 
@@ -452,7 +453,7 @@ def _etappen_heizzeit_h(
     parameter: object = None,
     max_h: float = 8.0,
     schritt_min: int = 15,
-    boiler_max_c: float = 48.0,
+    boiler_max_c: float = DEFAULT_BOILER_MAX_C,
     monat: Optional[int] = None,
     leistung_faktor: float = 1.0,
     boiler_max_fuehler: str = "unten",
@@ -569,7 +570,7 @@ def _etappen_plan(
     temp_dict: Dict[str, Optional[float]],
     current_time: float,
     ziel_uhr_default: float,
-    boiler_max_c: float = 48.0,
+    boiler_max_c: float = DEFAULT_BOILER_MAX_C,
     parameter: object = None,
     etappen_filter: Optional[List[str]] = None,
     surplus_profile: Optional[Dict[str, float]] = None,

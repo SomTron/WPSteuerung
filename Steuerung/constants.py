@@ -16,6 +16,19 @@ TEMP_VERD_MAX_VALID: float = 50.0
 BASIS_COMFORT_TEMP_C: float = 42.0
 MAX_SOLAR_BUFFER_TEMP_C: float = 48.0
 
+# --- Zentrale Fallback-Defaults (Prio 2, 12/2026) ---
+# Diese Konstanten sind die EINZIGE Quelle fuer Fallback-Werte, wenn ein
+# Aufrufer eine Groesse nicht aus der (Fach-)Config lesen konnte. Die
+# Defaults der Pydantic-Modelle in json_config.py sowie die Fallbacks in
+# Lernengine/Regelung/Anzeige muessen dieselben Werte verwenden - sonst
+# driften Anzeige, Diagnose und Regelung bei geaenderter Config auseinander.
+# Produktiv gilt immer der Config-Wert (boiler_modell / wp / sicherheit);
+# hier steht nur der Notnagel fuer fehlende/unlesbare Configs.
+DEFAULT_PV_ARRAY_SIZE_QM: float = 10.0
+DEFAULT_SPEICHER_VOLUMEN_L: float = 300.0
+DEFAULT_KALTWASSER_C: float = 10.0
+DEFAULT_BOILER_MAX_C: float = 48.0
+
 # --- Reduction Limits ---
 REDUCTION_MIN: float = 0.0
 REDUCTION_MAX: float = 35.0

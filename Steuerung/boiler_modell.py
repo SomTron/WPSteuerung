@@ -11,6 +11,8 @@ oder individuell konfiguriert ueber hoehen_anteil.
 
 from typing import Dict, Optional, Tuple
 
+from constants import DEFAULT_KALTWASSER_C, DEFAULT_SPEICHER_VOLUMEN_L
+
 
 # Standard-Positionen der Fuehler im Speicher (0=ganz unten, 1=ganz oben)
 DEFAULT_HOEHEN = {
@@ -22,9 +24,9 @@ DEFAULT_HOEHEN = {
 
 def schaetze_warmwasser(
     temp_dict: Dict[str, Optional[float]],
-    volumen_l: float = 150.0,
+    volumen_l: float = DEFAULT_SPEICHER_VOLUMEN_L,
     nutztemp_c: float = 40.0,
-    kaltwasser_c: float = 10.0,
+    kaltwasser_c: float = DEFAULT_KALTWASSER_C,
     hoehen: Optional[Dict[str, float]] = None,
 ) -> Tuple[float, float]:
     """Schaetzt den Warmwasser-Vorrat im Boiler.

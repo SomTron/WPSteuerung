@@ -12,6 +12,11 @@ from datetime import datetime
 
 from api_contract import validate_status_shape, with_contract_metadata
 from clock import now_for
+from constants import (
+    DEFAULT_KALTWASSER_C,
+    DEFAULT_PV_ARRAY_SIZE_QM,
+    DEFAULT_SPEICHER_VOLUMEN_L,
+)
 from fastapi import HTTPException
 from logic_utils import forecast_kwh_m2_to_wh_m2
 
@@ -206,12 +211,12 @@ def _status_daten(rechne_auswertung: bool = False):
                 {"unten": api.shared_state.sensors.t_unten,
                  "mittig": api.shared_state.sensors.t_mittig,
                  "oben": api.shared_state.sensors.t_oben},
-                volumen_l=getattr(cfg_bm, "volumen_l", 150.0),
+                volumen_l=getattr(cfg_bm, "volumen_l", DEFAULT_SPEICHER_VOLUMEN_L),
                 nutztemp_c=getattr(cfg_bm, "nutztemp_c", 40.0),
-                kaltwasser_c=getattr(cfg_bm, "kaltwasser_c", 10.0),
+                kaltwasser_c=getattr(cfg_bm, "kaltwasser_c", DEFAULT_KALTWASSER_C),
             )
             boiler_info = {"liter_warm": liter, "anteil_prozent": anteil,
-                           "volumen_l": getattr(cfg_bm, "volumen_l", 150.0)}
+                           "volumen_l": getattr(cfg_bm, "volumen_l", DEFAULT_SPEICHER_VOLUMEN_L)}
     except Exception as e:
         logging.debug(f"Boiler-Modell nicht verfuegbar: {e}")
 
@@ -306,12 +311,13 @@ def _status_daten(rechne_auswertung: bool = False):
             forecast_today_wh_m2 = forecast_kwh_m2_to_wh_m2(forecast_today)
             try:
                 pv_area = float(
-                    getattr(getattr(api.shared_state.priority_config, "wp", None), "pv_array_size_qm", 10.0)
+                    getattr(getattr(api.shared_state.priority_config, "wp", None),
+                            "pv_array_size_qm", DEFAULT_PV_ARRAY_SIZE_QM)
                 )
             except (TypeError, ValueError, OverflowError):
-                pv_area = 10.0
+                pv_area = DEFAULT_PV_ARRAY_SIZE_QM
             if pv_area <= 0:
-                pv_area = 10.0
+                pv_area = DEFAULT_PV_ARRAY_SIZE_QM
             historical_wh_m2 = (
                 historische_einspeisung_wh / pv_area
                 if historische_einspeisung_wh is not None else None

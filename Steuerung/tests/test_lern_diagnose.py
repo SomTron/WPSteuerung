@@ -97,6 +97,50 @@ class TestFaktorUndResiduen:
         drift = eng.get_lernstand_drift()
         assert not any("Letzte Zyklen" in w for w in drift["warnungen"])
 
+    def test_residuen_nur_zaehlfaehige_zyklen(self, tmp_path):
+        """Prio 2: Kurzlaeufe/Kunstwerte (0,03 / 16,53 C/h) duerfen die
+        Residuen nicht verfaelschen. Nur zaehlfaehige Zyklen zaehlen;
+        gibt es welche, wird der Pool nicht mehr mit Rohzyklen gemischt."""
+        eng = _engine(tmp_path)
+        saison = _get_season(datetime.now().month)
+        eng.data.heat_rates = {saison: {"avg": 4.0, "count": 10}}
+        jetzt = datetime.now().isoformat(timespec="seconds")
+        eng.data.cycles = [
+            # zählfähig, nah an der gelernten Rate
+            {"end_time": jetzt, "rate_unten_c_h": 4.2, "season": saison,
+             "zaehlfaehig": True},
+            {"end_time": jetzt, "rate_unten_c_h": 4.1, "season": saison,
+             "zaehlfaehig": True},
+            # nicht zählfähig (Kurzlauf/Kunstwert) - muss ignoriert werden
+            {"end_time": jetzt, "rate_unten_c_h": 0.03, "season": saison,
+             "zaehlfaehig": False},
+            {"end_time": jetzt, "rate_unten_c_h": 16.53, "season": saison,
+             "zaehlfaehig": False},
+            # Altbestand ohne Feld -> ebenfalls nicht zaehlfaehig
+            {"end_time": jetzt, "rate_unten_c_h": 9.59, "season": saison},
+        ]
+        drift = eng.get_lernstand_drift()
+        assert drift["details"]["zyklus_zaehlfaehig_anzahl"] == 2
+        assert drift["details"]["zyklus_raten_letzte10"] == [4.2, 4.1]
+        assert drift["details"]["zyklus_rate_mittel_letzte10"] == pytest.approx(4.15)
+        assert not any("Letzte Zyklen" in w for w in drift["warnungen"])
+
+    def test_residuen_fallback_ohne_markierung(self, tmp_path):
+        """Ohne ein einziges markiertes Feld (Frischinstallation/Altbestand)
+        bleibt das alte Verhalten: alle Zyklen als Pool."""
+        eng = _engine(tmp_path)
+        saison = _get_season(datetime.now().month)
+        eng.data.heat_rates = {saison: {"avg": 3.0, "count": 10}}
+        jetzt = datetime.now().isoformat(timespec="seconds")
+        eng.data.cycles = [
+            {"end_time": jetzt, "rate_unten_c_h": 6.0, "season": saison}
+            for _ in range(3)
+        ]
+        drift = eng.get_lernstand_drift()
+        assert drift["details"]["zyklus_zaehlfaehig_anzahl"] == 0
+        assert drift["details"]["zyklus_rate_mittel_letzte10"] == pytest.approx(6.0)
+        assert any("Letzte Zyklen" in w for w in drift["warnungen"])
+
 
 class TestKompatibilitaetUndApi:
     def test_warnungen_anzahl_bleiben(self, tmp_path):

@@ -11,11 +11,18 @@ import os
 from typing import List, Optional
 from pydantic import BaseModel, Field, model_validator
 
+from constants import (
+    DEFAULT_BOILER_MAX_C,
+    DEFAULT_KALTWASSER_C,
+    DEFAULT_PV_ARRAY_SIZE_QM,
+    DEFAULT_SPEICHER_VOLUMEN_L,
+)
+
 
 class WPConfig(BaseModel):
     """Wärmepumpen-Grundkonfiguration."""
     leistung_watt: int = Field(default=600, description="Nennleistung der WP in Watt")
-    pv_array_size_qm: float = Field(default=10.0, description="Größe der PV-Anlage in m² für Forecast-Überschuss-Berechnung")
+    pv_array_size_qm: float = Field(default=DEFAULT_PV_ARRAY_SIZE_QM, description="Größe der PV-Anlage in m² für Forecast-Überschuss-Berechnung")
     typ: str = Field(default="binaer_ein_aus", description="Steuerungstyp: binaer_ein_aus oder modulierend")
 
 
@@ -43,7 +50,7 @@ class SicherheitConfig(BaseModel):
     """Sicherheitsparameter."""
     nachtsperre_start: int = Field(default=19, description="Nachtsperre Start-Stunde (0-23)")
     nachtsperre_ende: int = Field(default=8, description="Nachtsperre Ende-Stunde (0-23)")
-    max_temp_c: float = Field(default=48.0, description="Maximale Boiler-Temperatur (°C)")
+    max_temp_c: float = Field(default=DEFAULT_BOILER_MAX_C, description="Maximale Boiler-Temperatur (°C)")
     ueberhitzung_c: float = Field(default=58.0, description="Überhitzungsschutz (°C)")
     # `notfall_c` wurde entfernt (Befund 05.11.2026): von keiner Regel gelesen,
     # nur noch fuer Altkonfigurationen vorhanden. Der Notfallschutz entscheidet
@@ -1271,9 +1278,11 @@ class TaktschutzConfig(BaseModel):
 class BoilerModellConfig(BaseModel):
     """Boiler-Fuellstandsmodell (Punkt A): Schaetzt aus den drei Fuehlern,
     wie viel nutzbares Warmwasser noch im Speicher ist."""
-    volumen_l: float = Field(default=150.0, description="Boiler-Gesamtvolumen (Liter)")
+    # Volumen/Kaltwasser: zentrale Fallback-Defaults (constants.py).
+    # Produktiv gilt der Wert aus wp_steuerung_parameter.json (300 l).
+    volumen_l: float = Field(default=DEFAULT_SPEICHER_VOLUMEN_L, description="Boiler-Gesamtvolumen (Liter)")
     nutztemp_c: float = Field(default=40.0, description="Temperatur, ab der Wasser als 'warm' zaehlt (C)")
-    kaltwasser_c: float = Field(default=10.0, description="Frischwasser-/Kaltwassertemperatur (C)")
+    kaltwasser_c: float = Field(default=DEFAULT_KALTWASSER_C, description="Frischwasser-/Kaltwassertemperatur (C)")
 
     @model_validator(mode="after")
     def _pruefe(self):

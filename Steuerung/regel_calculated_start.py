@@ -5,6 +5,7 @@ Ausgelagert aus priority_control.py. Re-Export in priority_control.py.
 from typing import Optional, Dict, List
 
 from rule_types import RegelErgebnis
+from constants import DEFAULT_KALTWASSER_C, DEFAULT_SPEICHER_VOLUMEN_L
 from json_config import CalculatedStartConfig
 from regel_helpers import _debug_once, _energiequelle_mit_grund, _etappen_plan, _is_nachtsperre, _mittagstief_stunden, _parse_sensor, _uhr_text, calcstart_nachtsperre_konflikt
 
@@ -42,8 +43,8 @@ def evaluate_calculated_start(
     # WP kann den Speicher von unten nicht mehr fuellen (oben ist voll).
     zapf_vorhaltung_k: float = 0.0,
     zapfmenge_l: float = 0.0,
-    speicher_volumen_l: float = 300.0,
-    kaltwasser_c: float = 10.0,
+    speicher_volumen_l: float = DEFAULT_SPEICHER_VOLUMEN_L,
+    kaltwasser_c: float = DEFAULT_KALTWASSER_C,
     # Aufteilung in Mittag und Abend (Nutzerwunsch).
     name_override: Optional[str] = None,
     target_uhr_override: Optional[int] = None,

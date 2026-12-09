@@ -29,6 +29,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import List, Optional
 
+from constants import DEFAULT_KALTWASSER_C, DEFAULT_SPEICHER_VOLUMEN_L
+
 # Spezifische Waermekapazitaet von Wasser: 4.18 kJ/(kg*K) = 1.1611 Wh/(kg*K)
 C_WASSER_WH_K = 4.18 / 3.6
 
@@ -52,7 +54,7 @@ class Schicht:
 class SpeicherParameter:
     """Physikalische Parameter des Speichermodells."""
 
-    volumen_l: float = 300.0
+    volumen_l: float = DEFAULT_SPEICHER_VOLUMEN_L
     #: Waermeeintrag des Heizkreises bei laufendem Kompressor (W).
     heizleistung_w: float = 1320.0
     #: Waermeverlustkoeffizient des Speichers (W/K gegen die Umgebung).
@@ -81,7 +83,7 @@ class SpeicherParameter:
     #: (nur wirksam bei ``waerme_verteilt``).
     einspeisung_anteil_oben: float = 0.0
     #: Temperatur des Kaltwassers beim Zapfen (Grad C).
-    kaltwasser_c: float = 10.0
+    kaltwasser_c: float = DEFAULT_KALTWASSER_C
     #: Umgebungstemperatur des Speichers (Grad C).
     umgebung_c: float = 20.0
     #: Umgebungstemperatur der oberen Schicht (Grad C). None = dieselbe

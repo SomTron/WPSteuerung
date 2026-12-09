@@ -17,6 +17,7 @@ from clock import now_for
 from constants import (
     BASIS_COMFORT_TEMP_C,
     CONFIG_CHECK_INTERVAL_SEC,
+    DEFAULT_PV_ARRAY_SIZE_QM,
     FORECAST_MAX_AGE_HOURS,
     MAX_SOLAR_BUFFER_TEMP_C,  # noqa: F401  (von pcl_setpoints ueber pcl. genutzt)
     SOLAR_DATA_STALE_THRESHOLD_MIN,
@@ -668,11 +669,12 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     # Lernengine). Bewusst VOR dem hourly-Block gelesen, damit die Flaeche
     # auch dann verfuegbar ist, wenn keine Stundensprognose vorliegt.
     try:
-        pv_flaeche = float(getattr(effektive_config.wp, "pv_array_size_qm", 10.0))
+        pv_flaeche = float(getattr(
+            effektive_config.wp, "pv_array_size_qm", DEFAULT_PV_ARRAY_SIZE_QM))
     except (TypeError, ValueError):
-        pv_flaeche = 10.0
+        pv_flaeche = DEFAULT_PV_ARRAY_SIZE_QM
     if not (pv_flaeche > 0):
-        pv_flaeche = 10.0
+        pv_flaeche = DEFAULT_PV_ARRAY_SIZE_QM
     # Stundenscharfe Forecast-Daten in Watt (W/m² -> W)
     hourly_forecast_watt = None
     hourly_mw2 = getattr(state.solar, "forecast_hourly_wm2", None)

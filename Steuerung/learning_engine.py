@@ -17,6 +17,11 @@ from dataclasses import dataclass, field, asdict, fields
 
 from utils import to_naive
 from logic_utils import saison_von_datum
+from constants import (
+    DEFAULT_KALTWASSER_C,
+    DEFAULT_PV_ARRAY_SIZE_QM,
+    DEFAULT_SPEICHER_VOLUMEN_L,
+)
 
 
 LEARNING_DATA_FILE = "learning_data.json"
@@ -146,8 +151,8 @@ class LearningConfig:
     # `_hole_gelernte_werte` synchronisiert sie bei jedem update() hierher
     # (analog pv_array_size_qm); die Werte hier sind nur noch Fallback,
     # wenn der Aufrufer sie nicht liefert.
-    speicher_volumen_l: float = 300.0
-    kaltwasser_c: float = 10.0
+    speicher_volumen_l: float = DEFAULT_SPEICHER_VOLUMEN_L
+    kaltwasser_c: float = DEFAULT_KALTWASSER_C
     # Mindestanzahl gelernter Zapfungen, bevor die Menge verwendet wird.
     zapfmenge_min_samples: int = 2
     # Mindestanzahl Zapfungen je Wochentag, bevor der wochentags-
@@ -235,7 +240,7 @@ class LearningConfig:
     #: LearningEngine die WP-Config nicht bekommt - sonst wuerden zwei
     #: getrennte Werte auseinanderlaufen. `set_pv_array_size()` in
     #: `LearningEngine.update()` haelt beide synchron.
-    pv_array_size_qm: float = 10.0
+    pv_array_size_qm: float = DEFAULT_PV_ARRAY_SIZE_QM
 
     # ── Allgemein ──
     max_cycles: int = 50
@@ -432,6 +437,12 @@ class HeatingCycle:
     avg_feedin_watt: Optional[float] = None
     avg_soc: Optional[float] = None
     quelle: str = ""  # pv / batterie / gemischt / netz
+    # Prio 2 (12/2026): Ob dieser Zyklus zur Raten-/Modellbildung zaehlte
+    # (Sensoren da, lang genug, Anstig, keine Zapfung waehrend des Laufs).
+    # Altbestaende ohne das Feld gelten in der Diagnose als nicht zaehlfaehig,
+    # bis sie durch neue Zyklen ersetzt sind - die Diagnose vergleicht dann
+    # nur noch vergleichbare (zaehlfaehige) Zyklen statt Rohzyklen.
+    zaehlfaehig: bool = False
 
 
 @dataclass
@@ -1506,10 +1517,18 @@ class LearningEngine:
             _saison_jetzt = _get_season(_jetzt.month)
             hr_jetzt = self.data.heat_rates.get(_saison_jetzt) or {}
             _gelernt = float(hr_jetzt.get("avg", 0.0) or 0.0)
+            # Prio 2: Nur ZAEHLFAEHIGE Zyklen (Sensoren da, lang genug,
+            # Anstieg, keine Zapfung waehrend des Laufs) in die Residuen
+            # aufnehmen. Altbestand ohne "zaehlfaehig"-Feld gilt als nicht
+            # zaehlfaehig; gibt es (noch) keine markierten Zyklen, faellt
+            # die Diagnose auf alle Zyklen zurueck (bisheriges Verhalten),
+            # damit frische Installationen nicht leer laufen.
+            _alle = [z for z in (self.data.cycles or []) if isinstance(z, dict)]
+            _zaehl = [z for z in _alle if z.get("zaehlfaehig")]
+            _pool = _zaehl if _zaehl else _alle
+            details["zyklus_zaehlfaehig_anzahl"] = len(_zaehl)
             _residuen = []
-            for _zy in list(self.data.cycles or [])[-10:]:
-                if not isinstance(_zy, dict):
-                    continue
+            for _zy in _pool[-10:]:
                 if _zy.get("season") not in (None, _saison_jetzt):
                     continue
                 try:
@@ -2667,6 +2686,10 @@ class LearningEngine:
         elif avg_soc is not None and avg_soc >= 90.0:
             quelle = "batterie"
 
+        # Zaehlwert-Entscheidung wird weiter unten (nach Sensor-/Laufzeit-
+        # Gate) getroffen; hier vorlaeufig False, unten korrigiert. Das
+        # Dataclass-Feld macht die Diagnose (Prio 2) ehrlich: Nur
+        # zaehlfaehige Zyklen fliessen in Residuen/Vergleiche ein.
         cycle = HeatingCycle(
             start_time=start.isoformat(),
             end_time=end.isoformat(),
@@ -2681,6 +2704,7 @@ class LearningEngine:
             avg_feedin_watt=round(avg_feedin, 0) if avg_feedin is not None else None,
             avg_soc=round(avg_soc, 1) if avg_soc is not None else None,
             quelle=quelle,
+            zaehlfaehig=False,
         )
 
         self.data.cycles.append(asdict(cycle))
@@ -2741,6 +2765,12 @@ class LearningEngine:
             zapfung_waehrend = False
         zaehlwert = bool(sensor_ok and lang_genug and gewaermt
                          and not zapfung_waehrend)
+        # Prio 2: Entscheidung im persistierten Zyklus festhalten, damit
+        # die Diagnose (get_lernstand_drift) nur zaehlfaehige Zyklen
+        # vergleicht - Kurzzlaeufe/Kunstwerte (0,03 / 16,53 C/h im Live-
+        # Bestand) verfaelschen sonst Residuen und Mittelwerte.
+        if self.data.cycles:
+            self.data.cycles[-1]["zaehlfaehig"] = bool(zaehlwert)
         if not zaehlwert:
             # Zyklus wird weiter protokolliert, zaehlt aber nicht zur Rate.
             new_avg, count = hr.get("avg", 3.0), hr.get("count", 0)
