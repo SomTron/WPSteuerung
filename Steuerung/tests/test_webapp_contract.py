@@ -306,6 +306,40 @@ def test_webapp_escapt_regelkarten_texte_in_innerhtml():
     assert "escapeHtml(erg.grund || '')" in html
 
 
+def test_webapp_hat_keine_inline_handler():
+    """Keine Inline-Event-Handler (onclick/onload/...) mehr.
+
+    Inline-Handler sind ein CSP-Blocker: Eine strikte Content-Security-Policy
+    ohne 'unsafe-inline' wuerde sie alle brechen. Ausserdem koppeln sie die
+    Render-Templates an globale Funktionsnamen. Klicks laufen jetzt ueber
+    data-action-Attribute + einen zentralen Delegations-Listener.
+    Kommentarzeilen (Erlaeuterungen) sind ausgenommen.
+    """
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
+    # Nur echte Inline-ATTRIBUTE (onclick="...") sind gemeint. JS-Property-
+    # Zuweisungen (btn.onclick = function ...) sind CSP-sicher und erlaubt -
+    # das negative Lookbehind schliesst ein vorangehendes "." (Property) aus.
+    zeilen = [
+        z for z in html.splitlines()
+        if not z.lstrip().startswith(("//", "*", "/*", "<!--"))
+        and re.search(r'(?<![\w.])on(click|change|input|submit|load|error|mouse\w*|key\w*|focus|blur)\s*=', z)
+    ]
+    assert not zeilen, (
+        "Inline-Handler gefunden (CSP-Blocker) - bitte data-action + Delegation "
+        "nutzen:\n" + "\n".join(zeilen)
+    )
+    # Die Delegation muss existieren und die Aktionen abdecken.
+    assert "document.addEventListener('click'" in html
+    assert "closest('[data-action]')" in html
+    for aktion in ("reload", "toggle-rule", "reset-zoom", "toggle-horizontal",
+                   "toggle-fullscreen", "load-history", "toggle-mode"):
+        assert f"data-action=\"{aktion}\"" in html, f"data-action={aktion} fehlt"
+        assert f"action === '{aktion}'" in html, f"Delegation kennt {aktion} nicht"
+    # Font wird nicht mehr per Inline-onload aktiviert.
+    assert 'id="font-inter"' in html
+    assert "getElementById('font-inter')" in html
+
+
 def test_webapp_boiler_volumen_kein_falscher_fallback():
     """Fehlt boiler.volumen_l in der API, darf die WebApp kein erfundenes
     Volumen (frueher: 150 L) anzeigen - sie zeigt dann nur den Prozentwert.
@@ -475,7 +509,11 @@ def test_fonts_blockieren_den_aufbau_nicht():
             assert 'media="print"' in tag, (
                 "Ein synchrones Font-Stylesheet blockiert den Erstaufbau. "
                 "Ohne Internet bleibt die Seite weiss. Erwartet wird das "
-                "Muster media=\"print\" onload=\"this.media='all'\"."
+                "Muster media=\"print\" (Aktivierung per JS ohne Inline-onload)."
+            )
+            assert "onload=" not in tag, (
+                "Inline-onload ist ein CSP-Blocker - die Aktivierung muss per "
+                "JS (app.js: font-inter) erfolgen."
             )
 
 

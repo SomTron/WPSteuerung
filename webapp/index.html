@@ -20,7 +20,7 @@
         schaltet es danach auf "all" (Standard-Muster fuer nicht-blockierende
         CSS). Das Layout nutzt ohnehin die System-Schrift als Fallback.
     -->
-    <link rel="stylesheet" media="print" onload="this.media='all'"
+    <link rel="stylesheet" media="print" id="font-inter"
           href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">
     <noscript>
         <link rel="stylesheet"
@@ -112,7 +112,7 @@
             <div id="error-panel" style="display: none; margin-top: 20px; padding: 15px; background: #ff4444; color: white; border-radius: 8px;">
                 <strong>⚠️ Fehler beim Laden</strong>
                 <p id="error-message" style="margin-top: 10px; font-size: 14px;"></p>
-                <button onclick="location.reload()" style="margin-top: 10px; padding: 8px 16px; background: white; color: #ff4444; border: none; border-radius: 4px; cursor: pointer;">Neu laden</button>
+                <button data-action="reload" style="margin-top: 10px; padding: 8px 16px; background: white; color: #ff4444; border: none; border-radius: 4px; cursor: pointer;">Neu laden</button>
             </div>
 
             <!-- Letzter Fehler + Historie -->

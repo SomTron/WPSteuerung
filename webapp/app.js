@@ -1595,7 +1595,7 @@
                         let stateClass = isWinner ? 'winner' : 'loser';
                         if (!isWinner && erg && !erg.aktiv) stateClass = 'inactive';
 
-                        return '<div class="rule-card ' + stateClass + '" onclick="toggleRuleDetail(' + idx + ')">' +
+                        return '<div class="rule-card ' + stateClass + '" data-action="toggle-rule" data-rule-idx="' + idx + '">' +
                             '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
                             '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
                             etappenHtml +
@@ -2372,7 +2372,7 @@
                     if (erg && !erg.aktiv) stateClass = 'inactive';
                 }
 
-                return '<div class="rule-card ' + stateClass + '" onclick="toggleRuleDetail(' + idx + ')">' +
+                return '<div class="rule-card ' + stateClass + '" data-action="toggle-rule" data-rule-idx="' + idx + '">' +
                     '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
                     '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
                     decisionHtml + '</div>';
@@ -2389,18 +2389,18 @@
                                 <div class="card-title">Temperaturverlauf</div>
                             </div>
                             <div class="chart-toolbar" style="padding:4px 0">
-                                <button class="btn-icon" id="btn-zoom-reset" title="Zoom zurücksetzen" onclick="resetChartZoom()">⟲</button>
-                                <button class="btn-icon" id="btn-horizontal" title="Horizontal-Modus" onclick="toggleHorizontal()">↔</button>
-                                <button class="btn-icon" id="btn-fullscreen" title="Vollbild" onclick="toggleFullscreen()">⬖</button>
+                                <button class="btn-icon" id="btn-zoom-reset" title="Zoom zurücksetzen" data-action="reset-zoom">⟲</button>
+                                <button class="btn-icon" id="btn-horizontal" title="Horizontal-Modus" data-action="toggle-horizontal">↔</button>
+                                <button class="btn-icon" id="btn-fullscreen" title="Vollbild" data-action="toggle-fullscreen">⬖</button>
                             </div>
                             <div class="time-range-group">
-                                <button class="time-btn${currentHistoryHours === 1 ? ' active' : ''}" data-hours="1" onclick="loadHistory(1)">1h</button>
-                                <button class="time-btn${currentHistoryHours === 6 ? ' active' : ''}" data-hours="6" onclick="loadHistory(6)">6h</button>
-                                <button class="time-btn${currentHistoryHours === 12 ? ' active' : ''}" data-hours="12" onclick="loadHistory(12)">12h</button>
-                                <button class="time-btn${currentHistoryHours === 24 ? ' active' : ''}" data-hours="24" onclick="loadHistory(24)">24h</button>
-                                <button class="time-btn${currentHistoryHours === 48 ? ' active' : ''}" data-hours="48" onclick="loadHistory(48)">2T</button>
-                                <button class="time-btn${currentHistoryHours === 72 ? ' active' : ''}" data-hours="72" onclick="loadHistory(72)">3T</button>
-                                <button class="time-btn${currentHistoryHours === 168 ? ' active' : ''}" data-hours="168" onclick="loadHistory(168)">7T</button>
+                                <button class="time-btn${currentHistoryHours === 1 ? ' active' : ''}" data-hours="1" data-action="load-history">1h</button>
+                                <button class="time-btn${currentHistoryHours === 6 ? ' active' : ''}" data-hours="6" data-action="load-history">6h</button>
+                                <button class="time-btn${currentHistoryHours === 12 ? ' active' : ''}" data-hours="12" data-action="load-history">12h</button>
+                                <button class="time-btn${currentHistoryHours === 24 ? ' active' : ''}" data-hours="24" data-action="load-history">24h</button>
+                                <button class="time-btn${currentHistoryHours === 48 ? ' active' : ''}" data-hours="48" data-action="load-history">2T</button>
+                                <button class="time-btn${currentHistoryHours === 72 ? ' active' : ''}" data-hours="72" data-action="load-history">3T</button>
+                                <button class="time-btn${currentHistoryHours === 168 ? ' active' : ''}" data-hours="168" data-action="load-history">7T</button>
                             </div>
                         </div>
                         <div class="chart-wrapper" id="chart-wrapper">
@@ -2542,11 +2542,11 @@
                             <div class="card-title">Betriebsmodi</div>
                         </div>
                         <div class="info-row"><span class="info-label">Modus</span><span class="info-value" id="mode-current">${mode.current || 'Normal'}</span></div>
-                        <div class="toggle-switch" onclick="toggleMode('bademodus', ${mode.bath_active})">
+                        <div class="toggle-switch" data-action="toggle-mode" data-mode="bademodus" data-active="${mode.bath_active ? 'true' : 'false'}">
                             <span class="toggle-label">Bademodus</span>
                             <div class="switch ${mode.bath_active ? 'active' : ''}" id="switch-bath"></div>
                         </div>
-                        <div class="toggle-switch" onclick="toggleMode('urlaubsmodus', ${mode.holiday_active})">
+                        <div class="toggle-switch" data-action="toggle-mode" data-mode="urlaubsmodus" data-active="${mode.holiday_active ? 'true' : 'false'}">
                             <span class="toggle-label">Urlaubsmodus</span>
                             <div class="switch ${mode.holiday_active ? 'active' : ''}" id="switch-holiday"></div>
                         </div>
@@ -2839,6 +2839,52 @@
                 }
             }
         }
+
+        // Zentrale Klick-Delegation statt Inline-onclick-Handler.
+        // Inline-Handler (onclick="...") blockieren eine strikte
+        // Content-Security-Policy ohne 'unsafe-inline' und koppeln die
+        // Render-Templates an globale Funktionsnamen. Stattdessen traegt
+        // jedes klickbare Element data-action (+ Parameter als data-*),
+        // und EIN Listener am document verteilt die Klicks. Das funktioniert
+        // auch fuer dynamisch per innerHTML gerenderte Karten (Regelliste,
+        // Voll-Render), ohne an jedem Element neu binden zu muessen.
+        document.addEventListener('click', function (ev) {
+            const ziel = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
+            if (!ziel) return;
+            const action = ziel.getAttribute('data-action');
+            if (action === 'reload') {
+                location.reload();
+            } else if (action === 'toggle-rule') {
+                toggleRuleDetail(ziel.getAttribute('data-rule-idx'));
+            } else if (action === 'reset-zoom') {
+                resetChartZoom();
+            } else if (action === 'toggle-horizontal') {
+                toggleHorizontal();
+            } else if (action === 'toggle-fullscreen') {
+                toggleFullscreen();
+            } else if (action === 'load-history') {
+                const stunden = Number(ziel.getAttribute('data-hours'));
+                if (Number.isFinite(stunden) && stunden > 0) loadHistory(stunden);
+            } else if (action === 'toggle-mode') {
+                const modus = ziel.getAttribute('data-mode');
+                const aktiv = ziel.getAttribute('data-active') === 'true';
+                if (modus) toggleMode(modus, aktiv);
+            }
+        });
+
+        // Schrift nicht-blockierend laden: Das Stylesheet startet mit
+        // media="print" (laedt im Hintergrund) und wird hier auf "all"
+        // geschaltet - ohne Inline-onload (CSP-freundlich). Fehlt das
+        // Element (alte Huelle), bleibt es beim System-Fallback.
+        (function () {
+            const fontLink = document.getElementById('font-inter');
+            if (!fontLink) return;
+            if (fontLink.sheet) {
+                fontLink.media = 'all';
+                return;
+            }
+            fontLink.addEventListener('load', function () { fontLink.media = 'all'; });
+        })();
 
         function startAnalysisPolling(delay = ANALYSIS_INTERVAL_MS) {
             window.clearTimeout(analysisPollTimer);
