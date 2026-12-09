@@ -469,9 +469,12 @@ class TestStundenKorrekturfaktor:
     """
 
     @staticmethod
-    def _lern(eng, prognose_wm2, tatsaechlich_w, tage=6):
+    def _lern(eng, prognose_w, tatsaechlich_w, tage=6):
+        # Produktiv-Verdrahtung: `forecast_hourly_wh` ist bereits WATT
+        # (priority_control_logic rechnet W/m2 x Flaeche -> W). Wer hier
+        # W/m2 uebergibt, prueft eine Einheit, die es in Produktion nie gibt.
         from datetime import datetime, timedelta
-        hourly = {h: prognose_wm2 for h in range(10, 18)}
+        hourly = {h: prognose_w for h in range(10, 18)}
         start = datetime(2026, 10, 5, 0, 0)
         for d in range(tage):
             tag = start + timedelta(days=d)
@@ -490,8 +493,9 @@ class TestStundenKorrekturfaktor:
 
     def test_korrekturfaktor_wird_gelernt(self, tmp_path):
         eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
-        # Prognose 800 W/m2 (x10 m2 = 8000 W), tatsaechlich nur 3000 W
-        self._lern(eng, 800.0, 3000.0)
+        # Prognose 8000 W (800 W/m2 x 10 m2, wie in Produktion),
+        # tatsaechlich nur 3000 W -> Faktor 3000/8000 = 0,375.
+        self._lern(eng, 8000.0, 3000.0)
         faktor = eng.get_stunden_korrekturfaktor()
         assert faktor, "Kein Korrekturfaktor gelernt"
         for h, f in faktor.items():
@@ -524,6 +528,10 @@ class TestLerndatenSichtbar:
                         forecast_today_wh_qm=2500.0, forecast_hourly_wh=hourly,
                         pv_array_size_qm=10.0,
                     )
+        # Hinweis: Die Eingaben unten sind Watt (Produktion), 300 W/m2
+        # entspraeche hier 3000 W - fuer den Sichtbarkeits-Check zaehlt nur,
+        # dass ein Faktor entsteht (1500 W tatsaechlich vs. 300 W Prognose
+        # -> Klemmung 2,0, aber vorhanden).
         info = eng.get_info()
         assert "stunden_korrekturfaktor" in info
         assert info["stunden_korrekturfaktor"], "Kein Korrekturfaktor im Payload"

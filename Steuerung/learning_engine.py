@@ -2123,8 +2123,8 @@ class LearningEngine:
         # die fuer die PV-Fenster-Berechnung (Ende des PV-Fensters) zaehlt.
         #
         # Ein hour_key- Eintrag bekommt:
-        #   forecast: erwartete Erzeugung dieser Stunde in Wh (Prognose W/m2
-        #              x Flaeche x 1 h)
+        #   forecast: erwartete Erzeugung dieser Stunde in Wh (Prognose in W
+        #              x Zeitanteil)
         #   actual:   tatsaechlich erzeugte Wh in dieser Stunde
         #   deviation: actual - forecast (positiv = Prognose zu niedrig)
         if forecast_hourly_wh and erzeugung_w is not None and dt_secs > 0:
@@ -2351,6 +2351,15 @@ class LearningEngine:
         seit Anlage existierte, aber nie befuellt wurde - und nutzt damit
         den bis dahin toten Parameter `forecast_hourly_wh`.
 
+        Einheit: `forecast_hourly_wh` enthaelt die Stundenprognose bereits
+        in WATT (der Aufrufer `priority_control_logic` rechnet
+        W/m2 x Flaeche -> W, und dieselben Watt-Werte steuern PV-Fenster und
+        Regeln). Die Energie folgt daher direkt aus Watt x Zeitanteil -
+        eine zweite Multiplikation mit der Flaeche wuerde die Prognose um
+        den Flaechenfaktor (hier 10) aufblaehen. Live-Befund 09.12.2026:
+        Stunde 14 mit 159 W/m2 wurde als 16048 Wh gebucht statt ~1605 Wh,
+        alle Stunden-Korrekturfaktoren klemmten auf 0,2.
+
         Je Stunde werden die Intervalle SUMMIERT (Nr. 6):
             actual   = erzeugte Energie dieser Stunde (Wh, Summe)
             forecast = erwartete Energie dieser Stunde (Wh, Summe)
@@ -2368,21 +2377,19 @@ class LearningEngine:
         Nur Stunden MIT Prognose werden erfasst - Nachtstunden ohne
         Prognose (0 W) wuerden sonst als "Prognose daneben" zaehlen.
         """
-        flaeche_qm = float(getattr(self.data.config, "pv_array_size_qm", 0.0) or 0.0)
-        if flaeche_qm <= 0:
-            return
         stunde = now.hour
-        wm2 = forecast_hourly_wh.get(stunde)
-        if wm2 is None:
+        watt = forecast_hourly_wh.get(stunde)
+        if watt is None:
             return
         try:
-            wm2 = float(wm2)
+            watt = float(watt)
         except (TypeError, ValueError):
             return
-        if wm2 <= 0:
+        if watt <= 0:
             return
-        # Prognose-Wh dieser Stunde: W/m2 x m2 x Zeitanteil
-        forecast_wh = wm2 * flaeche_qm * (dt_secs / 3600.0)
+        # Prognose-Wh dieser Stunde: Watt (bereits Flaeche eingerechnet)
+        # x Zeitanteil. KEINE weitere Flaechen-Multiplikation.
+        forecast_wh = watt * (dt_secs / 3600.0)
         actual_wh = max(erzeugung_w, 0.0) * dt_secs / 3600.0
         schluessel = f"{now.strftime('%Y-%m-%d')}-{stunde:02d}"
         alt = self.data.forecast_hourly_deviations.get(schluessel)

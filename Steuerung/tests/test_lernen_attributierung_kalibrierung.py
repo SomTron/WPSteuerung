@@ -165,13 +165,16 @@ class TestStundenprognoseWirdGenutzt:
                 feedin_watt=300.0, pv_acpower_watt=0.0,
                 pv_erzeugung_watt=500.0, soc=50.0,
                 forecast_today_wh_qm=2500.0,
-                forecast_hourly_wh={12: 100.0},
+                # Produktiv-Verdrahtung: forecast_hourly_wh ist bereits
+                # WATT (priority_control_logic rechnet W/m2 x Flaeche).
+                # 100 W/m2 x 10 m2 = 1000 W Prognose.
+                forecast_hourly_wh={12: 1000.0},
                 pv_array_size_qm=10.0,
             )
         devs = engine.get_forecast_hourly_deviations()
         assert devs, "forecast_hourly_deviations bleibt leer!"
         eintrag = list(devs.values())[0]
-        # Prognose 100 W/m2 x 10 m2 x 0,5 h = 500 Wh erwartet,
+        # Prognose 1000 W x 0,5 h = 500 Wh erwartet,
         # tatsaechlich 500 W x 0,5 h = 250 Wh.
         assert eintrag["forecast"] == pytest.approx(500.0, rel=0.05)
         assert eintrag["actual"] == pytest.approx(250.0, rel=0.05)

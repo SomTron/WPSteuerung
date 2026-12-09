@@ -145,6 +145,27 @@ von CalcStart oder die Schichtungsgrenze – nicht die Antizipation selbst.
    Bleibt die P95 über mehrere Stunden im unteren-ms-Bereich (< Warnschwelle
    3 s) und ohne neue „… brauchte X s“-Warnungen im Log, ist B3 als
    **erledigt** zu schließen; andernfalls TTL/Cache erneut bewerten.
+
+   *Ergebnis 09.12.2026 (Deploy `826279e` live geprüft):* `/health`
+   meldet `status":"ok"`, `version":"826279e"`, SD/CSV ok,
+   `consecutive_control_errors":0`. Die `/status`-P95 liegt bei
+   **~45–56 ms** (19 Messungen, max 56,1 ms, letzte ~3–47 ms) – weit unter
+   dem 500-ms-Ziel und der 3-s-Warnschwelle; `/metrics`
+   (`wps_status_antwortzeit_p95_ms`) bestätigt denselben Wert. **B3 ist
+   damit erledigt** (kein TTL-Bump nötig; bei erneutem Auftreten der
+   Kennzahl über Stunden beobachten).
+
+   *Nebenbefund 09.12.2026 (beim Deploy-Check gefunden, behoben):*
+   Die Stunden-Korrekturfaktoren 9–17 Uhr klemmten auf 0,2, weil die
+   Stundenprognose doppelt mit der Arrayfläche multipliziert wurde:
+   `priority_control_logic` rechnet W/m² × Fläche → Watt,
+   `_erfasse_stunden_abweichung` multiplizierte erneut mit der Fläche
+   (Live: Stunde 14 mit 159 W/m² als 16.048 Wh gebucht statt ~1.605 Wh).
+   Fix: Die Lernengine integriert die bereits in Watt vorliegenden
+   Werte direkt (Watt × Zeitanteil); die betroffenen Tests bilden jetzt
+   die Produktiv-Semantik (Watt) statt W/m² ab. Alt-Einträge der letzten
+   14 Tage bleiben bis zur Neulernung verfälscht, werden aber durch
+   Median + Klemmung 0,2–2,0 begrenzt und ab dem Folgetag ersetzt.
 2. **erledigt (11/2026):** `/status`-Antwortzeit als eigene Kennzahl in der
    Diagnose. `_erfasse_antwortzeit` schreibt jede echte `/status`-Dauer in
    einen bounded Ringspeicher (60 Werte, ~5 min bei 5-s-Poll);
