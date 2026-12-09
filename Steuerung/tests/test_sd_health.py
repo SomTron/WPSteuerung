@@ -69,6 +69,68 @@ def test_schreibtest_meldet_fehlendes_verzeichnis(tmp_path):
     assert "existiert nicht" in ergebnis["fehler"]
 
 
+def test_schreibtest_parallele_aufrufe_stoeren_sich_nicht(tmp_path):
+    """Live-Befund 09.12.2026: Parallele /health-Aufrufe teilten sich die
+    feste Testdatei `.sd_health_test` und lasen gegenseitig fremde Inhalte
+    ("Inhalt nach dem Schreiben abweichend") - False-Alarm fuer 300 s im
+    Health-Cache, obwohl SD/CSV/State-Schreiben intakt waren. Jeder Lauf
+    muss jetzt eine eigene Datei verwenden."""
+    import threading
+
+    ergebnisse: list = []
+    fehler: list = []
+
+    def _lauf():
+        try:
+            ergebnisse.append(schreibtest(str(tmp_path))["ok"])
+        except Exception as exc:  # noqa: BLE001 - Test sammelt alles
+            fehler.append(exc)
+
+    threads = [threading.Thread(target=_lauf) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert fehler == []
+    assert ergebnisse == [True] * 8
+    # Keine Testdateien bleiben zurueck (weder alt noch neu benannt).
+    assert list(tmp_path.glob(".sd_health_test*")) == []
+
+
+def test_schreibtest_wiederholt_bei_inhaltsabweichung(tmp_path, monkeypatch):
+    """Eine einmalige (fluechtige) Inhaltsabweichung darf keinen
+    False-Alarm ausloesen: Der Test wiederholt einmal. Bleibt die
+    Abweichung auch im zweiten Lauf, wird sie gemeldet."""
+    import sd_health
+
+    aufrufe = {"n": 0}
+
+    def _fake_lauf(verzeichnis):
+        aufrufe["n"] += 1
+        if aufrufe["n"] == 1:
+            return {"ok": False, "fehler": "Inhalt nach dem Schreiben abweichend"}
+        return {"ok": True, "fehler": None}
+
+    monkeypatch.setattr(sd_health, "_schreibtest_lauf", _fake_lauf)
+    ergebnis = schreibtest(str(tmp_path))
+    assert ergebnis["ok"] is True
+    assert aufrufe["n"] == 2
+
+
+def test_schreibtest_meldet_dauernde_inhaltsabweichung(tmp_path, monkeypatch):
+    """Echte Schreibfehler duerfen nicht durch den Retry kaschiert werden."""
+    import sd_health
+
+    def _fake_lauf(verzeichnis):
+        return {"ok": False, "fehler": "Inhalt nach dem Schreiben abweichend"}
+
+    monkeypatch.setattr(sd_health, "_schreibtest_lauf", _fake_lauf)
+    ergebnis = schreibtest(str(tmp_path))
+    assert ergebnis["ok"] is False
+    assert "abweichend" in ergebnis["fehler"]
+
+
 # ------------------------------------------------------------ CSV-Check
 
 

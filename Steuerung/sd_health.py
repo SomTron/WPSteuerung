@@ -25,9 +25,18 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from datetime import datetime
 from typing import Dict, List, Optional
+
+# Pro Prozess eindeutiger Zaehler fuer die Schreibtest-Dateinamen. Zwei
+# parallele /health- oder /metrics-Aufrufe duerfen sich NICHT dieselbe
+# Testdatei teilen: Dann liest Aufruf A den Inhalt von Aufruf B und meldet
+# faelschlich "Inhalt nach dem Schreiben abweichend". PID + Zaehler machen
+# jeden Testlauf eindeutig (auch ueber mehrere Prozesse hinweg).
+_SCHREIBTEST_ZAEHLER = 0
+_SCHREIBTEST_LOCK = threading.Lock()
 
 # I/O- und Dateisystem-Fehler im Kernel-Log. Die Muster sind absichtlich
 # breit gefasst: ein Treffer ist ein Warnsignal, kein Beweis.
@@ -110,17 +119,16 @@ def dateisystem_fehler() -> Optional[int]:
     return None
 
 
-def schreibtest(verzeichnis: str) -> Dict[str, object]:
-    """Schreibt, liest und loescht eine kleine Testdatei.
-
-    Erkennt eine Karte, auf der nicht mehr geschrieben werden kann.
-    """
-    ergebnis = {"ok": False, "verzeichnis": verzeichnis, "fehler": None}
-    if not verzeichnis or not os.path.isdir(verzeichnis):
-        ergebnis["fehler"] = "Verzeichnis existiert nicht"
-        return ergebnis
-    pfad = os.path.join(verzeichnis, ".sd_health_test")
-    inhalt = f"probe {time.time()}"
+def _schreibtest_lauf(verzeichnis: str) -> Dict[str, object]:
+    """Ein einzelner Schreib-/Lese-/Loesch-Durchlauf mit eindeutigem Namen."""
+    global _SCHREIBTEST_ZAEHLER
+    with _SCHREIBTEST_LOCK:
+        _SCHREIBTEST_ZAEHLER += 1
+        lauf_nr = _SCHREIBTEST_ZAEHLER
+    dateiname = f".sd_health_test_{os.getpid()}_{lauf_nr}_{time.time_ns()}"
+    pfad = os.path.join(verzeichnis, dateiname)
+    inhalt = f"probe {time.time()} {lauf_nr}"
+    ergebnis: Dict[str, object] = {"ok": False, "fehler": None}
     try:
         with open(pfad, "w", encoding="utf-8") as f:
             f.write(inhalt)
@@ -128,17 +136,45 @@ def schreibtest(verzeichnis: str) -> Dict[str, object]:
             os.fsync(f.fileno())
         with open(pfad, "r", encoding="utf-8") as f:
             gelesen = f.read()
-        os.remove(pfad)
         ergebnis["ok"] = gelesen == inhalt
         if not ergebnis["ok"]:
             ergebnis["fehler"] = "Inhalt nach dem Schreiben abweichend"
     except OSError as exc:
         ergebnis["fehler"] = f"{type(exc).__name__}: {exc}"
+    finally:
         try:
             if os.path.exists(pfad):
                 os.remove(pfad)
         except OSError:
             pass
+    return ergebnis
+
+
+def schreibtest(verzeichnis: str) -> Dict[str, object]:
+    """Schreibt, liest und loescht eine kleine Testdatei.
+
+    Erkennt eine Karte, auf der nicht mehr geschrieben werden kann.
+
+    Haertung (Live-Befund 09.12.2026): Parallele Health-Aufrufe teilten
+    sich frueher dieselbe feste Testdatei und lasen gegenseitig fremde
+    Inhalte - das erzeugte einen False-Alarm ("Inhalt nach dem Schreiben
+    abweichend", 300 s im Health-Cache sichtbar), obwohl SD, CSV und
+    State-Schreiben intakt waren. Jetzt: eindeutiger Dateiname je Lauf
+    plus ein einmaliger Retry, falls der Inhalt trotzdem abweicht.
+    """
+    ergebnis: Dict[str, object] = {
+        "ok": False, "verzeichnis": verzeichnis, "fehler": None}
+    if not verzeichnis or not os.path.isdir(verzeichnis):
+        ergebnis["fehler"] = "Verzeichnis existiert nicht"
+        return ergebnis
+    lauf = _schreibtest_lauf(verzeichnis)
+    if not lauf["ok"] and lauf["fehler"] == (
+            "Inhalt nach dem Schreiben abweichend"):
+        # Einmalige Wiederholung: Ein echter Kartenfehler bleibt auch im
+        # zweiten Lauf sichtbar, ein Race/Fluechtigkeitsfehler nicht.
+        lauf = _schreibtest_lauf(verzeichnis)
+    ergebnis["ok"] = bool(lauf["ok"])
+    ergebnis["fehler"] = lauf["fehler"]
     return ergebnis
 
 
