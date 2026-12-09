@@ -301,10 +301,23 @@ class ControlCommand(BaseModel):
                 raise ValueError("active muss ein JSON-Boolean sein")
         return self
 
+# API-Doku (Swagger /docs, Redoc, OpenAPI-Schema) ist im Produktivbetrieb
+# AUS: Die Routen waren ohne API-Key erreichbar und verrieten die komplette
+# API-Struktur (/docs und /redoc live mit HTTP 200 geprueft, /openapi.json
+# zudem mit HTTP 500). Nur fuer lokale Diagnose explizit freischaltbar:
+#   WPS_API_DOCS=1   (systemd-Environment; Werte 1/true/yes/on, beliebiges
+#                    Gross/Klein). Default und alles andere = AUS.
+API_DOCS_ENABLED = (os.environ.get("WPS_API_DOCS") or "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+
 app = FastAPI(
     title="WPSteuerung API",
     description="API for Heat Pump Control Android App",
     version=API_CONTRACT_VERSION,
+    docs_url="/docs" if API_DOCS_ENABLED else None,
+    redoc_url="/redoc" if API_DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if API_DOCS_ENABLED else None,
 )
 
 # Rate-Limiting mit Body-Buffering (Custom Middleware).

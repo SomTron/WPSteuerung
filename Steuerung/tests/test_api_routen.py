@@ -6,6 +6,7 @@ Helper die Route /status und lieferte nur true/false - das Frontend crashte beim
 Destrukturieren und blieb fuer immer bei "Lade Daten..." haengen.
 """
 import os
+import pathlib
 import sys
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -781,3 +782,51 @@ def test_status_refresh_ist_single_flight(monkeypatch):
     api._starte_entscheidungen_refresh(MagicMock(), MagicMock())
 
     assert gestartet == ["entscheidungen-kpi"]
+
+
+def test_api_doku_ist_im_produktivbetrieb_abgeschaltet():
+    """Punkt (10.12.2026): /docs, /redoc und /openapi.json duerfen im
+    Normalbetrieb NICHT existieren - sie waren live ohne API-Key erreichbar
+    (/docs = 200, /redoc = 200, /openapi.json = 500) und verrieten die
+    komplette API-Struktur. Freischaltung nur explizit per WPS_API_DOCS=1.
+    """
+    pfade = {getattr(route, "path", "") for route in api.app.routes}
+    assert "/docs" not in pfade
+    assert "/redoc" not in pfade
+    assert "/openapi.json" not in pfade
+    assert api.app.docs_url is None
+    assert api.app.redoc_url is None
+    assert api.app.openapi_url is None
+
+    from fastapi.testclient import TestClient
+
+    client = TestClient(api.app, raise_server_exceptions=False)
+    for pfad in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(pfad).status_code == 404, pfad
+
+
+def test_api_doku_schalter_nur_explizit_aktiv(monkeypatch):
+    """Der Env-Schalter akzeptiert nur ausdrueckliche Aktivierungswerte -
+    '0', 'false', leer oder Tippfehler bleiben AUS (fail-closed).
+    Geprueft wird die Auswertung exakt wie in api.py (Importzeit-Konstante);
+    ein Modul-Reload wuerde Middleware allesamt neu registrieren und
+    Nebeneffekte in andere Tests tragen.
+    """
+    import api as api_modul
+
+    quelle = pathlib.Path(api_modul.__file__).read_text(encoding="utf-8-sig")
+    assert "WPS_API_DOCS" in quelle
+    assert "API_DOCS_ENABLED" in quelle
+    assert api_modul.API_DOCS_ENABLED is False, (
+        "Ohne WPS_API_DOCS=1 muss die Doku deaktiviert sein")
+
+    def _auswertung(wert):
+        # Identisch zur Auswertung in api.py.
+        return (wert or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    for wert in ("1", "true", "TRUE", "Yes", "on", " 1 "):
+        assert _auswertung(wert) is True, wert
+    for wert in ("", "0", "false", "no", "off", "2", "ja", None):
+        assert _auswertung(wert) is False, wert
+    monkeypatch.setenv("WPS_API_DOCS", "1")
+    assert _auswertung(os.environ.get("WPS_API_DOCS")) is True
