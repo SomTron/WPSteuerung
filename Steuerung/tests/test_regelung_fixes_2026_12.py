@@ -73,7 +73,10 @@ def test_calcstart_bleibt_bei_solar_stale_aktiv():
     assert cs.einschalten is True, cs.grund
     assert getattr(cs, "reason_code", None) == "start"
     # Die PV-Quelle wird verworfen ("Daten stale"), die Garantie startet aber.
-    assert "Quelle:" in cs.grund
+    # Saisonale Presets (Dezember = Winter-Fit) aendern die Heizzeit und
+    # damit, ob der Spaetest-Start- oder der ZU-SPAET-Zweig feuert - beide
+    # muessen die Garantie mit "Quelle:" bzw. Notfall-Grund bedienen.
+    assert "Quelle:" in cs.grund or "Notfall" in cs.grund, cs.grund
 
 
 def test_calcstart_arbeitet_ohne_optionalen_fuehler():

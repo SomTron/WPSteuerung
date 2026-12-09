@@ -136,15 +136,86 @@ class SpeicherParameter:
     def fuer_monat(cls, month: int) -> "SpeicherParameter":
         """Saisonale Parameter fuer einen Monat (1-12).
 
-        #2: Struktur fuer saisonale Kalibrierung. Aktuell gibt es NUR den
-        Fit gegen die Betriebsdaten 01.10.-05.11.2026 (Uebergang). Es liegen
-        noch keine gemessenen Sommer-/Winter-Parameter vor - deshalb wird bis
-        auf Weiteres fuer ALLE Monate dasselbe (kalibrierte) Modell geliefert.
-        Der Aufrufer (Etappenrechnung) ist damit bereits auf eine echte
-        Saisontrennung vorbereitet, ohne dass (noch) spekulative Werte die
-        Startplanung verfaelschen.
+        Saisonale Fits (12/2026, Verfahren wie Oktober-Fit, Skript
+        ``Analyse/sim/fit_saison.py``):
+          * Sommer (Jun-Aug): ``gemessen_sommer_2026()`` aus
+            ``heizungsdaten_2026-08.csv`` (Juli/August 2026).
+          * Winter (Dez-Feb): ``gemessen_winter_2026()`` aus
+            ``heizungsdaten.csv`` (Dezember 2026).
+          * Uebergang (Mae-Sep/Okt-Nov): ``gemessen_oktober_2026()``.
         """
+        if month in (6, 7, 8):
+            return cls.gemessen_sommer_2026()
+        if month in (12, 1, 2):
+            return cls.gemessen_winter_2026()
         return cls.gemessen_oktober_2026()
+
+    @classmethod
+    def gemessen_sommer_2026(cls) -> "SpeicherParameter":
+        """Parameter aus dem Fit gegen die Betriebsdaten Juli/August 2026.
+
+        Datenbasis: ``heizungsdaten_2026-08.csv`` (299.006 Zeilen,
+        15.07.-31.08.2026; 529 Heizintervalle mit echtem Unten-Anstieg,
+        3.216 Ruheintervalle). Verfahren wie der Oktober-Fit
+        (Heiz-Bins nach Schichtungsabstand + Ruhephase); Skript
+        ``Analyse/sim/fit_saison.py sommer``. Wichtig: Die Juli-Zeilen
+        haben 22 Felder (Kompressor an Index 7) - der Loader waehlt die
+        Indizes je Zeilenlaenge, sonst waere das Flag falsch.
+
+        Guete: Robuster Heizfehler (s. fit_saison) 1.37 (Oktober-Start)
+        -> 0.92. Die Bins steigen monoton mit der Schichtung
+        (Unten-Raten 5.3 / 15.1 / 17.6 / 20.0 / 22.2 K/h). Saisonale
+        Unterschiede zum Oktober-Fit: hoehere Grundleistung
+        (1412 W statt 1228 W) bei unveraenderter leistung_pro_k und
+        waermerer Keller (19.1 C statt 20.1 C - der Ruhefit mittelt
+        den Sommer; der Keller selbst ist waermer als im Oktober).
+        """
+        return cls(
+            volumen_l=300.0,
+            heizleistung_w=1412.1,
+            leistung_pro_k=41.5,
+            leistung_referenz_c=40.0,
+            einspeisung_anteil_unten=0.42,
+            verteilung_pro_k=0.09,
+            konvektion_an_w_k=9.2,
+            konvektion_oben_an_w_k=1.0,
+            konvektion_aus_w_k=0.0,
+            konvektion_oben_aus_w_k=1.2,
+            verlust_w_k=3.66,
+            verlust_oben_anteil=0.177,
+            umgebung_c=19.1,
+            waerme_verteilt=False,
+        )
+
+    @classmethod
+    def gemessen_winter_2026(cls) -> "SpeicherParameter":
+        """Parameter aus dem Fit gegen die Betriebsdaten Dezember 2026.
+
+        Datenbasis: ``heizungsdaten.csv`` (01.-09.12.2026, 73.492 Zeilen;
+        168 Heizintervalle, 494 Ruheintervalle). Verfahren wie der
+        Oktober-Fit; Skript ``Analyse/sim/fit_saison.py winter``.
+
+        Guete: Heizfehler 2.29 (Oktober-Start) -> 0.40. Saisonale
+        Unterschiede: kalter Keller (umgebung 15.0 C), hoeherer
+        Waermeverlust (7.15 W/K statt 2.93) und staerkere zustands-
+        abhaengige Leistung bei kaltem Ruecklauf (31.9 W/K).
+        """
+        return cls(
+            volumen_l=300.0,
+            heizleistung_w=928.5,
+            leistung_pro_k=31.9,
+            leistung_referenz_c=40.0,
+            einspeisung_anteil_unten=0.42,
+            verteilung_pro_k=0.09,
+            konvektion_an_w_k=18.0,
+            konvektion_oben_an_w_k=2.74,
+            konvektion_aus_w_k=0.0,
+            konvektion_oben_aus_w_k=0.857,
+            verlust_w_k=7.15,
+            verlust_oben_anteil=0.105,
+            umgebung_c=15.0,
+            waerme_verteilt=False,
+        )
 
     @classmethod
     def gemessen_oktober_2026(cls) -> "SpeicherParameter":
