@@ -48,7 +48,9 @@ def _now_for_state(state):
     Injizierbar ueber ``state.clock`` (siehe ``clock.now_for``); Tests, die
     eine feste Zeit brauchen, patchen ``priority_control_logic.now_for`` oder
     setzen ``state.clock``. Der fruehere ``datetime``-Monkeypatch-Fallback ist
-    damit entfallen.
+    damit entfallen. Der Wrapper loest ``now_for`` als Modulattribut auf,
+    damit ein Patch von ``now_for`` wirksam wird (ein reiner Alias
+    ``_now_for_state = now_for`` wuerde den Patch nicht sehen).
     """
     return now_for(state)
 

@@ -136,6 +136,15 @@ von CalcStart oder die Schichtungsgrenze – nicht die Antizipation selbst.
    Feld `status_antwortzeit` / `wps_status_antwortzeit_p95_ms`). Ein TTL-Bump
    auf 60 s ist damit **nicht** nötig. (Nach dem nächsten Deploy P95 im
    Dashboard/Metrik kurz gegen 500 ms prüfen.)
+
+   *Nachtrag 12/2026 (nach Deploy der Lern-/Regelungsänderungen
+   `9ebd5ab`/`38aff58`/`ac476d2`/`fb4b5da`/`9ecbd44`):* Nach dem Deploy
+   P95 im Dashboard (Header-Badge `#header-antwortzeit`, grün < Warnschwelle
+   < Timeout) bzw. unter `/health` (`status_antwortzeit`) und `/metrics`
+   (`wps_status_antwortzeit_p95_ms`) gegen das Ziel **< 500 ms** prüfen.
+   Bleibt die P95 über mehrere Stunden im unteren-ms-Bereich (< Warnschwelle
+   3 s) und ohne neue „… brauchte X s“-Warnungen im Log, ist B3 als
+   **erledigt** zu schließen; andernfalls TTL/Cache erneut bewerten.
 2. **erledigt (11/2026):** `/status`-Antwortzeit als eigene Kennzahl in der
    Diagnose. `_erfasse_antwortzeit` schreibt jede echte `/status`-Dauer in
    einen bounded Ringspeicher (60 Werte, ~5 min bei 5-s-Poll);

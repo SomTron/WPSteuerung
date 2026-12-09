@@ -30,8 +30,11 @@ ZU_FRUEH_STROMPREIS_EUR_KWH = 0.35
 # vermutlich eine Fehlkalibrierung (Altbestand, Null-/Ausreisser-Samples) und
 # wuerde die Regelwirkung verzerren. Die Werte werden bewusst konservativ
 # gewählt (weit um den realistischen Bereich).
+# Fallback-Grenzen der Forecast-Kalibrierung (nur wenn die Config keine
+# gueltigen Werte liefert). Muessen zu LearningConfig passen
+# (forecast_ratio_min/max = 0.3/2.0) - frueher stand hier 3.0 als Obergrenze.
 FORECAST_RATIO_MIN: float = 0.3
-FORECAST_RATIO_MAX: float = 3.0
+FORECAST_RATIO_MAX: float = 2.0
 #: Untergrenze fuer eine gelernte Heizrate (C/h) - verhindert 0/negative Rate.
 HEATING_RATE_MIN_C_H: float = 0.5
 #: Default-Heizrate (C/h), wenn zu wenig Samples vorliegen: unten / gesamt.

@@ -21,6 +21,8 @@ def _now_for_state(state):
 
     Der fruehere ``datetime``-Monkeypatch-Fallback ist entfallen (analog zu
     priority_control_logic); Tests patchen ``safety_logic.now_for``.
+    Der Wrapper loest ``now_for`` als Modulattribut auf, damit ein Patch
+    wirksam wird (reiner Alias wuerde ihn nicht sehen).
     """
     return now_for(state)
 
