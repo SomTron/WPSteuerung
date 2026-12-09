@@ -53,7 +53,7 @@ def _rate(parameter, start, dt_min=15.0):
 def _pruefe(parameter, messung):
     for name, mess in messung.items():
         rate = _rate(parameter, mess["start"])
-        for knoten, (ist, soll) in enumerate(zip(rate, mess["rate"])):
+        for knoten, (ist, soll) in enumerate(zip(rate, mess["rate"], strict=True)):
             assert abs(ist - soll) <= TOLERANZ, (
                 "Bin %s, Knoten %d: Modell %.2f K/h, gemessen %.2f K/h"
                 % (name, knoten, ist, soll))

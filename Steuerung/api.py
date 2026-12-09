@@ -1519,9 +1519,11 @@ def debug_zapfvorhaltung(
         daten = getattr(le, "data", None)
         cfg = getattr(daten, "config", None)
 
-        # Speichervolumen und Sollwert fuer die Vorhaltungs-Rechnung.
+        # Speichervolumen, Sollwert und Kaltwassertemperatur fuer die
+        # Vorhaltungs-Rechnung (Konsistenz zur Regelung in pcl_pv).
         vol_l = float(getattr(cfg, "speicher_volumen_l", 0.0) or 0.0)
         soll_c = 42.0
+        kalt_c = float(getattr(cfg, "kaltwasser_c", 10.0) or 10.0)
         try:
             from priority_control import _speichervolumen_l
             from json_config import WPSteuerungConfigManager
@@ -1533,6 +1535,13 @@ def debug_zapfvorhaltung(
             fach_vol = _speichervolumen_l(mgr.config)
             if fach_vol:
                 vol_l = fach_vol
+            # Kaltwasser aus EINER Quelle (boiler_modell) wie in pcl_pv -
+            # sonst zeigt die Diagnose bei geaenderter Config einen anderen
+            # (falschen) Vorhaltungs-Wert als die Regelung rechnet.
+            _bm = getattr(mgr.config, "boiler_modell", None)
+            _kw = getattr(_bm, "kaltwasser_c", None)
+            if isinstance(_kw, (int, float)) and not isinstance(_kw, bool):
+                kalt_c = float(_kw)
         except Exception:
             # Gleicher Grundsatz wie bei der Boiler-Obergrenze: der Default ist
             # ein geratener Wert, kein Messwert - das muss im Log stehen.
@@ -1550,7 +1559,8 @@ def debug_zapfvorhaltung(
             n = int(info.get("zapfmenge_samples_je_wochentag", {}).get(str(wd), 0) or 0)
             if menge > 0 and vol_l > 0:
                 # Waermebilanz: dT = Q * (T_speicher - T_kalt) / (1,163 * V)
-                vorhaltung = menge * (soll_c - 10.0) / (1.163 * vol_l)
+                # T_kalt aus der Config (boiler_modell), wie in pcl_pv.
+                vorhaltung = menge * (soll_c - kalt_c) / (1.163 * vol_l)
             else:
                 vorhaltung = 0.0
             je_tag[namen[wd]] = {
@@ -1563,7 +1573,7 @@ def debug_zapfvorhaltung(
 
         peak = float(info.get("zapfmenge_peak_l", 0.0) or 0.0)
         peak_vorhaltung = (
-            peak * (soll_c - 10.0) / (1.163 * vol_l)
+            peak * (soll_c - kalt_c) / (1.163 * vol_l)
             if peak > 0 and vol_l > 0 else 0.0
         )
         # Sicherheitspruefung: der Sollwert darf die Boiler-Obergrenze
@@ -1594,6 +1604,7 @@ def debug_zapfvorhaltung(
         return {
             "verfuegbar": True,
             "sollwert_c": soll_c,
+            "kaltwasser_c": kalt_c,
             "speicher_volumen_l": vol_l,
             "boiler_max_c": grenze,
             "boiler_max_Quelle": grenze_Quelle,

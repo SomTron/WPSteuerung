@@ -138,9 +138,12 @@ async def get_solar_forecast(session: aiohttp.ClientSession, config=None, csv_pa
                 logging.warning("Open-Meteo API returned empty hourly data.")
                 return None, None, None, None, None, None, None, None, None
             
-            total_radiation = [dir + diff for dir, diff in zip(direct, diffuse)]
+            # strict=False: Externe API-Felder duerfen in der Laenge
+            # abweichen - der kuerzere (validierte) Teil zaehlt.
+            total_radiation = [
+                dir + diff for dir, diff in zip(direct, diffuse, strict=False)]
             daily_totals = {}
-            for t_str, rad in zip(times, total_radiation):
+            for t_str, rad in zip(times, total_radiation, strict=False):
                 date_str = t_str.split("T")[0]
                 daily_totals[date_str] = daily_totals.get(date_str, 0) + rad
             
@@ -154,7 +157,10 @@ async def get_solar_forecast(session: aiohttp.ClientSession, config=None, csv_pa
             sunsets = daily.get("sunset", [])
             
             sun_data = {}
-            for d_str, sr, ss in zip(daily_times, sunrises, sunsets):
+            # strict=False: Externe API-Felder duerfen abweichen - der
+            # kuerzeste der drei Array-Teile bestimmt die Iterationen.
+            for d_str, sr, ss in zip(
+                    daily_times, sunrises, sunsets, strict=False):
                 sun_data[d_str] = {
                     "sunrise": sr.split("T")[1] if "T" in sr else None,
                     "sunset": ss.split("T")[1] if "T" in ss else None
@@ -167,7 +173,7 @@ async def get_solar_forecast(session: aiohttp.ClientSession, config=None, csv_pa
 
             # Hourly forecast for today (W/m² per hour)
             hourly_today_wm2 = {}
-            for t_str, rad in zip(times, total_radiation):
+            for t_str, rad in zip(times, total_radiation, strict=False):
                 dt = datetime.fromisoformat(t_str.replace('Z','+00:00'))
                 if dt.strftime("%Y-%m-%d") == today_str:
                     hourly_today_wm2[dt.hour] = rad

@@ -148,7 +148,9 @@ def _migriere_cycle_header(csv_path):
         for row in rows[1:]:
             if not any(str(cell).strip() for cell in row):
                 continue
-            old = dict(zip(old_header, row))
+            # strict=False: Alte CSV-Zeilen duerfen kuerzer/langer sein
+            # (Migration) - fehlende Felder bleiben leer, Extras fallen weg.
+            old = dict(zip(old_header, row, strict=False))
             values = [old.get(field, "") for field in CYCLE_CSV_HEADER]
             if not values[CYCLE_CSV_HEADER.index("reason_code")]:
                 values[CYCLE_CSV_HEADER.index("reason_code")] = _end_code(old.get("end_grund"))

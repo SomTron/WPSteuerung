@@ -197,7 +197,9 @@ def bewerte_alle_regeln(*args, **kwargs):
                 f"erwartet hoechstens {len(_CTX_FIELD_ORDER)} - zusaetzliche "
                 "Argumente muessten verworfen werden"
             )
-        for _name, _wert in zip(_CTX_FIELD_ORDER, args):
+        # strict=False: Kuerzere args sind erlaubt (partielle
+        # Kontext-Uebergabe); zu viele verwirft die Pruefung oben.
+        for _name, _wert in zip(_CTX_FIELD_ORDER, args, strict=False):
             kwargs[_name] = _wert
     return _bewerte_alle_regeln(RuleContext(**kwargs))
 

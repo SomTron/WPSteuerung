@@ -54,7 +54,7 @@ class TestGemessenesPreset:
         parameter = SpeicherParameter.gemessen_oktober_2026()
         for name, mess in MESSUNG.items():
             rate = _rate(parameter, mess["start"])
-            for knoten, (ist, soll) in enumerate(zip(rate, mess["rate"])):
+            for knoten, (ist, soll) in enumerate(zip(rate, mess["rate"], strict=True)):
                 assert abs(ist - soll) <= TOLERANZ, (
                     "Bin %s, Knoten %d: Modell %.2f K/h, gemessen %.2f K/h"
                     % (name, knoten, ist, soll)

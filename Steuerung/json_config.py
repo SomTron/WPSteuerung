@@ -1468,7 +1468,8 @@ class WPSteuerungConfig(BaseModel):
             ("Zeitfenster", self.zeitfenster.prioritaet),
             ("Abweichung", self.abweichung.prioritaet),
         ]
-        for (links_name, links_prio), (rechts_name, rechts_prio) in zip(kaskade, kaskade[1:]):
+        for (links_name, links_prio), (rechts_name, rechts_prio) in zip(
+                kaskade, kaskade[1:], strict=False):
             if links_prio <= rechts_prio:
                 raise ValueError(
                     f"Prioritaet {links_name}={links_prio} muss groesser als "

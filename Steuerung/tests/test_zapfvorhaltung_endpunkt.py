@@ -157,3 +157,43 @@ class TestEndpunkt:
         """Im Normalfall ist die Config die Quelle - nicht der Default."""
         r = api.debug_zapfvorhaltung(x_api_key="test-secret")
         assert r["boiler_max_Quelle"] == "config"
+
+    def test_kaltwasser_kommt_aus_der_config_nicht_hart_10(self, mit_engine, monkeypatch):
+        """Konsistenz zur Regelung (pcl_pv): Die Diagnose muss dieselbe
+        Kaltwassertemperatur verwenden wie die Vorhaltungs-Rechnung der
+        Regelung (boiler_modell.kaltwasser_c) - nicht hart 10,0 C. Sonst
+        zeigt der Endpunkt bei geaenderter Config einen anderen Wert als
+        die Steuerung rechnet."""
+        eng = mit_engine
+        for i in range(3):
+            _zapfe(eng, datetime(2026, 10, 17, 18, 30) + timedelta(days=7 * i),
+                   43.0, 27.0)
+        # Config mit anderem Kaltwasser + Sollwert/Volumen simulieren.
+        from types import SimpleNamespace
+        fake_cfg = SimpleNamespace(
+            abweichung=SimpleNamespace(solltemperatur_c=50.0),
+            boiler_modell=SimpleNamespace(volumen_l=200.0, kaltwasser_c=20.0),
+            sicherheit=SimpleNamespace(max_temp_c=48.0),
+        )
+
+        class _Mgr:
+            def __init__(self):
+                self.config = fake_cfg
+
+            def load_config(self):
+                pass
+
+        monkeypatch.setattr("json_config.WPSteuerungConfigManager", _Mgr)
+        monkeypatch.setattr(
+            "priority_control._speichervolumen_l", lambda cfg: 200.0)
+        r = api.debug_zapfvorhaltung(x_api_key="test-secret")
+        assert r["verfuegbar"] is True, r
+        assert r["kaltwasser_c"] == 20.0
+        assert r["sollwert_c"] == 50.0
+        assert r["speicher_volumen_l"] == 200.0
+        peak = float(r["zapfmenge_peak_l"] or 0.0)
+        assert peak > 0
+        erwartet = peak * (50.0 - 20.0) / (1.163 * 200.0)
+        assert r["vorhaltung_peak_k"] == pytest.approx(erwartet, rel=0.02), (
+            f"Vorhaltung {r['vorhaltung_peak_k']} != erwartet {erwartet} "
+            "(Kaltwasser/Soll/Volumen aus der Config?)")

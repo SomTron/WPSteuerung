@@ -157,4 +157,5 @@ class SensorManager:
             tasks.append(self.read_temperature(key))
         
         results = await asyncio.gather(*tasks)
-        return dict(zip(keys, results))
+        # strict=True: genau ein Task je Key oben angelegt.
+        return dict(zip(keys, results, strict=True))
