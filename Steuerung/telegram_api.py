@@ -259,8 +259,7 @@ async def get_telegram_updates(session, bot_token, offset=None, retries=3, retry
             async with session.get(url, params=params, timeout=70) as response:
                 if response.status == 200:
                     data = await response.json()
-                    updates = data.get("result", [])
-                    return updates
+                    return data.get("result", [])
                 error_text = await response.text()
                 logging.error(f"Fehler beim Abrufen von Telegram-Updates: Status {response.status}, Details: {error_text}")
                 return None

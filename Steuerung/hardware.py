@@ -3,7 +3,7 @@ import asyncio
 from hardware_interface import HardwareInterface
 
 try:
-    import RPi.GPIO as GPIO
+    from RPi import GPIO
     from RPLCD.i2c import CharLCD
 except ImportError:
     logging.warning("RPi.GPIO oder RPLCD nicht verfügbar. Mocking wird aktiviert (falls nicht auf Raspberry Pi).")

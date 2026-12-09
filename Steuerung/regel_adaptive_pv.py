@@ -196,8 +196,7 @@ def evaluate_adaptive_pv(
     # Senkende Faktoren begrenzt kombinieren.
     senkend = min(temperatur_faktor, prognose_faktor)
     grenze_senkung = float(getattr(adaptive_cfg, "max_kombinationsfaktor", 1.0) or 1.0)
-    if senkend < grenze_senkung:
-        senkend = grenze_senkung
+    senkend = max(senkend, grenze_senkung)
     schwelle *= senkend
     if prognose_faktor > 1.0:
         schwelle *= prognose_faktor

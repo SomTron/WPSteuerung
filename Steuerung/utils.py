@@ -2,6 +2,31 @@
 
 Stellt to_naive(), check_and_fix_csv_header() und weitere
 Utility-Funktionen bereit.
+
+Helfer-Varianten (Prio 3, 12/2026 - bewusst getrennt, NICHT blind
+zusammenlegen; gepruefte Semantiken):
+
+- ``parse_csv_zeitstempel`` (hier): CSV-Zeitstempel robust parsen
+  (Excel-Seriennummer ODER ISO-Text ODER Zusatzformate, naive lokale Zeit).
+  ``api._parse_zeitstempel`` und ``pv_profil._parse_zeitstempel`` delegieren
+  bereits hierher (Obermenge) - das ist die einzige konsolidierte Quelle.
+- ``_zahl`` existiert in drei Varianten mit unterschiedlicher Semantik:
+  ``cycle_logging._zahl`` (nur endliche numerische Messwerte, sonst None;
+  Strings werden abgelehnt), ``entscheidungs_log._zahl`` (formatiert als
+  g-String fuer den Grundtext, sonst "-") und ``pcl_sicherheit._zahl``
+  (Config-Wert als float, sonst 0.0). Eine Vereinheitlichung wuerde das
+  CSV-/Log-/Regelverhalten aendern - nur mit eigenen Tests pro Konsument.
+- ``_parse_ts``: ``learning_engine._parse_ts`` ist eine Klassenmethode
+  (ISO-Text -> naive Zeit, gemischte Offsets), ``log_query._parse_ts``
+  extrahiert den Zeitstempel aus einer ganzen Log-Zeile per Regex. Gleicher
+  Name, verschiedene Eingaben - getrennt belassen.
+- ``_now_for_state``: Wrapper in ``priority_control_logic`` und
+  ``safety_logic``, die ``clock.now_for`` als Modulattribut aufloesen.
+  Reiner Alias wuerde die Patch-Semantik der Tests brechen (dokumentiert
+  in beiden Modulen) - Wrapper bleibt.
+- ``check_log_throttle``: Zentrale Implementierung in ``logic_utils``;
+  ``solar_stale_alarm.check_log_throttle`` leitet patchbar dorthin weiter.
+  Keine Duplikation der Logik.
 """
 from datetime import datetime, timedelta
 import math

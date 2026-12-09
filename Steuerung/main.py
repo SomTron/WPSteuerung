@@ -590,11 +590,10 @@ async def setup_application():
             async with aiofiles.open(csv_file, mode="w", encoding="utf-8") as f:
                 await f.write(",".join(EXPECTED_CSV_HEADER) + "\n")
             logging.info(f"Created new CSV file: {csv_file}")
+        elif check_and_fix_csv_header(csv_file):
+            logging.warning("CSV Header was redundant/fixed at startup.")
         else:
-            if check_and_fix_csv_header(csv_file):
-                logging.warning("CSV Header was redundant/fixed at startup.")
-            else:
-                logging.info("CSV Header check passed.")
+            logging.info("CSV Header check passed.")
     except Exception as e:
         logging.error(f"Startup CSV check failed: {e}")
 
@@ -1833,6 +1832,7 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
         await _aktualisiere_legionellen_lifecycle(session, state, result)
         if not state.legionellen_aktiv and state.legionellen_temp_override is not None:
             state.legionellen_temp_override = None
+    return None
 
 
 # Die CSV-/last_state-Helfer (build_heizungsdaten_zeile,

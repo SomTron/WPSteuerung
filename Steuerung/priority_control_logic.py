@@ -1141,8 +1141,7 @@ def _pruefe_start_antizipation(state, *, regelfuehler, ausschaltpunkt,
     mindest_min = float(
         getattr(_sic_cfg, "start_vorhersage_mindestlaufzeit_min", 0.0) or 0.0
     )
-    if mindest_min > minz_min:
-        minz_min = mindest_min
+    minz_min = max(minz_min, mindest_min)
     state.control._last_start_anticipation = {
         "blocked": erwartet_min + effective_puffer_min < minz_min,
         "hub_k": round(hub_k, 2),
@@ -1598,8 +1597,7 @@ async def handle_compressor_on(
     json_pause_min = getattr(_zyklus_cfg, "mindestpausenzeit_minuten", None)
     if isinstance(json_pause_min, (int, float)) and not isinstance(json_pause_min, bool):
         json_pause = timedelta(minutes=max(int(json_pause_min), 0))
-        if json_pause > min_pause:
-            min_pause = json_pause
+        min_pause = max(min_pause, json_pause)
 
     # Die Prioritaeten-Engine hat bereits entschieden
     # Wir muessen nur noch Mindestlaufzeit/-pause und Basis-Sicherheit pruefen

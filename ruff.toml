@@ -29,10 +29,8 @@ select = [
 ignore = [
     "E501", # Zeilenlaenge bewusst NICHT erzwungen (Altbestand, Log-Zeilen)
     "E741", # einstellige Variablennamen (l, I) in Formelnaehe erlaubt
-    # zip() ohne strict=: Altbestand (weather_forecast u.a.) toleriert
-    # unterschiedliche Laengen; explizites strict=False waere verhaltens-
-    # neutral, ist aber eine Flaechenaenderung - spaeter gezielt nachziehen.
-    "B905",
+    # B905 (zip ohne strict=) ist seit dem Audit 12/2026 ueberall explizit
+    # gesetzt - die Regel bleibt scharf, kein Ignore mehr noetig.
 ]
 
 [lint.per-file-ignores]

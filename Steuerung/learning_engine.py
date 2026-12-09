@@ -1025,9 +1025,8 @@ class LearningEngine:
                 if wd >= 5:
                     if self.data.target_hour_samples_we >= self.data.config.target_hour_min_samples:
                         return self.data.learned_target_hour_we
-                else:
-                    if self.data.target_hour_samples_werk >= self.data.config.target_hour_min_samples:
-                        return self.data.learned_target_hour_werk
+                elif self.data.target_hour_samples_werk >= self.data.config.target_hour_min_samples:
+                    return self.data.learned_target_hour_werk
         if self.data.target_hour_samples < self.data.config.target_hour_min_samples:
             return 17.0
         return self.data.learned_target_hour
@@ -1097,9 +1096,8 @@ class LearningEngine:
                 if wd >= 5:
                     if self.data.morning_target_hour_samples_we >= _min:
                         return self.data.learned_morning_target_hour_we
-                else:
-                    if self.data.morning_target_hour_samples_werk >= _min:
-                        return self.data.learned_morning_target_hour_werk
+                elif self.data.morning_target_hour_samples_werk >= _min:
+                    return self.data.learned_morning_target_hour_werk
         if self.data.morning_target_hour_samples < self.data.config.target_hour_min_samples:
             return 7.0
         return self.data.learned_morning_target_hour
@@ -3211,8 +3209,7 @@ class LearningEngine:
                 # phase des Zapfstrahls) - wird protokolliert, nicht bewertet.
                 pend["max_drop"][sensor] = abfall
                 pend["after"][sensor] = jetzt
-            if flanke > pend["max_slope"][sensor]:
-                pend["max_slope"][sensor] = flanke
+            pend["max_slope"][sensor] = max(pend["max_slope"][sensor], flanke)
 
         ruhe_min = (now - pend["bewegung"]).total_seconds() / 60.0
         alter_min = (now - pend["start"]).total_seconds() / 60.0

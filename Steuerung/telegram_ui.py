@@ -5,7 +5,7 @@ def get_keyboard(state):
     """Erstellt das dynamische Keyboard basierend auf dem Urlaubsmodus und Bademodus."""
     urlaub_button = "🌴 Urlaub" if not state.urlaubsmodus_aktiv else "🌴 Urlaub Ende"
     bademodus_button = "🛁 Bademodus" if not state.bademodus_aktiv else "🛁 Bademodus aus"
-    keyboard = {
+    return {
         "keyboard": [
             ["🌡️ Temperaturen", "📊 Status"],
             ["📈 Verlauf 6h", "📉 Verlauf 24h"],
@@ -15,7 +15,6 @@ def get_keyboard(state):
         "resize_keyboard": True,
         "one_time_keyboard": False
     }
-    return keyboard
 
 async def send_welcome_message(session, chat_id, bot_token, state):
     """Sendet die Willkommensnachricht mit benutzerdefiniertem Keyboard."""

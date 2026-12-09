@@ -209,8 +209,8 @@ def is_solar_window(config, state):
         else:
             night_setback_end_time_today = potential_night_setback_end_today + timedelta(days=1)
         
-        within_solar = night_setback_end_time_today <= now < night_setback_end_time_today + timedelta(hours=SOLAR_WINDOW_HOURS)
-        return within_solar
+        return (night_setback_end_time_today <= now
+                < night_setback_end_time_today + timedelta(hours=SOLAR_WINDOW_HOURS))
     except Exception as e:
         logging.error(f"Fehler in is_solar_window: {e}")
         return False
