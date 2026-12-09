@@ -1534,8 +1534,12 @@
                                 // Mittagsstromtief-Aufschlag wie die Entscheidung
                                 // (vorher zeigte er "Puffer 1.4 h", waehrend
                                 // die Regel "ZU SPAET" meldete).
-                                detail = 'Etappen: ' + etappen.map(e => escapeHtml(e.name) + ' Start ' + formatCalcHour(e.start_uhr) +
-                                    ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + ')').join(' &middot; ');
+                                // Rohtext mit Unicode-Zeichen: Das Escaping erfolgt
+                                // einmalig beim Rendern (escapeHtml(detail)) - hier
+                                // NICHT vor-escapen (sonst Doppel-Escaping) und keine
+                                // HTML-Entities verwenden (wuerden sonst zu Text).
+                                detail = 'Etappen: ' + etappen.map(e => e.name + ' Start ' + formatCalcHour(e.start_uhr) +
+                                    ' → ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '°C ' + e.temperaturfuehler + ')').join(' · ');
                                 etappenHtml = '<div class="rule-etappen" style="margin-top:4px">' +
                                     etappen.map(function(e) {
                                         const puffer = Number(e.puffer_h);
