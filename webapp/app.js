@@ -93,6 +93,16 @@
             const g = ev.reason;
             zeigeJsFehler('Promise-Fehler: ' + (g && g.message ? g.message : String(g)), 'promise');
         });
+        // CSP-Verstoesse sichtbar machen: Seit der strikten CSP (api.py)
+        // wuerde ein blockiertes Skript/Style sonst nur in der
+        // Browser-Konsole stehen - auf dem Handy unsichtbar. Der Listener
+        // meldet wie die uebrigen JS-Fehler ans Steuerungs-Log
+        // (zeigeJsFehler -> meldeAnServer, 60-s-Drossel je Text dort).
+        window.addEventListener('securitypolicyviolation', function (ev) {
+            const direktive = ev.violatedDirective || 'unbekannt';
+            const blockiert = ev.blockedURI || 'inline';
+            zeigeJsFehler('CSP-Verstoss: ' + direktive + ' blockiert ' + blockiert, 'csp');
+        });
 
         const API_BASE = window.location.origin;
         // EINZIGE Versionsangabe der WebApp (Badge + Dokumenttitel).
@@ -114,7 +124,9 @@
         // 1.10.51: Keine Inline-Handler mehr (data-action-Delegation) -
         // Voraussetzung fuer die strikte CSP (api.py); Huelle per
         // Cache-Header + Service-Worker-v32 immer frisch.
-        const APP_VERSION = '1.10.51';
+        // 1.10.52: CSP-Verstoesse (securitypolicyviolation) werden wie
+        // JS-Fehler ans Steuerungs-Log gemeldet; HSTS serverseitig (api.py).
+        const APP_VERSION = '1.10.52';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');

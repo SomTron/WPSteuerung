@@ -713,6 +713,43 @@ def test_shell_header_csp_und_cache_differenziert():
     assert "fonts.googleapis.com" in csp and "fonts.gstatic.com" in csp
 
 
+def test_hsts_nur_https_und_csp_verstoesse_werden_gemeldet():
+    """HSTS + CSP-Meldung (10.12.2026):
+    - Strict-Transport-Security nur auf HTTPS-Anfragen (direkt oder per
+      X-Forwarded-Proto der Proxies) - auf lokalem HTTP faellt sonst die
+      Erreichbarkeit fuer ein Jahr weg.
+    - securitypolicyviolation in app.js meldet Verstoesse ans Steuerungs-Log
+      (zeigeJsFehler -> /debug/clientfehler, gedrosselt).
+    """
+    from pathlib import Path
+
+    import api
+
+    quelle = Path(api.__file__).read_text(encoding="utf-8-sig")
+    assert "Strict-Transport-Security" in quelle
+    assert "max-age=31536000" in quelle
+    assert 'request.url.scheme == "https"' in quelle
+    assert "x-forwarded-proto" in quelle
+
+    # Live-Verhalten: auf HTTP (TestClient-Standard) kommt KEIN HSTS -
+    # fail-closed, damit lokales HTTP nicht eingeschraubt wird.
+    from fastapi.testclient import TestClient
+
+    client = TestClient(api.app, raise_server_exceptions=False)
+    antwort = client.get("/")
+    assert antwort.status_code == 200
+    assert "strict-transport-security" not in {
+        k.lower() for k in antwort.headers
+    }, "HSTS darf auf HTTP nicht gesetzt werden"
+    assert "content-security-policy" in {k.lower() for k in antwort.headers}
+
+    # CSP-Meldung in der WebApp vorhanden und an den Fehlerpfad gekoppelt.
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert "securitypolicyviolation" in app_js
+    assert "CSP-Verstoss:" in app_js
+    assert "zeigeJsFehler(" in app_js
+
+
 def test_service_worker_aktualisiert_huelle_im_hintergrund():
     """Punkt 6: app.js/app.css/vendor werden stale-while-revalidate (nicht
     cache-first) geliefert - eine geaenderte Huelle kommt ohne vergessenen

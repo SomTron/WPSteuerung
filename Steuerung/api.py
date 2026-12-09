@@ -507,6 +507,16 @@ async def add_live_no_store_headers(request: Request, call_next):
         response.headers["Content-Security-Policy"] = _WEBAPP_CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+        # HSTS nur, wenn die Anfrage tatsaechlich per HTTPS kam - direkt
+        # (request.url.scheme) oder ueber den Proxy-Header X-Forwarded-Proto
+        # (Nginx/Cloudflare/Tailscale terminieren TLS vor der API). Auf
+        # lokalem HTTP wuerde HSTS den Browser sonst fuer ein Jahr auf
+        # HTTPS zwingen und die lokale Erreichbarkeit brechen.
+        proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
+        if request.url.scheme == "https" or proto == "https":
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
     return response
 
 # CORS: Standardmaessig keine fremden Origins. Auf dem Pi koennen erlaubte
