@@ -413,7 +413,7 @@ def test_solar_deckt_das_retry_budget_ab():
         constants.SOLAX_MAX_RETRIES * constants.SOLAR_API_TIMEOUT_SEC
         + (constants.SOLAX_MAX_RETRIES - 1) * constants.SOLAX_RETRY_DELAY_SEC
     )
-    assert constants.SOLAR_REFRESH_DEADLINE_SEC >= budget, (
+    assert budget <= constants.SOLAR_REFRESH_DEADLINE_SEC, (
         f"Deadline {constants.SOLAR_REFRESH_DEADLINE_SEC}s deckt das "
         f"Retry-Budget von {budget}s nicht"
     )

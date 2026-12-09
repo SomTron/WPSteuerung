@@ -407,50 +407,49 @@ async def set_kompressor_status(state, status, force=False, t_boiler_oben=None, 
         logging.info(f"Kompressor EIN (cycle={getattr(state.control, 'zyklus_id', '?')}) - Verifizierung gestartet (t_verd={state.sensors.t_verd}, t_unten={state.sensors.t_unten})")
         
         return True
-    else:
-        # Ausschalten
-        if not was_ein:
-            # Idempotenter manueller Off-Befehl: keine neue Pause, keine
-            # Statistikänderung und kein künstliches Verlängern der Sperre.
-            if force:
-                return await _set_hardware_state(state, False)
-            return True
-
-        if not await _set_hardware_state(state, False):
-            state.control.blocking_reason = "Kompressor-Ausschalten fehlgeschlagen"
-            return False
-        state.control.kompressor_ein = False
-        _beende_legionellenlauf_if_needed(state, now, end_grund)
-        state.control.effective_rule_name = None
-        state.control.active_rule_name = None
-        state.control.effective_source = None
-        state.control._lauf_start_regel = None
-        state.control.source_at_start = None
-        # Zyklus beendet: Der Notfallschutz-Zustand gehoert zwingend zum Lauf.
-        # Ohne Reset wuerde die naechste Hysterese-Auswertung einen bereits
-        # beendeten Notfall-Lauf noch als "aktiv" fuehren und dann mit
-        # Prio 110 den ERSTEN Lauf einer anderen Regel abwuergen.
-        state.control.notfall_aktiv = False
-        _record_hardware_change(state, now, False)
-        
-        # Statistiken nur bei einem echten Übergang EIN -> AUS aktualisieren.
-        state.stats.last_compressor_off_time = now
-        if was_ein and state.stats.last_compressor_on_time:
-            elapsed = safe_timedelta(now, state.stats.last_compressor_on_time, state.local_tz)
-            state.stats.total_runtime_today += elapsed
-            state.stats.last_completed_cycle = now
-            zyklus = getattr(state.control, 'zyklus_id', '?')
-            finish_cycle(state, now, end_grund=end_grund)
-            abschaltgrund = end_grund or getattr(state.control, "blocking_reason", None) or "unbekannt"
-            logging.info(
-                f"Kompressor AUS (cycle={zyklus}). Laufzeit: {elapsed} "
-                f"reason={abschaltgrund}"
-            )
-        else:
-            zyklus = getattr(state.control, 'zyklus_id', '?')
-            logging.info(f"Kompressor AUS (cycle={zyklus})")
-            
+    # Ausschalten
+    if not was_ein:
+        # Idempotenter manueller Off-Befehl: keine neue Pause, keine
+        # Statistikänderung und kein künstliches Verlängern der Sperre.
+        if force:
+            return await _set_hardware_state(state, False)
         return True
+
+    if not await _set_hardware_state(state, False):
+        state.control.blocking_reason = "Kompressor-Ausschalten fehlgeschlagen"
+        return False
+    state.control.kompressor_ein = False
+    _beende_legionellenlauf_if_needed(state, now, end_grund)
+    state.control.effective_rule_name = None
+    state.control.active_rule_name = None
+    state.control.effective_source = None
+    state.control._lauf_start_regel = None
+    state.control.source_at_start = None
+    # Zyklus beendet: Der Notfallschutz-Zustand gehoert zwingend zum Lauf.
+    # Ohne Reset wuerde die naechste Hysterese-Auswertung einen bereits
+    # beendeten Notfall-Lauf noch als "aktiv" fuehren und dann mit
+    # Prio 110 den ERSTEN Lauf einer anderen Regel abwuergen.
+    state.control.notfall_aktiv = False
+    _record_hardware_change(state, now, False)
+    
+    # Statistiken nur bei einem echten Übergang EIN -> AUS aktualisieren.
+    state.stats.last_compressor_off_time = now
+    if was_ein and state.stats.last_compressor_on_time:
+        elapsed = safe_timedelta(now, state.stats.last_compressor_on_time, state.local_tz)
+        state.stats.total_runtime_today += elapsed
+        state.stats.last_completed_cycle = now
+        zyklus = getattr(state.control, 'zyklus_id', '?')
+        finish_cycle(state, now, end_grund=end_grund)
+        abschaltgrund = end_grund or getattr(state.control, "blocking_reason", None) or "unbekannt"
+        logging.info(
+            f"Kompressor AUS (cycle={zyklus}). Laufzeit: {elapsed} "
+            f"reason={abschaltgrund}"
+        )
+    else:
+        zyklus = getattr(state.control, 'zyklus_id', '?')
+        logging.info(f"Kompressor AUS (cycle={zyklus})")
+        
+    return True
 
 async def handle_pressure_check(session, state):
     """Liest den Druckschalter ueber den HardwareManager.
@@ -1676,7 +1675,7 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
             off_ok = await set_kompressor_status(state, False, force=True, end_grund="api_manuell")
             if not off_ok:
                 state.control.blocking_reason = "Manuelles Ausschalten fehlgeschlagen"
-                return
+                return None
             if getattr(state, "legionellen_aktiv", False):
                 # Der zentrale Hardware-Stop hat den Lifecycle bereits bereinigt.
                 # Kein zweites, abweichendes Nachpflegen hier.
@@ -1703,7 +1702,7 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
             await notaus_ausloesen(
                 state, params.get("grund") or "ueber Telegram/WebApp", session
             )
-            return
+            return None
         elif command == "notaus_aus":
             if notaus.notaus_loeschen():
                 state.control.notaus_aktiv = False
@@ -1733,7 +1732,7 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
                 state.control.notaus_grund or "unbekannt",
                 state.control.notaus_ts or "unbekannt",
             )
-        return
+        return None
 
     # Nur ein reiner Off-Batch beendet diesen Durchlauf. Folgt danach ein
     # force_on im selben Batch, wird der On-Wunsch noch in diesem Zyklus
@@ -1748,13 +1747,13 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
                 "Kontrollphase nur wegen eines Off-Befehls uebersprungen - "
                 "Regelbewertung und Entscheidungslog entfallen fuer diesen Zyklus."
             )
-        return
+        return None
 
     # 1. Druckschalter & Config
     if not await pcl.check_pressure_and_config(
             session, state, handle_pressure_check, set_kompressor_status
         ):
-        return  # Druckfehler: Restliche Logik ueberspringen
+        return None  # Druckfehler: Restliche Logik ueberspringen
 
     # 2. Kompressor-Verifizierung
     if state.control.kompressor_ein:

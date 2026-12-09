@@ -217,11 +217,10 @@ async def send_telegram_message(session, chat_id, message, bot_token, reply_mark
                 if response.status == 200:
                     logging.info(f"Telegram-Nachricht gesendet: {message[:100]}...")
                     return True
-                else:
-                    error_text = await response.text()
-                    logging.error(f"Fehler beim Senden der Telegram-Nachricht (Status {response.status}): {error_text}")
-                    logging.debug(f"Fehlgeschlagene Nachricht: '{message}' (Länge={len(message)})")
-                    return False
+                error_text = await response.text()
+                logging.error(f"Fehler beim Senden der Telegram-Nachricht (Status {response.status}): {error_text}")
+                logging.debug(f"Fehlgeschlagene Nachricht: '{message}' (Länge={len(message)})")
+                return False
         except (aiohttp.ClientConnectionError, OSError) as e:
             is_last_attempt = attempt == retries - 1
             if is_last_attempt:
@@ -262,10 +261,9 @@ async def get_telegram_updates(session, bot_token, offset=None, retries=3, retry
                     data = await response.json()
                     updates = data.get("result", [])
                     return updates
-                else:
-                    error_text = await response.text()
-                    logging.error(f"Fehler beim Abrufen von Telegram-Updates: Status {response.status}, Details: {error_text}")
-                    return None
+                error_text = await response.text()
+                logging.error(f"Fehler beim Abrufen von Telegram-Updates: Status {response.status}, Details: {error_text}")
+                return None
         except (aiohttp.ClientConnectionError, OSError) as e:
             logging.debug(f"Netzwerkfehler beim Abrufen von Telegram-Updates (Versuch {attempt}/{retries}): {fehler_text(e)}")
             if attempt < retries:
@@ -296,9 +294,8 @@ async def _send_healthcheck_ping(session: aiohttp.ClientSession, url: str) -> bo
             if resp.status == 200:
                 logging.debug(f"Healthcheck-Ping erfolgreich: {url}")
                 return True
-            else:
-                text = await resp.text()
-                logging.warning(f"Healthcheck-Ping fehlgeschlagen (Status {resp.status}): {text}")
+            text = await resp.text()
+            logging.warning(f"Healthcheck-Ping fehlgeschlagen (Status {resp.status}): {text}")
     except Exception as e:
         logging.error(f"Healthcheck-Ping Fehler: {fehler_text(e)} → {url}", exc_info=False)
     return False

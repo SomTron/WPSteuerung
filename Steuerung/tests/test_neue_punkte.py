@@ -21,7 +21,7 @@ def _engine_mit_verletzungen(pfad, anzahl, tage_zurueck=1):
     """Engine mit n Komfort-Verletzungen vorbereiten."""
     eng = LearningEngine(data_path=pfad)
     jetzt = datetime.now()
-    for i in range(anzahl):
+    for _i in range(anzahl):
         ts = (jetzt - timedelta(days=tage_zurueck - 1)).isoformat()
         eng.data.komfort_verletzungen.append(ts)
     return eng

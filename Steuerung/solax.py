@@ -112,9 +112,8 @@ async def get_solax_data(session: object, state: object) -> Optional[Dict[str, A
                     state.solar.last_api_data = daten
                     state.solar.last_api_call = now
                     return daten
-                else:
-                    logging.error(f"API-Fehler: {data.get('exception', 'Unbekannter Fehler')}")
-                    return None
+                logging.error(f"API-Fehler: {data.get('exception', 'Unbekannter Fehler')}")
+                return None
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             logging.error(f"Fehler bei der API-Anfrage (Versuch {attempt + 1}/{max_retries}): {type(e).__name__}: {e}")
             if attempt < max_retries - 1:

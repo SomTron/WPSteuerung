@@ -98,10 +98,9 @@ class SensorManager:
                         self._track_sensor_error(sensor_id)
                         return None
                     return temp
-                else:
-                    logging.warning(f"Ungültige Daten von Sensor {sensor_id}: CRC-Fehler")
-                    self._track_sensor_error(sensor_id)
-                    return None
+                logging.warning(f"Ungültige Daten von Sensor {sensor_id}: CRC-Fehler")
+                self._track_sensor_error(sensor_id)
+                return None
         except Exception as e:
             logging.error(f"Fehler beim Lesen von Sensor {sensor_id}: {e}")
             self._track_sensor_error(sensor_id)

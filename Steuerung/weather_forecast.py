@@ -220,12 +220,11 @@ async def get_solar_forecast(session: aiohttp.ClientSession, config=None, csv_pa
             return (rad_today, rad_tomorrow, rad_day2, sunrise_today,
                     sunset_today, sunrise_tomorrow, sunset_tomorrow,
                     hourly_today_wm2, forecast_tage)
-        else:
-            # API-Fehler (Timeout, HTTP-Fehler, etc.) - wurde bereits im api_client geloggt
-            logging.error(
-                f"Error fetching solar forecast: {result.error_type} - {result.error_message[:100] if result.error_message else 'Unbekannter Fehler'}"
-            )
-            return None, None, None, None, None, None, None, None, None
+        # API-Fehler (Timeout, HTTP-Fehler, etc.) - wurde bereits im api_client geloggt
+        logging.error(
+            f"Error fetching solar forecast: {result.error_type} - {result.error_message[:100] if result.error_message else 'Unbekannter Fehler'}"
+        )
+        return None, None, None, None, None, None, None, None, None
     except Exception as e:
         logging.error(f"Unexpected error in get_solar_forecast: {e}")
         return None, None, None, None, None, None, None, None, None

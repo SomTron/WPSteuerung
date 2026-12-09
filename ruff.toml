@@ -24,10 +24,15 @@ select = [
     "E9",  # echte Syntax-/Laufzeitfehler (SyntaxError, NameError-Risiken)
     "F",   # Pyflakes: undefinierte Namen, unbenutzte Imports/Variablen, f-string-Probleme
     "W605", # invalid escape sequence (biss sich gern mit Windows-Pfaden)
+    "B",   # Bugbear: echte Bugs (mutable defaults, zip ohne strict etc.)
 ]
 ignore = [
     "E501", # Zeilenlaenge bewusst NICHT erzwungen (Altbestand, Log-Zeilen)
     "E741", # einstellige Variablennamen (l, I) in Formelnaehe erlaubt
+    # zip() ohne strict=: Altbestand (weather_forecast u.a.) toleriert
+    # unterschiedliche Laengen; explizites strict=False waere verhaltens-
+    # neutral, ist aber eine Flaechenaenderung - spaeter gezielt nachziehen.
+    "B905",
 ]
 
 [lint.per-file-ignores]

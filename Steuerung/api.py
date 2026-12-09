@@ -46,7 +46,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-from utils import HEIZUNGSDATEN_CSV, monatsarchive, to_naive
+from utils import HEIZUNGSDATEN_CSV, monatsarchive, parse_csv_zeitstempel, to_naive
 import csv_tail
 from constants import RAM_KRITISCH_VERFUEGBAR_KB
 from clock import now_for
@@ -822,33 +822,14 @@ def _history_cache_clear():
 
 
 def _parse_zeitstempel(raw):
-    """CSV-Zeitstempel robust parsen: ISO-Text ODER Excel-Seriennummer.
+    """CSV-Zeitstempel robust parsen (Delegation an utils.parse_csv_zeitstempel).
 
-    Die heizungsdaten.csv enthaelt historisch beide Varianten (Excel-Export),
-    deshalb zuerst der numerische Versuch (Tage seit 1899-12-30).
+    Konsolidierung 12/2026: die zentrale Implementierung lebt in
+    ``utils.parse_csv_zeitstempel`` (Excel-Seriennummer ODER ISO-Text,
+    naive lokale Zeit). Dieser Wrapper bleibt fuer die bestehenden
+    Aufrufer/Tests in api.py erhalten.
     """
-    if raw is None:
-        return None
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return datetime(1899, 12, 30) + timedelta(days=float(text))
-    except (ValueError, TypeError, OverflowError):
-        pass
-    try:
-        dt = datetime.fromisoformat(text)
-        # Zeitzonen-Info entfernen fuer konsistenten Vergleich mit
-        # datetime.now() (naive) in der Cache-Logik (_historisches_wh_qm)
-        return to_naive(dt)
-    except (ValueError, TypeError):
-        pass
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d.%m.%Y %H:%M:%S"):
-        try:
-            return datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-    return None
+    return parse_csv_zeitstempel(raw)
 
 
 def _to_float(val):

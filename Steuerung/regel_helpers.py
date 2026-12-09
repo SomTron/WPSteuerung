@@ -166,8 +166,7 @@ def _nachtsperre_block(result: RegelErgebnis, grund: str = "Nachtsperre aktiv") 
 def _is_nachtsperre(now_hour: int, start: int, ende: int) -> bool:
     if start <= ende:
         return start <= now_hour < ende
-    else:
-        return now_hour >= start or now_hour < ende
+    return now_hour >= start or now_hour < ende
 
 
 def _is_weekend(now: datetime) -> bool:

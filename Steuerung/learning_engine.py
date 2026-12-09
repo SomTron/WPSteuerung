@@ -32,7 +32,9 @@ ZU_FRUEH_STROMPREIS_EUR_KWH = 0.35
 # gewählt (weit um den realistischen Bereich).
 # Fallback-Grenzen der Forecast-Kalibrierung (nur wenn die Config keine
 # gueltigen Werte liefert). Muessen zu LearningConfig passen
-# (forecast_ratio_min/max = 0.3/2.0) - frueher stand hier 3.0 als Obergrenze.
+# (forecast_ratio_min/max = 0.3/2.0) - die Modulkonstanten sind bewusst
+# die einzige Fallback-Quelle, damit Getter/Kalibrierung nie mit
+# unterschiedlichen Grenzen rechnen.
 FORECAST_RATIO_MIN: float = 0.3
 FORECAST_RATIO_MAX: float = 2.0
 #: Untergrenze fuer eine gelernte Heizrate (C/h) - verhindert 0/negative Rate.
@@ -610,12 +612,11 @@ def _get_season(month: int) -> str:
     """
     if month in (12, 1, 2):
         return "winter"
-    elif month in (3, 4, 5):
+    if month in (3, 4, 5):
         return "fruehling"
-    elif month in (9, 10, 11):
+    if month in (9, 10, 11):
         return "herbst"
-    else:
-        return "summer"
+    return "summer"
 
 
 def _learning_data_aus_raw(raw, defaults, usage_events):

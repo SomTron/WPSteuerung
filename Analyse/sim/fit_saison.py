@@ -65,10 +65,10 @@ def lade(pfad):
             except ValueError:
                 continue
 
-            def zahl_idx(idx):
-                if idx >= len(row):
+            def zahl_idx(idx, _row=row):
+                if idx >= len(_row):
                     return None
-                v = re.sub(r"\x00+", "", row[idx] or "").strip()
+                v = re.sub(r"\x00+", "", _row[idx] or "").strip()
                 try:
                     return float(v)
                 except ValueError:
@@ -100,8 +100,8 @@ def _intervalle(zeilen, minuten=15):
         out.setdefault(k, []).append(r)
     ser = []
     for k, c in out.items():
-        def m(f):
-            v = [x[f] for x in c if x[f] is not None]
+        def m(f, _c=c):
+            v = [x[f] for x in _c if x[f] is not None]
             return sum(v) / len(v) if v else None
         ser.append(dict(
             t=k, k=sum(1 for x in c if (x["k"] or 0) > 0.5) / len(c),

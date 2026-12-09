@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Optional
 
 from csv_tail import streame_tail
-from utils import HEIZUNGSDATEN_CSV, to_naive
+from utils import HEIZUNGSDATEN_CSV, parse_csv_zeitstempel, to_naive
 
 
 _cache: Dict[str, tuple] = {}
@@ -65,13 +65,13 @@ def hole_gecachtes_profil(
 
 
 def _parse_zeitstempel(text: Optional[str]) -> Optional[datetime]:
-    """CSV-Zeitstempel als naive lokale Zeit (None bei unbrauchbarem Wert)."""
-    if not text:
-        return None
-    try:
-        return to_naive(datetime.fromisoformat(text))
-    except (ValueError, TypeError):
-        return None
+    """CSV-Zeitstempel als naive lokale Zeit (None bei unbrauchbarem Wert).
+
+    Konsolidierung 12/2026: delegiert an ``utils.parse_csv_zeitstempel``
+    (ISO + Excel-Seriennummern + Zusatzformate). Frueher existierte hier
+    eine eigene, nur ISO koennende Variante.
+    """
+    return parse_csv_zeitstempel(text)
 
 
 def _stundenwerte(

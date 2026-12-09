@@ -296,39 +296,38 @@ def evaluate_abweichung(
                         f"-> EIN; Obergrenze oben {temp_oben + steig:.1f}C"
                     )
                     return result
-                else:
-                    # Tiefenschutz gilt AUCH wenn der Schichtungs-Warmstart
-                    # verboten ist: Faellt der Fuehler auf/unter die Notfall-
-                    # Schwelle (Deployment 36 C wie der Notfallschutz), ist
-                    # Durchkuehlen schlimmer als Schichtung - dann heizen.
-                    # Befund 07.10.2026: frueher blockte der Zweig die Regel
-                    # komplett; der Notfallschutz (Prio 110) griff erst unter
-                    # seiner eigenen Schwelle -> Luecke ohne Heizentscheid.
-                    notfall_grenze = (
-                        float(notfall_einschalten_c)
-                        if notfall_einschalten_c is not None
-                        else abw.solltemperatur_c - max(
-                            getattr(abw, "netz_notfall_offset_k", 8.0), 0.0
-                        )
+                # Tiefenschutz gilt AUCH wenn der Schichtungs-Warmstart
+                # verboten ist: Faellt der Fuehler auf/unter die Notfall-
+                # Schwelle (Deployment 36 C wie der Notfallschutz), ist
+                # Durchkuehlen schlimmer als Schichtung - dann heizen.
+                # Befund 07.10.2026: frueher blockte der Zweig die Regel
+                # komplett; der Notfallschutz (Prio 110) griff erst unter
+                # seiner eigenen Schwelle -> Luecke ohne Heizentscheid.
+                notfall_grenze = (
+                    float(notfall_einschalten_c)
+                    if notfall_einschalten_c is not None
+                    else abw.solltemperatur_c - max(
+                        getattr(abw, "netz_notfall_offset_k", 8.0), 0.0
                     )
-                    if temp <= notfall_grenze:
-                        result.einschalten = True
-                        result.grund = (
-                            f"Soll {abw.solltemperatur_c}C - {abw.temperaturfuehler} {temp:.1f}C = "
-                            f"+{abweichung:.1f}K >= +{abw.einschalten_bei_abweichung_k}K, "
-                            f"oben {temp_oben:.1f}C >= {abw.schichtung_min_oben_c:.1f}C, "
-                            f"aber {abw.temperaturfuehler} {temp:.1f}C <= {notfall_grenze:.1f}C "
-                            f"(Notfall-Tiefgrenze) -> EIN trotz Schichtungsschutz"
-                        )
-                        return result
-                    result.einschalten = None
+                )
+                if temp <= notfall_grenze:
+                    result.einschalten = True
                     result.grund = (
                         f"Soll {abw.solltemperatur_c}C - {abw.temperaturfuehler} {temp:.1f}C = "
                         f"+{abweichung:.1f}K >= +{abw.einschalten_bei_abweichung_k}K, "
-                        f"oben {temp_oben:.1f}C >= {abw.schichtung_min_oben_c:.1f}C -> "
-                        f"kein Start (Schichtungsschutz, schichtung_erlaube_start=false)"
+                        f"oben {temp_oben:.1f}C >= {abw.schichtung_min_oben_c:.1f}C, "
+                        f"aber {abw.temperaturfuehler} {temp:.1f}C <= {notfall_grenze:.1f}C "
+                        f"(Notfall-Tiefgrenze) -> EIN trotz Schichtungsschutz"
                     )
                     return result
+                result.einschalten = None
+                result.grund = (
+                    f"Soll {abw.solltemperatur_c}C - {abw.temperaturfuehler} {temp:.1f}C = "
+                    f"+{abweichung:.1f}K >= +{abw.einschalten_bei_abweichung_k}K, "
+                    f"oben {temp_oben:.1f}C >= {abw.schichtung_min_oben_c:.1f}C -> "
+                    f"kein Start (Schichtungsschutz, schichtung_erlaube_start=false)"
+                )
+                return result
         # Quellen-Gate mit Tiefenschutz: Im Normalfall auf PV/Batterie warten
         # statt mit Netzstrom zu heizen. Erst wenn der Fuehler unter
         # (Soll - netz_notfall_offset_k) faellt, erlaubt der Tiefschutz Netz.

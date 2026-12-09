@@ -198,6 +198,39 @@ def safe_float(value: object, default: float = 0.0, field_name: str = "unknown")
 
 # ── CSV-Monatsrotation ────────────────────────────────────────────────
 
+def parse_csv_zeitstempel(raw) -> Optional[datetime]:
+    """CSV-Zeitstempel robust parsen: ISO-Text ODER Excel-Seriennummer.
+
+    Zentrale Implementierung (Konsolidierung 12/2026): frueher existierten
+    zwei Varianten - ``api._parse_zeitstempel`` (Excel + ISO + 3 Formate)
+    und ``pv_profil._parse_zeitstempel`` (nur ISO). Beide liefern naive
+    lokale Zeit; die API-Variante ist die Obermenge, deshalb ist sie jetzt
+    die eine Quelle. Die heizungsdaten.csv enthaelt historisch beide
+    Varianten (Excel-Export), deshalb zuerst der numerische Versuch
+    (Tage seit 1899-12-30).
+    """
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return datetime(1899, 12, 30) + timedelta(days=float(text))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    try:
+        dt = datetime.fromisoformat(text)
+        return to_naive(dt)
+    except (ValueError, TypeError):
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%d.%m.%Y %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
 def _parse_zeitstempel_aus_csv_zeile(zeile: str, delimiter: str = ",") -> Optional[datetime]:
     """Erste Spalte einer Datenzeile als datetime parsen (oder None)."""
     try:
