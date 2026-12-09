@@ -35,7 +35,7 @@
                     .split('\n');
                 // Nur die letzten 15 Meldungen behalten.
                 leiste.textContent = zeilen.slice(-16).join('\n');
-                leiste.style.display = 'block';
+                leiste.hidden = false;
             } catch (_ignoriert) { /* Anzeige darf nie selbst scheitern */ }
         }
 
@@ -126,7 +126,12 @@
         // Cache-Header + Service-Worker-v32 immer frisch.
         // 1.10.52: CSP-Verstoesse (securitypolicyviolation) werden wie
         // JS-Fehler ans Steuerungs-Log gemeldet; HSTS serverseitig (api.py).
-        const APP_VERSION = '1.10.52';
+        // 1.10.53: Bade-/Urlaubs-Schalter als role="switch" mit tabindex +
+        // aria-checked; Enter/Leertaste schalten wie ein Klick (A11y).
+        // 1.10.54: Keine Inline-style-Attribute mehr (Utility-Klassen +
+        // hidden; dynamische Balkenhoehen per data-bh/data-bp + CSSOM) -
+        // Voraussetzung fuer die strikte CSP ohne 'unsafe-inline'.
+        const APP_VERSION = '1.10.55';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -228,36 +233,36 @@
                 plan.forEach(function(e) { sammel.push({ regel: nm, e: e, ein: erg.einschalten }); });
             });
             if (!sammel.length) return '';
-            return '<div class="rule-uebersicht" style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--border,#333)">' +
-                '<div style="font-size:0.7rem;color:var(--text-secondary);margin-bottom:3px">' +
+            return '<div class="rule-uebersicht u-uebersicht">' +
+                '<div class="u-uebersicht-head">' +
                 'CalcStart-Uebersicht: beide Etappen (Anzeige - die Regeln rechnen getrennt)</div>' +
                 sammel.map(function(x) {
                     const p = Number(x.e.puffer_h);
                     const pTxt = Number.isFinite(p)
                         ? (p >= 0 ? 'Puffer ' + p.toFixed(1) + ' h' : 'ZU SP&Auml;T ' + Math.abs(p).toFixed(1) + ' h')
                         : '';
-                    const f = !Number.isFinite(p) ? 'var(--text-secondary)'
-                        : (p < 0 ? '#e57373' : (p < 0.5 ? '#ffa726' : '#4caf50'));
-                    const status = x.ein === true ? ' <span style="color:#4caf50;font-weight:600">EIN</span>'
-                        : (x.ein === false ? ' <span style="color:#e57373">AUS</span>' : '');
+                    const fCls = !Number.isFinite(p) ? 'u-text-secondary'
+                        : (p < 0 ? 'u-color-bad' : (p < 0.5 ? 'u-color-warn' : 'u-color-ok'));
+                    const status = x.ein === true ? ' <span class="u-color-ok u-fw600">EIN</span>'
+                        : (x.ein === false ? ' <span class="u-color-bad">AUS</span>' : '');
                     // BUGFIX 11.11.2026: Der Puffer enthaelt jetzt den
                     // Mittagsstromtief-Aufschlag (wie die Regel ihn rechnet).
                     // Ohne diese Zeile war nicht erklaerbar, warum "Puffer
                     // 1.4 h" neben einem "ZU SPAET" der Regel stand.
                     const dip = Number(x.e.dip_aufschlag_h);
                     const dipTxt = (Number.isFinite(dip) && dip > 0)
-                        ? ' <span style="color:#ffa726">(Mittagsstromtief' +
+                        ? ' <span class="u-color-warn">(Mittagsstromtief' +
                           (x.e.dip_label ? ' ' + escapeHtml(x.e.dip_label) : '') +
                           ': Start ' + dip.toFixed(1) + ' h fr&uuml;her)</span>'
                         : '';
-                    return '<div class="rule-etappe" style="display:flex;gap:10px;flex-wrap:wrap;font-size:0.75rem;color:var(--text-secondary)">' +
-                        '<span style="min-width:92px">' + escapeHtml(x.e.name) + status + '</span>' +
+                    return '<div class="rule-etappe u-etappe">' +
+                        '<span class="u-etappe-name-wide">' + escapeHtml(x.e.name) + status + '</span>' +
                         '<span>Start ' + formatCalcHour(x.e.start_uhr) + ' &rarr; ' + formatCalcHour(x.e.ziel_uhr) + '</span>' +
                         '<span>' + (Number.isFinite(Number(x.e.solltemperatur_c)) ? Number(x.e.solltemperatur_c).toFixed(0) : '?') + '&deg;C ' + escapeHtml(x.e.temperaturfuehler) + '</span>' +
-                        '<span style="color:' + f + '">' + pTxt + dipTxt + '</span>' +
+                        '<span class="' + fCls + '">' + pTxt + dipTxt + '</span>' +
                         '</div>';
                 }).join('') +
-                '<div style="font-size:0.65rem;color:var(--text-secondary);margin-top:3px">' +
+                '<div class="u-hinweis">' +
                 'Start = geplanter Einschaltzeitpunkt (Ziel minus Heizzeit und Mittagsstromtief) &middot; ' +
                 'Mittagsstromtief = gelernte Stunden mit hohem Haushaltsstrom (Kochen), ' +
                 'die nicht als Heizzeit z&auml;hlen &middot; ' +
@@ -271,6 +276,23 @@
             if (!el) return false;
             el.className = wert;
             return true;
+        }
+
+        // Setzt die dynamischen Balken-Hoehen (data-bh in px, data-bp in
+        // Prozent) per CSSOM nach dem Rendern. Inline-style-Attribute
+        // wuerden die strikte CSP (kein style-src-attr 'unsafe-inline')
+        // brechen - CSSOM-Zuweisungen sind davon nicht betroffen.
+        function wendeBalkenhoehen(wurzel) {
+            const basis = wurzel || document;
+            if (!basis || typeof basis.querySelectorAll !== 'function') return;
+            basis.querySelectorAll('[data-bh]').forEach(function(b) {
+                const v = Number(b.getAttribute('data-bh'));
+                if (Number.isFinite(v)) b.style.height = v + 'px';
+            });
+            basis.querySelectorAll('[data-bp]').forEach(function(b) {
+                const v = Number(b.getAttribute('data-bp'));
+                if (Number.isFinite(v)) b.style.height = v + '%';
+            });
         }
 
         // Fuegt einen Knoten hinter einem vorhandenen Element ein.
@@ -364,7 +386,7 @@
             const el = document.getElementById('header-health');
             if (!el) return;
             if (!healthData) {
-                el.style.display = 'none';
+                el.hidden = true;
                 updateAntwortzeitBadge();
                 return;
             }
@@ -383,7 +405,7 @@
                 el.className = 'status-badge ' + (healthy ? 'badge-compressor' : 'badge-compressor off');
                 el.title = '';
             }
-            el.style.display = '';
+            el.hidden = false;
             updateAntwortzeitBadge();
         }
 
@@ -397,7 +419,7 @@
             if (!el) return;
             const az = healthData && healthData.status_antwortzeit;
             if (!az || !az.messungen || az.p95_ms === null || az.p95_ms === undefined) {
-                el.style.display = 'none';
+                el.hidden = true;
                 return;
             }
             const p95 = az.p95_ms;
@@ -418,7 +440,7 @@
                 + Math.round(az.max_ms) + ' ms, ' + az.messungen + ' Messungen '
                 + '(Warnschwelle ' + Math.round(warn) + ' ms, Timeout '
                 + Math.round(timeout) + ' ms)';
-            el.style.display = '';
+            el.hidden = false;
         }
 
         // --- Fehleranzeige -----------------------------------------------------
@@ -552,24 +574,21 @@
             eintraege.forEach((e) => {
                 const zeile = document.createElement('div');
                 zeile.className = 'info-row';
-                zeile.style.alignItems = 'flex-start';
+                zeile.className = 'info-row u-err-row';
 
                 const zeitEl = document.createElement('span');
                 zeitEl.className = 'info-label';
-                zeitEl.style.minWidth = '128px';
-                zeitEl.style.whiteSpace = 'nowrap';
+                zeitEl.className = 'info-label u-err-time';
                 zeitEl.textContent = formatErrorTime(e.timestamp);
 
                 const badge = document.createElement('span');
                 badge.className = ERROR_STUFE_BADGE[e.stufe] || 'badge badge-info';
-                badge.style.minWidth = '86px';
-                badge.style.textAlign = 'center';
+                badge.className += ' u-err-badge';
                 badge.textContent = (e.stufe || '').toUpperCase();
 
                 const text = document.createElement('span');
                 text.className = 'info-value';
-                text.style.wordBreak = 'break-word';
-                text.style.whiteSpace = 'normal';
+                text.className = 'info-value u-err-text';
                 text.textContent = e.message || NO_DATA;
 
                 zeile.appendChild(zeitEl);
@@ -586,7 +605,7 @@
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
             const histo = document.getElementById('card-error-history');
-            const offen = histo && histo.style.display !== 'none';
+            const offen = histo && !histo.hidden;
             try {
                 const limitSel = document.getElementById('error-history-limit');
                 const limit = (offen && limitSel) ? limitSel.value : '100';
@@ -619,8 +638,8 @@
             const karte = document.getElementById('card-error-history');
             if (!karte) return;
             const soll = anzeigen !== undefined
-                ? anzeigen : karte.style.display === 'none';
-            karte.style.display = soll ? 'block' : 'none';
+                ? anzeigen : karte.hidden;
+            karte.hidden = !soll;
             if (soll) {
                 fetchErrors(true).then(renderErrorHistory);
                 karte.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -736,7 +755,7 @@
                 const errorMsg = document.getElementById('error-message');
                 if (errorPanel && errorMsg) {
                     errorMsg.textContent = 'Offline – die WebApp versucht automatisch erneut zu verbinden.';
-                    errorPanel.style.display = 'block';
+                    errorPanel.hidden = false;
                 }
             }
         }
@@ -780,7 +799,7 @@
                 fetchErrors();
                 updateConnectionStatus(true);
                 if (errorPanel && errorMsg) {
-                    errorPanel.style.display = 'none';
+                    errorPanel.hidden = true;
                     errorMsg.textContent = '';
                 }
             } catch (error) {
@@ -799,7 +818,7 @@
                 updateConnectionStatus(false);
                 if (errorPanel && errorMsg) {
                     errorMsg.textContent = fehlerText;
-                    errorPanel.style.display = 'block';
+                    errorPanel.hidden = false;
                 }
             } finally {
                 clearTimeout(timeoutId);
@@ -1076,12 +1095,12 @@
             const box = document.getElementById('chart-unavailable');
             if (!box) return;
             box.textContent = text;
-            box.style.display = '';
+            box.hidden = false;
         }
 
         function hideChartUnavailable() {
             const box = document.getElementById('chart-unavailable');
-            if (box) box.style.display = 'none';
+            if (box) box.hidden = true;
         }
 
         function createChart() {
@@ -1192,11 +1211,11 @@
                 hComp.className = 'status-badge badge-compressor' + (isRunning ? '' : ' off');
             }
             const hNight = document.getElementById('header-nightsperre');
-            if (hNight) hNight.style.display = mode.nightsperre_active ? '' : 'none';
+            if (hNight) hNight.hidden = !mode.nightsperre_active;
             const hRule = document.getElementById('header-rule');
             if (hRule) {
-                if (mode.active_rule) { hRule.textContent = mode.active_rule; hRule.style.display = ''; }
-                else { hRule.style.display = 'none'; }
+                if (mode.active_rule) { hRule.textContent = mode.active_rule; hRule.hidden = false; }
+                else { hRule.hidden = true; }
             }
         }
 
@@ -1237,10 +1256,10 @@
                 statusEl.textContent = healthData && healthData.status !== 'ok'
                     ? 'API ok · Steuerung eingeschränkt'
                     : 'Verbunden';
-                dotEl.style.background = 'var(--accent-success)';
+                dotEl.classList.add('u-dot-ok'); dotEl.classList.remove('u-dot-secondary');
             } else {
                 statusEl.textContent = 'Verbindung unterbrochen';
-                dotEl.style.background = 'var(--accent-secondary)';
+                dotEl.classList.add('u-dot-secondary'); dotEl.classList.remove('u-dot-ok');
             }
         }
 
@@ -1249,9 +1268,9 @@
             if (!el) return;
             el.textContent = text;
             el.className = 'status-badge ' + (isError ? 'badge-compressor off' : 'badge-info');
-            el.style.display = '';
+            el.hidden = false;
             window.clearTimeout(showControlFeedback.timer);
-            showControlFeedback.timer = window.setTimeout(() => { el.style.display = 'none'; }, 8000);
+            showControlFeedback.timer = window.setTimeout(() => { el.hidden = true; }, 8000);
         }
 
         async function sendControl(command, params = {}) {
@@ -1295,7 +1314,7 @@
                 const errorMsg = document.getElementById('error-message');
                 if (errorPanel && errorMsg) {
                     errorMsg.textContent = error.message || 'Unbekannter API-Fehler';
-                    errorPanel.style.display = 'block';
+                    errorPanel.hidden = false;
                 }
             }
         }
@@ -1379,10 +1398,10 @@
                     const delta = ziel - unten;
                     if (delta <= 0) {
                         hinweis.textContent = '✓ Einschaltpunkt erreicht (' + ziel.toFixed(1) + ' °C)';
-                        hinweis.style.color = 'var(--accent-success)';
+                        hinweis.className = 'u-target-ok';
                     } else {
                         hinweis.textContent = 'noch ' + delta.toFixed(1) + ' K bis Einschalten (' + ziel.toFixed(1) + ' °C)';
-                        hinweis.style.color = 'var(--text-secondary)';
+                        hinweis.className = 'u-text-secondary';
                     }
                 } else {
                     hinweis.textContent = '';
@@ -1436,11 +1455,11 @@
             const nr = document.getElementById('notaus-row');
             const ng = document.getElementById('notaus-reset-group');
             if (nb) {
-                nb.style.display = notausAktiv ? 'none' : '';
+                nb.hidden = notausAktiv;
                 nb.onclick = function() { sendControl('notaus', { grund: 'WebApp' }); };
             }
             if (nr) {
-                nr.style.display = notausAktiv ? '' : 'none';
+                nr.hidden = !notausAktiv;
                 const ni = document.getElementById('notaus-info');
                 if (ni) {
                     ni.textContent = (mode.notaus_grund ? mode.notaus_grund : '—')
@@ -1448,7 +1467,7 @@
                 }
             }
             if (ng) {
-                ng.style.display = notausAktiv ? '' : 'none';
+                ng.hidden = !notausAktiv;
                 const rb = document.getElementById('notaus-reset-btn');
                 if (rb) {
                     rb.onclick = function() {
@@ -1555,29 +1574,28 @@
                                 // HTML-Entities verwenden (wuerden sonst zu Text).
                                 detail = 'Etappen: ' + etappen.map(e => e.name + ' Start ' + formatCalcHour(e.start_uhr) +
                                     ' → ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '°C ' + e.temperaturfuehler + ')').join(' · ');
-                                etappenHtml = '<div class="rule-etappen" style="margin-top:4px">' +
+                                etappenHtml = '<div class="rule-etappen u-etappen">' +
                                     etappen.map(function(e) {
                                         const puffer = Number(e.puffer_h);
                                         const pufferTxt = Number.isFinite(puffer)
                                             ? (puffer >= 0 ? 'Puffer ' + puffer.toFixed(1) + ' h' : 'ZU SP&Auml;T ' + Math.abs(puffer).toFixed(1) + ' h')
                                             : '';
-                                        const farbe = !Number.isFinite(puffer) ? 'var(--text-secondary)'
-                                            : (puffer < 0 ? '#e57373' : (puffer < 0.5 ? '#ffa726' : '#4caf50'));
+                                        const farbKlasse = !Number.isFinite(puffer) ? 'u-text-secondary' : (puffer < 0 ? 'u-color-bad' : (puffer < 0.5 ? 'u-color-warn' : 'u-color-ok'));
                                         // Mittagsstromtief-Aufschlag offen ausweisen - er
                                         // steckt im Puffer und erklaert ein "ZU SPAET".
                                         const dip = Number(e.dip_aufschlag_h);
                                         const dipTxt = (Number.isFinite(dip) && dip > 0)
-                                            ? ' <span style="color:#ffa726">(Mittagsstromtief' +
+                                            ? ' <span class="u-color-warn">(Mittagsstromtief' +
                                               (e.dip_label ? ' ' + escapeHtml(e.dip_label) : '') +
                                               ': Start ' + dip.toFixed(1) + ' h fr&uuml;her)</span>'
                                             : '';
-                                        return '<div class="rule-etappe" style="display:flex;gap:10px;flex-wrap:wrap;font-size:0.75rem;color:var(--text-secondary);' +
-                                            (e.dringendste ? 'font-weight:600;color:var(--text-primary);' : '') + '">' +
-                                            '<span style="min-width:64px">' + (e.dringendste ? '&rarr; ' : '') + escapeHtml(e.name) + '</span>' +
+                                        return '<div class="rule-etappe u-etappe' +
+                                            (e.dringendste ? ' u-etappe-urgent' : '') + '">' +
+                                            '<span class="u-etappe-name">' + (e.dringendste ? '&rarr; ' : '') + escapeHtml(e.name) + '</span>' +
                                             '<span>Start ' + formatCalcHour(e.start_uhr) + ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + '</span>' +
                                             '<span>' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + '</span>' +
-                                            '<span style="color:' + farbe + '">' + pufferTxt + dipTxt + '</span>' +
-                                            (e.erreichbar === false ? '<span style="color:#e57373">Ziel kaum erreichbar</span>' : '') +
+                                            '<span class="' + farbKlasse + '">' + pufferTxt + dipTxt + '</span>' +
+                                            (e.erreichbar === false ? '<span class="u-color-bad">Ziel kaum erreichbar</span>' : '') +
                                             '</div>';
                                     }).join('') + '</div>';
                             } else {
@@ -1643,11 +1661,11 @@
             // vorliegen und wie weit das Gelernte fortgeschritten ist.
             (() => {
                 const stand = lrn.lernstand || {};
-                const setze = (id, text, farbe) => {
+                const setze = (id, text, klasse) => {
                     const el = document.getElementById(id);
                     if (!el) return;
                     el.textContent = text;
-                    if (farbe) el.style.color = farbe;
+                    if (klasse) el.className = 'info-value u-text-075 ' + klasse;
                 };
                 if (!Object.keys(stand).length) {
                     setze('learn-stand', 'keine Daten (Neuinstallation?)');
@@ -1663,14 +1681,14 @@
                     { name: 'Prognose-Korrektur', wert: stand.korrektur_stunden || 0, ziel: 12 },
                 ];
                 const fertig = ziele.filter(z => z.wert >= z.ziel).length;
-                const farbe = fertig === 3 ? '#4caf50' : (fertig > 0 ? '#ffa726' : 'var(--text-secondary)');
-                setze('learn-stand', fertig + '/3 Ziele vollstaendig', farbe);
+                const farbKlasse = fertig === 3 ? 'u-color-ok' : (fertig > 0 ? 'u-color-warn' : 'u-text-secondary');
+                setze('learn-stand', fertig + '/3 Ziele vollstaendig', farbKlasse);
 
                 const tage = stand.stundenprofil_tage || 0;
                 setze('learn-stand-stunden',
                     (stand.stundenprofil_stunden || 0) + ' von 24 Stunden'
                     + (tage ? ' (ueber ' + tage + ' Tage)' : ''),
-                    (stand.stundenprofil_stunden || 0) >= 24 ? '#4caf50' : '');
+                    (stand.stundenprofil_stunden || 0) >= 24 ? 'u-color-ok' : '');
 
                 const wtag = stand.tagesbilanz_wochentage_saison || 0;
                 const saison = stand.saison || '';
@@ -1678,7 +1696,7 @@
                     wtag + ' von 7 Wochentagen'
                     + (saison ? ' (' + saison + ')' : '')
                     + (stand.tagesbilanz_tage ? ', ' + stand.tagesbilanz_tage + ' Tage' : ''),
-                    wtag >= 7 ? '#4caf50' : '');
+                    wtag >= 7 ? 'u-color-ok' : '');
 
                 // BUGFIX (22.10.2026): Wenn noch kein Ziel erreicht ist,
                 // erklaeren, dass das KEIN Fehler ist - die Steuerung
@@ -1688,17 +1706,17 @@
                 const hinweisEl = document.getElementById('learn-stand-hinweis');
                 if (hinweisRow && hinweisEl) {
                     if (fertig === 0) {
-                        hinweisRow.style.display = '';
+                        hinweisRow.hidden = false;
                         hinweisEl.textContent = 'Noch kein Ziel erreicht - die Steuerung nutzt'
                             + ' aktuell Standardwerte. Das ist normal nach einem Neustart'
                             + ' und behebt sich mit den Betriebstagen.';
                     } else if (fertig < 3) {
-                        hinweisRow.style.display = '';
+                        hinweisRow.hidden = false;
                         hinweisEl.textContent = 'Ziel noch nicht erreicht - die betroffene'
                             + ' Regel nutzt bis dahin einen Mittelwert statt des'
                             + ' Tagesprofils.';
                     } else {
-                        hinweisRow.style.display = 'none';
+                        hinweisRow.hidden = true;
                         hinweisEl.textContent = '';
                     }
                 }
@@ -1706,7 +1724,7 @@
                 const korr = stand.korrektur_stunden || 0;
                 setze('learn-stand-korrektur',
                     korr + ' von 12 Stunden',
-                    korr >= 12 ? '#4caf50' : '');
+                    korr >= 12 ? 'u-color-ok' : '');
             })();
             // Start-Korrektur (adaptiv, EWMA) - je Tagtyp UND Etappe.
             // Positiv = Start frueher, negativ = spaeter; 0 = neutral.
@@ -1720,7 +1738,7 @@
                 }
                 if (sk.aktiv === false) {
                     skEl.textContent = 'inaktiv';
-                    skEl.style.color = 'var(--text-secondary)';
+                    skEl.className = 'info-value u-text-075 u-color-secondary';
                     return;
                 }
                 const fmt = (v) => (v == null ? '—'
@@ -1729,7 +1747,7 @@
                 const we = sk.we || {};
                 skEl.textContent = 'Mo-Fr  Mittag ' + fmt(wf.Mittag) + ' · Abend ' + fmt(wf.Abend)
                     + '  |  Sa-So  Mittag ' + fmt(we.Mittag) + ' · Abend ' + fmt(we.Abend);
-                skEl.style.fontSize = '0.75rem';
+
             })();
             // Lern-Diagnose (Alter, Residuen, Faktor-Saettigung)
             (() => {
@@ -1742,11 +1760,11 @@
                     const zAlter = details.alter_letzte_zapfung_tage;
                     const zAlterTxt = (zAlter == null) ? '' : ' · letzte Zapfung vor ' + Number(zAlter).toFixed(0) + 'T';
                     driftEl.textContent = 'OK' + zAlterTxt;
-                    driftEl.style.color = '';
+                    driftEl.classList.remove('u-color-warn');
                     return;
                 }
                 driftEl.textContent = warnungen.join(' · ');
-                driftEl.style.color = '#ffa726';
+                driftEl.classList.add('u-color-warn');
             })();
             const ltEl = document.getElementById('learn-target');
             if (ltEl) {
@@ -1786,7 +1804,7 @@
                     const mm2 = Math.round((mDef - mh) * 60);
                     moEl.textContent = 'Default ' + String(mh).padStart(2, '0') + ':' + String(mm2).padStart(2, '0')
                         + ' (noch <3 Morgen-Zapfungen)';
-                    moEl.style.color = 'var(--text-secondary)';
+                    moEl.classList.add('u-text-secondary');
                 }
             }
 
@@ -1797,14 +1815,14 @@
                 const rFc = Number(lrn.forecast_ratio ?? 1.0);
                 if (nFc >= 3 && Math.abs(rFc - 1.0) > 0.005) {
                     fcEl.textContent = 'x' + rFc.toFixed(2).replace('.', ',') + ' (' + nFc + ' Tage)';
-                    fcEl.style.color = rFc < 0.9 ? '#ffa726' : (rFc > 1.1 ? '#66bb6a' : '');
+                    fcEl.className = 'info-value u-text-075 ' + (rFc < 0.9 ? 'u-color-warn' : (rFc > 1.1 ? 'u-color-green' : ''));
                 } else if (nFc > 0) {
                     fcEl.textContent = 'sammelt Daten (' + nFc + '/3 Tage)';
-                    fcEl.style.color = 'var(--text-secondary)';
+                    fcEl.className = 'info-value u-text-075 u-color-secondary';
                 } else {
                     // Noch keine Kalibrierungsdaten -> verständlicher Hinweis
                     fcEl.textContent = 'noch keine Daten (ab 3 Tagen)';
-                    fcEl.style.color = 'var(--text-secondary)';
+                    fcEl.className = 'info-value u-text-075 u-color-secondary';
                 }
             }
 
@@ -1833,7 +1851,7 @@
                 }
                 calibSamplesEl.textContent = nCalib + '/3 Tage';
                 if (calibStatusEl && calibStatusRow) {
-                    calibStatusRow.style.display = 'flex';
+                    calibStatusRow.hidden = false;
                 }
             }
 
@@ -1846,7 +1864,7 @@
                     const pct = k => Math.round((Number(rt[k]) || 0) / total * 100);
                     qEl.textContent = 'PV ' + pct('pv') + '% \u00b7 Batt ' + pct('batterie') + '%'
                         + ' \u00b7 Gemischt ' + pct('gemischt') + '% \u00b7 Netz ' + pct('netz') + '%';
-                    qEl.style.color = (pct('netz') >= 20 || pct('gemischt') >= 30) ? '#ff6b6b' : '';
+                    qEl.className = (pct('netz') >= 20 || pct('gemischt') >= 30) ? 'info-value u-text-075 u-color-red' : 'info-value u-text-075';
                 } else {
                     qEl.textContent = 'noch keine Zyklen';
                 }
@@ -1858,7 +1876,7 @@
                 const z14 = (lrn.quellen || {}).zu_frueh_14d;
                 if (z14 != null) {
                     zfEl.textContent = z14 + 'x in 14 Tagen';
-                    zfEl.style.color = z14 > 3 ? '#ff6b6b' : '';
+                    zfEl.className = z14 > 3 ? 'info-value u-text-075 u-color-red' : 'info-value u-text-075';
                 }
             }
 
@@ -1913,13 +1931,13 @@
                                 const vh = Number(d.vorhaltung_peak_k || 0);
                                 if (vh <= 0) {
                                     vEl.textContent = 'inaktiv (noch keine Zapfungen gelernt)';
-                                    vEl.style.color = 'var(--text-secondary)';
+                                    vEl.className = 'info-value u-text-075 u-color-secondary';
                                 } else {
                                     vEl.textContent = '+' + vh.toFixed(1) + 'K  (Soll ' +
                                         Number(d.sollwert_c).toFixed(0) + 'C \u2192 ' +
                                         Number(d.soll_mit_vorhaltung_c).toFixed(1) + 'C)';
                                     const warn = Number(d.soll_mit_vorhaltung_c) > Number(d.boiler_max_c);
-                                    vEl.style.color = warn ? '#ff6b6b' : 'var(--accent,#3b82f6)';
+                                    vEl.className = warn ? 'info-value u-text-075 u-color-red' : 'info-value u-text-075 u-color-accent';
                                 }
                                 if (hEl) {
                                     hEl.textContent = d.hinweis || '';
@@ -1958,32 +1976,32 @@
                         .filter(x => Number.isFinite(x.h) && Number.isFinite(x.f))
                         .sort((a, b) => a.h - b.h);
                     if (!eintraege.length) {
-                        korr.innerHTML = '<span style="color:var(--text-secondary)">'
+                        korr.innerHTML = '<span class="u-text-secondary">'
                             + 'Prognose-Korrektur: noch keine Daten'
                             + (anzahl ? ' (' + anzahl + ' Messpunkte, braucht 3 je Stunde)' : '')
                             + '</span>';
                         return;
                     }
-                    let html = '<div style="color:var(--text-secondary);margin-bottom:3px">'
+                    let html = '<div class="u-color-secondary u-mb3">'
                         + 'Prognose-Korrektur je Stunde (gelernt): Faktor auf die Wetterprognose</div>'
-                        + '<div style="display:flex;gap:3px;align-items:flex-end;height:30px">';
+                        + '<div class="u-bar-wrap-korr">';
                     for (const e of eintraege) {
                         // 1.0 = Prognose passt, 0.5 = halb so viel wie prognostiziert
                         const abw = Math.abs(1 - e.f);
                         const h = Math.max(3, Math.round(abw * 30));
-                        const farbe = e.f >= 0.95 ? '#4caf50' : (e.f >= 0.6 ? '#ffa726' : '#ff6b6b');
-                        html += '<div style="flex:1;text-align:center">'
+                        const farbKlasse = e.f >= 0.95 ? 'u-bar-ok' : (e.f >= 0.6 ? 'u-bar-warn' : 'u-bar-bad');
+                        html += '<div class="u-bar-col">'
                             + '<div title="' + e.h + ' Uhr: Faktor ' + e.f.toFixed(2)
                             + ' (Prognose ' + (e.f < 1 ? 'zu optimistisch' : 'zu pessimistisch') + ')"'
-                            + ' style="height:' + h + 'px;background:' + farbe
-                            + ';border-radius:2px;opacity:0.85"></div>'
-                            + '<div style="font-size:0.6rem;color:var(--text-secondary)">'
+                            + ' class="u-bar ' + farbKlasse + '" data-bh="' + h + '" ></div>'
+                            + '<div class="u-bar-label-06">'
                             + String(e.h).padStart(2, '0') + '</div></div>';
                     }
-                    html += '</div><div style="font-size:0.65rem;color:var(--text-secondary);margin-top:3px">'
+                    html += '</div><div class="u-hinweis">'
                         + 'Gr&uuml;n = passt, Orange/Rot = Prognose zu optimistisch. '
                         + 'Der Faktor korrigiert das PV-Fenster-Ende.</div>';
                     korr.innerHTML = html;
+                    wendeBalkenhoehen(korr);
                 })();
 
                 (() => {
@@ -2006,7 +2024,7 @@
                     }
                     const n = lrnD.haushalt_tage_erfasst || 0;
                     if (!teile.length) {
-                        hw.innerHTML = '<span style="color:var(--text-secondary)">Haushalt je Wochentag: noch keine Daten'
+                        hw.innerHTML = '<span class="u-text-secondary">Haushalt je Wochentag: noch keine Daten'
                             + (n ? ' (' + n + ' Tage erfasst, braucht 2 je Wochentag und Saison)' : ' (sammelt ab dem naechsten Tag)') + '</span>';
                         return;
                     }
@@ -2017,24 +2035,24 @@
                         ? 'Haushalt je Wochentag (' + saison + ', Tagesbilanz, Median):'
                         : 'Haushalt je Wochentag (Tagesbilanz, Median) - noch keine Werte fuer ' + saison + ':';
                     const maxW = Math.max(1, ...gezeigt.map(x => x.w));
-                    hw.innerHTML = '<div style="color:var(--text-secondary);margin-bottom:3px">' + escapeHtml(hinweis) + '</div>'
-                        + '<div style="display:flex;gap:4px;align-items:flex-end;height:34px">'
+                    hw.innerHTML = '<div class="u-color-secondary u-mb3">' + escapeHtml(hinweis) + '</div>'
+                        + '<div class="u-bar-wrap-week">'
                         + gezeigt.map(x => {
                             const h = Math.max(4, Math.round(x.w / maxW * 30));
-                            return '<div style="flex:1;text-align:center">'
-                                + '<div title="' + escapeHtml(x.nm) + ' (' + escapeHtml(x.sais || 'alle') + '): ' + Math.round(x.w) + ' Wh" style="height:' + h
-                                + 'px;background:var(--accent,#3b82f6);border-radius:2px"></div>'
-                                + '<div style="font-size:0.65rem;color:var(--text-secondary)">' + escapeHtml(x.nm) + '</div>'
+                            return '<div class="u-bar-col">'
+                                + '<div title="' + escapeHtml(x.nm) + ' (' + escapeHtml(x.sais || 'alle') + '): ' + Math.round(x.w) + ' Wh" class="u-bar u-bar-accent" data-bh="' + h + '" ></div>'
+                                + '<div class="u-bar-label-065">' + escapeHtml(x.nm) + '</div>'
                                 + '</div>';
                         }).join('')
                         + '</div>'
                         + (aktuell.length === 0 && nurWochentag.length
-                            ? '<div style="font-size:0.65rem;color:var(--text-secondary);margin-top:3px">Zeigt die Werte ohne Saisontrennung.</div>'
+                            ? '<div class="u-hinweis">Zeigt die Werte ohne Saisontrennung.</div>'
                             : '');
+                    wendeBalkenhoehen(hw);
                 })();
                 const stunden = Object.keys(prof).map(Number).sort((a, b) => a - b);
                 if (!stunden.length) {
-                    spWrap.innerHTML = '<div style="font-size:0.75rem;color:var(--text-secondary)">Noch nicht gelernt - sammelt stuendlichen Hausverbrauch (braucht einige Tage Betrieb).</div>';
+                    spWrap.innerHTML = '<div class="u-secondary-075">Noch nicht gelernt - sammelt stuendlichen Hausverbrauch (braucht einige Tage Betrieb).</div>';
                 } else {
                     const maxW = Math.max(500, ...stunden.map(h => Number(prof[h]) || 0));
                     let barsHtml = '';
@@ -2046,20 +2064,22 @@
                         // Kochen) ist ein HOHER Wert - vorher galt umgekehrt
                         // ein niedriger Wert als Tief.
                         const tief = w > 800;
-                        const farbe = tief ? '#ff6b6b' : '#4caf50';
-                        barsHtml += '<div style="flex:1;min-width:18px;display:flex;flex-direction:column;align-items:center;gap:2px">'
-                            + '<div style="width:100%;height:64px;display:flex;align-items:flex-end">'
-                            + '<div title="' + h + ' Uhr: ca. ' + Math.round(w) + ' W" style="width:100%;height:' + hPct + '%;background:' + farbe + ';border-radius:2px 2px 0 0;opacity:0.85"></div></div>'
-                            + '<div style="font-size:0.6rem;color:' + farbe + '">' + String(h).padStart(2, '0') + '</div>'
+                        const farbKlasse = tief ? 'u-bar-bad' : 'u-bar-ok';
+                        const textKlasse = tief ? 'u-color-bad' : 'u-color-ok';
+                        barsHtml += '<div class="u-bar-col-wide">'
+                            + '<div class="u-bar-inner-surplus">'
+                            + '<div title="' + h + ' Uhr: ca. ' + Math.round(w) + ' W" class="u-w100 u-bar ' + farbKlasse + ' u-bar-u-radius" data-bp="' + hPct + '"></div></div>'
+                            + '<div class="u-bar-label-06 ' + textKlasse + '">' + String(h).padStart(2, '0') + '</div>'
                             + '</div>';
                     }
-                    spWrap.innerHTML = '<div style="display:flex;gap:3px;align-items:flex-end">' + barsHtml + '</div>';
+                    spWrap.innerHTML = '<div class="u-bar-wrap-surplus">' + barsHtml + '</div>';
+                    wendeBalkenhoehen(spWrap);
                 }
             }
 
             // Solar-Stale-Warnung
             const staleRow = document.getElementById('energy-stale-row');
-            if (staleRow) staleRow.style.display = energy.solar_stale ? '' : 'none';
+            if (staleRow) staleRow.hidden = !energy.solar_stale;
 
             // Energiebilanz (KPIs)
             const kpi = statusData.kpi || {};
@@ -2113,7 +2133,7 @@
                 const aktiv = (takt.wechsel_pro_stunde ?? 0) >= (takt.max_wechsel ?? 8);
                 el('takt-status').textContent = !takt.aktiv_cfg ? 'Aus'
                     : aktiv ? '⚠ Ruhephase' : 'OK';
-                el('takt-status').style.color = aktiv ? '#ff9800' : '';
+                el('takt-status').className = aktiv ? 'info-value u-takt-warn' : 'info-value';
             }
 
             // --- Komfort-Verletzungen (Punkt B) ---
@@ -2122,7 +2142,7 @@
                 const v7 = komfort.verletzungen_7d ?? 0;
                 el('learn-komfort').textContent = v7 + '/7T'
                     + (komfort.bonus_vorlauf_h > 0 ? ' (+0.5h Vorlauf)' : '');
-                el('learn-komfort').style.color = v7 > 2 ? '#ff6b6b' : '';
+                el('learn-komfort').className = v7 > 2 ? 'info-value u-color-red' : 'info-value';
             }
 
             // --- PV-Profil (Punkt E) ---
@@ -2141,7 +2161,7 @@
                     const forecastPeak = Math.max(...forecastValues);
                     el('pv-forecast').textContent =
                         `Summe: ${forecastSum.toFixed(0)} Wh/m², Peak: ${forecastPeak.toFixed(0)} W/m²`;
-                    el('forecast-info-row').style.display = 'flex';
+                    el('forecast-info-row').hidden = false;
                 }
                 
                 zeichnePvProfil(stunden, pvp.forecast_stunden);
@@ -2197,7 +2217,7 @@
                 if (!liste.length) {
                     entEl.replaceChildren(Object.assign(
                         document.createElement('div'),
-                        { textContent: 'Noch keine Eintraege', style: 'color:var(--text-secondary)' }
+                        { textContent: 'Noch keine Eintraege', className: 'u-text-secondary' }
                     ));
                 } else {
                     // SICHERHEIT: pro DOM-Element aufbauen statt innerHTML.
@@ -2207,13 +2227,11 @@
                     const frag = document.createDocumentFragment();
                     liste.forEach(function(e) {
                         const zeit = (e.ts || '').split('T')[1] || e.ts;
-                        const farbe = e.laeuft ? '#51cf66' : 'var(--text-secondary)';
+                        const farbKlasse = e.laeuft ? 'u-color-ok-laeuft' : 'u-text-secondary';
                         const zeile = document.createElement('div');
-                        zeile.style.marginBottom = '5px';
-                        zeile.style.borderBottom = '1px solid rgba(255,255,255,0.06)';
-                        zeile.style.paddingBottom = '4px';
+                        zeile.className = 'u-decision-row';
                         const zeitB = document.createElement('b');
-                        zeitB.style.color = farbe;
+                        zeitB.className = farbKlasse;
                         zeitB.textContent = String(zeit).slice(0, 5);
                         const regelB = document.createElement('b');
                         regelB.textContent = e.gewinner || 'Keine';
@@ -2221,11 +2239,7 @@
                         zustand.className = e.soll_einschalten ? 'decision-ein' : 'decision-aus';
                         zustand.textContent = e.soll_einschalten ? 'EIN' : 'AUS';
                         const grund = document.createElement('div');
-                        grund.style.fontSize = '0.72rem';
-                        grund.style.color = 'var(--text-secondary)';
-                        grund.style.whiteSpace = 'nowrap';
-                        grund.style.overflow = 'hidden';
-                        grund.style.textOverflow = 'ellipsis';
+                        grund.className = 'u-decision-grund';
                         grund.textContent = e.grund || '';
                         grund.title = e.grund || '';
                         zeile.append(zeitB, ' ', regelB, ' ', zustand, grund);
@@ -2376,7 +2390,7 @@
                             '<div>Status: <span class="' + statusClass + '">' + statusText + '</span></div>' +
                             '<div>Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') + '</div>' +
                               '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div>' +
-                            '<div style="margin-top:4px">' + escapeHtml(erg.grund || '') + '</div></div>';
+                            '<div class="u-mt4">' + escapeHtml(erg.grund || '') + '</div></div>';
                     }
                 }
 
@@ -2399,11 +2413,11 @@
                 <div class="grid grid-wide">
                     <div class="card">
                         <div class="chart-header-row">
-                            <div style="display:flex; align-items:center; gap:12px">
+                            <div class="u-flex">
                                 <div class="card-icon blue">📈</div>
                                 <div class="card-title">Temperaturverlauf</div>
                             </div>
-                            <div class="chart-toolbar" style="padding:4px 0">
+                            <div class="chart-toolbar u-chart-toolbar-pad">
                                 <button class="btn-icon" id="btn-zoom-reset" title="Zoom zurücksetzen" data-action="reset-zoom">⟲</button>
                                 <button class="btn-icon" id="btn-horizontal" title="Horizontal-Modus" data-action="toggle-horizontal">↔</button>
                                 <button class="btn-icon" id="btn-fullscreen" title="Vollbild" data-action="toggle-fullscreen">⬖</button>
@@ -2424,10 +2438,10 @@
                                 <kbd>Mausrad</kbd> zoomen &middot; <kbd>Ziehen</kbd> pan &middot; <kbd>⟲</kbd> reset
                             </div>
                             <div id="history-quality" class="chart-info" aria-live="polite"></div>
-                            <div id="chart-unavailable" class="chart-info" role="status"
-                                 style="display: none; color: var(--accent-warning);"></div>
+                            <div id="chart-unavailable" class="chart-info u-chart-unavailable" role="status"
+                                 hidden></div>
                             <div class="chart-inner">
-                                <div style="height: 300px;"><canvas id="tempChart"></canvas></div>
+                                <div class="u-chart-box"><canvas id="tempChart"></canvas></div>
                             </div>
                         </div>
                     </div>
@@ -2452,11 +2466,11 @@
                             <button class="btn ${isRunning ? 'btn-danger' : 'btn-primary'}" id="compressor-btn">${isRunning ? 'Ausschalten' : 'Einschalten'}</button>
                             <button class="btn btn-notaus" id="notaus-btn">🛑 NOT-AUS</button>
                         </div>
-                        <div class="info-row" id="notaus-row" style="display:none;">
+                        <div class="info-row" id="notaus-row" hidden>
                             <span class="info-label">Not-Aus aktiv</span>
                             <span class="info-value" id="notaus-info">—</span>
                         </div>
-                        <div class="button-group" id="notaus-reset-group" style="display:none;">
+                        <div class="button-group" id="notaus-reset-group" hidden>
                             <button class="btn btn-primary" id="notaus-reset-btn">🟢 Not-Aus aufheben</button>
                         </div>
                     </div>
@@ -2511,7 +2525,7 @@
                         <div class="info-row"><span class="info-label" title="Alter der Solax-Livedaten. Der Wechselrichter aktualisiert nur etwa alle 5 Minuten (API-Rate-Limit) - Regelentscheidungen nutzen daher bis zu ~5 min alte Werte. Der Stale-Schutz greift erst bei 15 min.">Datenalter (Solar)</span><span class="info-value" id="energy-age">${NO_DATA}</span></div>
                         <div class="info-row"><span class="info-label" title="Was das Haus aktuell aufnimmt">Hausverbrauch</span><span class="info-value"><span id="energy-haus">${energy.hausverbrauch_w ?? NO_DATA}</span> W</span></div>
                         <div class="info-row"><span class="info-label" title="Wechselrichter-Ausgang = Haus + Netz. Nachts rund 250 W, obwohl die Sonne nichts liefert - nicht mit der PV-Erzeugung verwechseln.">Wechselrichter-Ausgang (AC)</span><span class="info-value"><span id="energy-ac">${energy.ac_power ?? NO_DATA}</span> W</span></div>
-                        <div class="info-row" id="energy-stale-row" style="display:none;color:#ff6b6b"><span class="info-label">⚠ Solar-Daten</span><span class="info-value">veraltet -> PV-Regeln pausiert</span></div>
+                        <div class="info-row u-stale-row" id="energy-stale-row" hidden><span class="info-label">⚠ Solar-Daten</span><span class="info-value">veraltet -> PV-Regeln pausiert</span></div>
                         <div class="info-row"><span class="info-label">Prognose Heute</span><span class="info-value" id="energy-forecast-today">${energy.forecast_today != null ? Math.round(energy.forecast_today) + ' Wh' : NO_DATA}</span></div>
                         <div class="info-row"><span class="info-label">Prognose Morgen</span><span class="info-value" id="energy-forecast-tomorrow">${energy.forecast_tomorrow != null ? Math.round(energy.forecast_tomorrow) + ' Wh' : NO_DATA}</span></div>
                         <div class="info-row"><span class="info-label">Prognose Uebermorgen</span><span class="info-value" id="energy-forecast-day2">${energy.forecast_day2 != null ? Math.round(energy.forecast_day2) + ' Wh' : NO_DATA}</span></div>
@@ -2526,7 +2540,7 @@
                             <div class="card-title">Aktive Regel</div>
                         </div>
                         <div class="temp-display">
-                            <span class="temp-value" style="font-size:1.5rem" id="rule-name">${mode.active_rule || 'Keine'}</span>
+                            <span class="temp-value u-rule-name-large" id="rule-name">${mode.active_rule || 'Keine'}</span>
                         </div>
                         <div class="info-row"><span class="info-label">Gewünschte Regel</span><span class="info-value" id="rule-requested">${mode.requested_rule || '—'}</span></div>
                         <div class="info-row"><span class="info-label">Quelle beim Start</span><span class="info-value" id="rule-source">${mode.source_at_start || mode.effective_source || '—'}</span></div>
@@ -2544,9 +2558,9 @@
                         <div class="card-header">
                             <div class="card-icon yellow">🏆</div>
                             <div class="card-title">Prioritaeten</div>
-                            <span style="font-size:0.7rem; color:var(--text-secondary)">Klick = Details</span>
+                            <span class="u-rules-hint">Klick = Details</span>
                         </div>
-                        <div class="info-row" id="rules-summary" style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:6px"></div>
+                        <div class="info-row u-rules-summary" id="rules-summary"></div>
 <div id="rules-list">${regelnHtml}</div>
                     </div>
 
@@ -2557,11 +2571,11 @@
                             <div class="card-title">Betriebsmodi</div>
                         </div>
                         <div class="info-row"><span class="info-label">Modus</span><span class="info-value" id="mode-current">${mode.current || 'Normal'}</span></div>
-                        <div class="toggle-switch" data-action="toggle-mode" data-mode="bademodus" data-active="${mode.bath_active ? 'true' : 'false'}">
+                        <div class="toggle-switch" data-action="toggle-mode" data-mode="bademodus" data-active="${mode.bath_active ? 'true' : 'false'}" role="switch" tabindex="0" aria-checked="${mode.bath_active ? 'true' : 'false'}" aria-label="Bademodus umschalten">
                             <span class="toggle-label">Bademodus</span>
                             <div class="switch ${mode.bath_active ? 'active' : ''}" id="switch-bath"></div>
                         </div>
-                        <div class="toggle-switch" data-action="toggle-mode" data-mode="urlaubsmodus" data-active="${mode.holiday_active ? 'true' : 'false'}">
+                        <div class="toggle-switch" data-action="toggle-mode" data-mode="urlaubsmodus" data-active="${mode.holiday_active ? 'true' : 'false'}" role="switch" tabindex="0" aria-checked="${mode.holiday_active ? 'true' : 'false'}" aria-label="Urlaubsmodus umschalten">
                             <span class="toggle-label">Urlaubsmodus</span>
                             <div class="switch ${mode.holiday_active ? 'active' : ''}" id="switch-holiday"></div>
                         </div>
@@ -2576,11 +2590,11 @@
                         <div class="toggle-switch">
                             <span class="toggle-label">Sommer-Modus</span>
                             <div class="switch ${mode.sommer_modus_aktiv ? 'active' : ''}" id="switch-sommer"></div>
-                        <div class="info-row" style="font-size:0.8rem;color:var(--text-secondary)" id="sommer-info">${mode.sommer_modus_aktiv ? 'Temp-Offset: ' + mode.sommer_modus_offset_c + '°C (' + mode.sommer_modus_tage_ueber + '/' + mode.sommer_modus_benoetigte + ' Tage) | PV-Überschuss erst ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W' : 'Inaktiv (PV-Überschuss ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W)'}</div>
+                        <div class="info-row u-secondary-08" id="sommer-info">${mode.sommer_modus_aktiv ? 'Temp-Offset: ' + mode.sommer_modus_offset_c + '°C (' + mode.sommer_modus_tage_ueber + '/' + mode.sommer_modus_benoetigte + ' Tage) | PV-Überschuss erst ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W' : 'Inaktiv (PV-Überschuss ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W)'}</div>
                         </div>
                         <!-- Legionellenprophylaxe-Planung (aus state.legionellen_planned_*) -->
                         <div class="info-row"><span class="info-label">🦠 Legionellen</span><span class="info-value" id="legionellen-info">${(statusData.legionellen && statusData.legionellen.aktiv) ? '🔄 aktiv (Ziel ' + (statusData.legionellen.target_temp_c ?? '60') + '°C)' : (statusData.legionellen && statusData.legionellen.planned_day ? '⏰ geplant: ' + statusData.legionellen.planned_day + ' ' + (statusData.legionellen.planned_time || '') : (statusData.legionellen && statusData.legionellen.last_done ? '✓ KW ' + statusData.legionellen.last_done.split('-')[1] : '— keine Planung'))}</span></div>
-                        <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="legionellen-detail">${(statusData.legionellen && statusData.legionellen.aktiv) ? '' : (statusData.legionellen && statusData.legionellen.planned_reason ? ('Start am besten Forecast-Tag · ' + statusData.legionellen.planned_reason) : '')}</div>
+                        <div class="info-row u-secondary-075" id="legionellen-detail">${(statusData.legionellen && statusData.legionellen.aktiv) ? '' : (statusData.legionellen && statusData.legionellen.planned_reason ? ('Start am besten Forecast-Tag · ' + statusData.legionellen.planned_reason) : '')}</div>
                         <!-- Wochenendprognose (BUGFIX 21.10.2026): die Tagesprognose der kommenden
                              Tage. Sie entscheidet, welcher der drei Tage Freitag/Samstag/Sonntag
                              fuer die Legionellenprophylaxe gewaehlt wird - nach UEBERSCHUSS
@@ -2594,8 +2608,8 @@
                             <div class="card-icon yellow">📜</div>
                             <div class="card-title">Letzte Entscheidungen</div>
                         </div>
-                        <div id="entscheidungen-liste" style="font-size:0.78rem;max-height:260px;overflow-y:auto">
-                            <div style="color:var(--text-secondary)">Noch keine Eintraege</div>
+                        <div id="entscheidungen-liste" class="u-scroll-list">
+                            <div class="u-color-secondary">Noch keine Eintraege</div>
                         </div>
                     </div>
 
@@ -2633,29 +2647,29 @@
                         <div class="info-row"><span class="info-label">Heizrate Sommer</span><span class="info-value" id="learn-rate-summer">N/A</span></div>
                         <div class="info-row"><span class="info-label">Heizrate Herbst</span><span class="info-value" id="learn-rate-herbst">—</span></div>
                         <div class="info-row"><span class="info-label">Lern-Basis</span><span class="info-value" id="learn-counts">-</span></div>
-                        <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)">CalcStart richtet die Vorheizung an der gelernten Zapf-Zeit aus; MinTemp-Fenster folgen dem gelernten Abend-Fenster.</div>
+                        <div class="info-row u-secondary-075">CalcStart richtet die Vorheizung an der gelernten Zapf-Zeit aus; MinTemp-Fenster folgen dem gelernten Abend-Fenster.</div>
                         <div class="info-row"><span class="info-label">Komfort-Verletzungen (7T)</span><span class="info-value" id="learn-komfort">—</span></div>
                         <div class="info-row"><span class="info-label">Morgen-Zapf-Zeit (gelernt)</span><span class="info-value" id="learn-morgen">—</span></div>
                         <div class="info-row"><span class="info-label">Forecast-Kalibrierung</span><span class="info-value" id="learn-fc-ratio">—</span></div>
-                        <div class="info-row"><span class="info-label">WW-Quellen (Laufzeit)</span><span class="info-value" id="learn-quellen" style="font-size:0.75rem">—</span></div>
+                        <div class="info-row"><span class="info-label">WW-Quellen (Laufzeit)</span><span class="info-value u-text-075" id="learn-quellen">—</span></div>
                         <div class="info-row"><span class="info-label">Zu fr&uuml;h geheizt (14T)</span><span class="info-value" id="learn-zufrueh">—</span></div>
-                                                <div class="info-row"><span class="info-label">Letzte Zapfung</span><span class="info-value" id="learn-letzte-zapfung" style="font-size:0.75rem">—</span></div>
-                                                <div class="info-row"><span class="info-label">Zapfungs-Vorhaltung</span><span class="info-value" id="learn-zapf-vorhaltung" style="font-size:0.75rem">&mdash;</span></div>
-                        <div class="info-row"><span class="info-label">Start-Korrektur (gelernt)</span><span class="info-value" id="learn-startkorrektur" style="font-size:0.75rem">&mdash;</span></div>
-                        <div class="info-row"><span class="info-label">Lern-Diagnose</span><span class="info-value" id="learn-drift" style="font-size:0.75rem">&mdash;</span></div>
-                                                <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="learn-zapf-hinweis"></div>
+                                                <div class="info-row"><span class="info-label">Letzte Zapfung</span><span class="info-value u-text-075" id="learn-letzte-zapfung">—</span></div>
+                                                <div class="info-row"><span class="info-label">Zapfungs-Vorhaltung</span><span class="info-value u-text-075" id="learn-zapf-vorhaltung">&mdash;</span></div>
+                        <div class="info-row"><span class="info-label">Start-Korrektur (gelernt)</span><span class="info-value u-text-075" id="learn-startkorrektur">&mdash;</span></div>
+                        <div class="info-row"><span class="info-label">Lern-Diagnose</span><span class="info-value u-text-075" id="learn-drift">&mdash;</span></div>
+                                                <div class="info-row u-secondary-075" id="learn-zapf-hinweis"></div>
 <!-- BUGFIX (22.10.2026): Der LERNSTAND - wie viele Rohdaten vorliegen
                              und wie weit das Gelernte fortgeschritten ist. Ohne das ist
                              nicht erkennbar, ob die Steuerung wirklich lernt oder
                              auf Defaults faehrt. -->
-<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border-color,rgba(128,128,128,0.25))">
-<div class="info-row"><span class="info-label">Lernstand</span><span class="info-value" id="learn-stand" style="font-size:0.75rem">&mdash;</span></div>
-<div class="info-row"><span class="info-label">Stundenprofil</span><span class="info-value" id="learn-stand-stunden" style="font-size:0.75rem">&mdash;</span></div>
-<div class="info-row"><span class="info-label">Tagesbilanz (Wochentage)</span><span class="info-value" id="learn-stand-bilanz" style="font-size:0.75rem">&mdash;</span></div>
-<div class="info-row"><span class="info-label">Prognose-Korrektur</span><span class="info-value" id="learn-stand-korrektur" style="font-size:0.75rem">&mdash;</span></div>
-<div class="info-row" id="learn-stand-hinweis-row" style="display:none">
-<span class="info-label" style="font-size:0.75rem;color:var(--text-secondary)">Hinweis</span>
-<span class="info-value" id="learn-stand-hinweis" style="font-size:0.75rem;color:var(--text-secondary)"></span>
+<div class="u-lernstand-box">
+<div class="info-row"><span class="info-label">Lernstand</span><span class="info-value u-text-075" id="learn-stand">&mdash;</span></div>
+<div class="info-row"><span class="info-label">Stundenprofil</span><span class="info-value u-text-075" id="learn-stand-stunden">&mdash;</span></div>
+<div class="info-row"><span class="info-label">Tagesbilanz (Wochentage)</span><span class="info-value u-text-075" id="learn-stand-bilanz">&mdash;</span></div>
+<div class="info-row"><span class="info-label">Prognose-Korrektur</span><span class="info-value u-text-075" id="learn-stand-korrektur">&mdash;</span></div>
+<div class="info-row" id="learn-stand-hinweis-row" hidden>
+<span class="info-label u-secondary-075">Hinweis</span>
+<span class="info-value u-secondary-075" id="learn-stand-hinweis"></span>
 </div>
 </div>
                                             </div>
@@ -2666,18 +2680,18 @@
                             <div class="card-icon green">&#128202;</div>
                             <div class="card-title">&Uuml;berschuss-Profil (gelernt)</div>
                         </div>
-                        <div id="surplus-bars" style="margin:6px 0"></div>
+                        <div id="surplus-bars" class="u-my6"></div>
                         <!-- BUGFIX (21.10.2026): Tages-Haushaltsbilanz je
                              Wochentag. Das Profil oben (stuendliche
                              Netzeinspeisung) unterscheidet KEINE Wochentage
                              und ist kein Tagesprofil - die Legionellenwahl
                              stuetzt sich deshalb auf diese Bilanz. -->
-                        <div id="haushalt-wochentage" style="margin:8px 0;font-size:0.8rem"></div>
+                        <div id="haushalt-wochentage" class="u-box-08"></div>
                         <!-- BUGFIX (21.10.2026): Die gelernten Korrekturfaktoren
                              je Stunde machen sichtbar, OB und WIE stark die
                              Wetterprognose von der Realitaet abweicht. -->
-                        <div id="prognose-korrektur" style="margin:10px 0;font-size:0.8rem"></div>
-                        <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)">HAUSVERBRAUCH je Stunde (gelernt, bei ausgeschalteter WP). BUGFIX 21.10.2026: Das Profil misst jetzt den Hausverbrauch, nicht die Netzeinspeisung - die ist nachts 0 und beschreibt den PV-&Uuml;berschuss, nicht den Haushalt. Rote Balken sind Verbrauchsspitzen (&gt;800 W, z.&nbsp;B. Kochen) - sie verfr&uuml;hen den CalcStart-Sp&auml;test-Start.</div>
+                        <div id="prognose-korrektur" class="u-box-08"></div>
+                        <div class="info-row u-secondary-075">HAUSVERBRAUCH je Stunde (gelernt, bei ausgeschalteter WP). BUGFIX 21.10.2026: Das Profil misst jetzt den Hausverbrauch, nicht die Netzeinspeisung - die ist nachts 0 und beschreibt den PV-&Uuml;berschuss, nicht den Haushalt. Rote Balken sind Verbrauchsspitzen (&gt;800 W, z.&nbsp;B. Kochen) - sie verfr&uuml;hen den CalcStart-Sp&auml;test-Start.</div>
                     </div>
 
                     <!-- Boiler-Fuellstand (Punkt A) -->
@@ -2692,8 +2706,8 @@
                         </div>
                         <div class="temp-label">Warmwasser &gt; 40&deg;C</div>
                         <div class="info-row"><span class="info-label">Fuellstand</span><span class="info-value" id="boiler-anteil">—</span></div>
-                        <div class="progress-bar" style="height:10px;background:#333;border-radius:5px;overflow:hidden;margin-top:8px">
-                            <div id="boiler-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#ff9800,#ffc107);transition:width .5s"></div>
+                        <div class="progress-bar u-progress">
+                            <div id="boiler-bar" class="u-boiler-bar"></div>
                         </div>
                     </div>
 
@@ -2717,16 +2731,16 @@
                         <div class="info-row"><span class="info-label">Peak-Leistung (&empty;)</span><span class="info-value" id="pv-peak">—</span></div>
                         <div class="info-row"><span class="info-label">Mittags-Erwartung</span><span class="info-value" id="pv-mittag">—</span></div>
                         <div class="info-row"><span class="info-label">Abend-Erwartung (17h)</span><span class="info-value" id="pv-abend">—</span></div>
-                        <div class="info-row" id="forecast-info-row" style="display:none">
+                        <div class="info-row" id="forecast-info-row" hidden>
                             <span class="info-label">Forecast (stundenscharf)</span>
                             <span class="info-value" id="pv-forecast">—</span>
                         </div>
-                        <canvas id="pv-profil-chart" height="90" style="margin-top:8px"></canvas>
-                        <div class="info-row" style="margin-top:8px;">
+                        <canvas id="pv-profil-chart" height="90" class="u-canvas-mt"></canvas>
+                        <div class="info-row u-legend-row">
                             <span class="info-label">Legende</span>
                             <span class="info-value">
-                                <span style="display:inline-block;width:10px;height:10px;background:#ff9800;margin-right:4px;"></span>gelernt 
-                                <span style="display:inline-block;width:10px;height:10px;background:#22b8cf;margin-left:8px;margin-right:4px;"></span>Forecast
+                                <span class="u-swatch u-swatch-orange"></span>gelernt 
+                                <span class="u-swatch u-swatch-cyan"></span>Forecast
                             </span>
                         </div>
                     </div>
@@ -2745,11 +2759,11 @@
                             <span class="info-label">Samples</span>
                             <span class="info-value" id="calib-samples">—</span>
                         </div>
-                        <div class="info-row" id="calib-status-row" style="display:none">
+                        <div class="info-row" id="calib-status-row" hidden>
                             <span class="info-label">Status</span>
                             <span class="info-value" id="calib-status">—</span>
                         </div>
-                        <div class="info-row" id="calib-deviation-row" style="display:none">
+                        <div class="info-row" id="calib-deviation-row" hidden>
                             <span class="info-label">Abweichung (heute)</span>
                             <span class="info-value" id="calib-deviation">—</span>
                         </div>
@@ -2887,6 +2901,20 @@
             }
         });
 
+        // Tastatur-Bedienung der umschaltbaren Elemente (role="switch"):
+        // Enter/Leertaste loest denselben toggle-mode aus wie ein Klick.
+        // Ohne tabindex/role waeren die Schalter fuer Tastatur und
+        // Screenreader unsichtbar (reine <div> mit Klick-Handler).
+        document.addEventListener('keydown', function (ev) {
+            if (ev.key !== 'Enter' && ev.key !== ' ') return;
+            const ziel = ev.target && ev.target.closest ? ev.target.closest('[data-action="toggle-mode"]') : null;
+            if (!ziel) return;
+            ev.preventDefault();
+            const modus = ziel.getAttribute('data-mode');
+            const aktiv = ziel.getAttribute('data-active') === 'true';
+            if (modus) toggleMode(modus, aktiv);
+        });
+
         // Schrift nicht-blockierend laden: Das Stylesheet startet mit
         // media="print" (laedt im Hintergrund) und wird hier auf "all"
         // geschaltet - ohne Inline-onload (CSP-freundlich). Fehlt das
@@ -2981,7 +3009,7 @@
                 const errorMsg = document.getElementById('error-message');
                 if (errorPanel && errorMsg) {
                     errorMsg.textContent = fehlerText;
-                    errorPanel.style.display = 'block';
+                    errorPanel.hidden = false;
                 }
             }).then(() => {
                 // Nach dem ersten Fetch Historie, Analyse und Fehler laden

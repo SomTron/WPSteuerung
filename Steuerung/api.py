@@ -31,7 +31,6 @@ except ImportError:
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -427,7 +426,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Huelle/Service Worker VOR allem anderen: Diese Anfragen entscheiden,
         # ob die WebApp ueberhaupt startet. Ein 429 brach die Service-Worker-
         # Installation ab (17.10.2026).
-        if path in _APP_SHELL_PATHS or path.startswith("/static/"):
+        # Kein "/static/" mehr: Der Mount ist entfernt (siehe unten) -
+        # die Huelle laeuft ausschliesslich ueber die expliziten Routen.
+        if path in _APP_SHELL_PATHS:
             return _APP_SHELL_LIMIT
         # Lokale Fremd-Bibliotheken (Chart.js, Zoom-Plugin): gehoeren zur
         # App-Huelle. Ein 429 wuerde den Chart erneut killen - und die
@@ -467,12 +468,14 @@ _LIVE_NO_STORE_PATHS = {
 # Strikte CSP nur fuer die Huelle (HTML/JS/CSS/Vendor/Manifest/Icons), NICHT
 # fuer die API: /docs (Swagger) braucht Inline-Skripte und wuerde sonst
 # brechen; JSON-Antworten brauchen keine CSP. Skripte ausschliesslich 'self'
-# (keine Inline-Handler mehr - data-action-Delegation in app.js); die von
-# app.js generierten Karten nutzen viele Inline-Style-Attribute, dafuer ist
-# style-src-attr gezielt erlaubt, Stylesheet-Elemente bleiben 'self'+Fonts.
+# (keine Inline-Handler mehr - data-action-Delegation in app.js). Auch
+# Inline-Styles sind entfernt (Utility-Klassen in app.css + hidden; die
+# dynamischen Balkenhoehen setzt die WebApp per data-bh/data-bp + CSSOM) -
+# daher KEIN style-src-attr 'unsafe-inline' mehr in der CSP. Stylesheet-
+# Elemente bleiben 'self'+Fonts.
 _WEBAPP_CSP = (
     "default-src 'self'; script-src 'self'; "
-    "style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; "
+    "style-src 'self' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; "
     "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
     "worker-src 'self'; manifest-src 'self'; object-src 'none'; "
@@ -483,7 +486,10 @@ _SHELL_PATHS = {
     "/service-worker.js", "/manifest.json",
     "/icon-192.png", "/icon-512.png", "/favicon.ico",
 }
-_SHELL_PREFIXE = ("/vendor/", "/static/")
+# Bewusst OHNE "/static/": Der fruehere StaticFiles-Mount ist entfernt
+# (siehe unten) - alles unter /static ist jetzt 404, die Huelle laeuft
+# ausschliesslich ueber die expliziten Routen in api_shell.py.
+_SHELL_PREFIXE = ("/vendor/",)
 
 
 def _ist_shell_pfad(pfad: str) -> bool:
@@ -530,11 +536,14 @@ if CORS_ORIGINS:
         allow_headers=["Content-Type", "X-API-Key"],
     )
 
-# Static files: Serve webapp directory
+# App-Huelle (webapp/): KEIN StaticFiles-Mount mehr. Ein Mount auf das
+# ganze Verzeichnis lieferte JEDES File unter /static aus - live geprueft:
+# /static/package.json und /static/test/smoke.mjs waren ohne API-Key
+# abrufbar. Die Huelle wird ausschliesslich ueber die expliziten Routen
+# in api_shell.py ausgeliefert (/, /index.html, /app.js, /app.css,
+# /service-worker.js, /manifest.json, Icons, /vendor/...).
 _webapp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "webapp")
 _webapp_dir = os.path.normpath(_webapp_dir)
-if os.path.isdir(_webapp_dir):
-    app.mount("/static", StaticFiles(directory=_webapp_dir), name="static")
 
 # Die Routen der App-Huelle (/, /index.html, /service-worker.js,
 # /manifest.json, /icon-*.png) und der vendorten Bibliotheken (/vendor/...)

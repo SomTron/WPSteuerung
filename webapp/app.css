@@ -498,6 +498,108 @@
             background: rgba(255, 255, 255, 0.05);
         }
 
+        /* Tastatur-Fokus auf den Schaltern sichtbar machen (A11y) - ohne
+           :focus-visible waere gar nicht erkennbar, wo der Fokus steht. */
+        .toggle-switch:focus-visible {
+            outline: 2px solid var(--accent-primary);
+            outline-offset: 2px;
+        }
+
+        /* Utilities statt Inline-style-Attribute (CSP ohne style-src-attr).
+           Statische Deklarationen aus index.html/app.js-Templates. */
+        .u-text-secondary { color: var(--text-secondary); }
+        .u-text-07 { font-size: 0.7rem; }
+        .u-text-075 { font-size: 0.75rem; }
+        .u-text-078 { font-size: 0.78rem; }
+        .u-text-08 { font-size: 0.8rem; }
+        .u-secondary-07 { font-size: 0.7rem; color: var(--text-secondary); }
+        .u-secondary-075 { font-size: 0.75rem; color: var(--text-secondary); }
+        .u-secondary-078 { font-size: 0.78rem; color: var(--text-secondary); }
+        .u-secondary-08 { font-size: 0.8rem; color: var(--text-secondary); }
+        .u-color-ok { color: #4caf50; }
+        .u-color-ok-laeuft { color: #51cf66; }
+        .u-color-warn { color: #ffa726; }
+        .u-color-bad { color: #e57373; }
+        .u-color-secondary { color: var(--text-secondary); }
+        .u-fw600 { font-weight: 600; }
+        .u-mt4 { margin-top: 4px; }
+        .u-mt8 { margin-top: 8px; }
+        .u-mt20 { margin-top: 20px; }
+        .u-mb3 { margin-bottom: 3px; }
+        .u-mb6 { margin-bottom: 6px; }
+        .u-my6 { margin: 6px 0; }
+        .u-flex { display: flex; align-items: center; gap: 12px; }
+        .u-flex-gap8 { display: flex; gap: 8px; align-items: center; }
+        .u-minw0 { min-width: 0; }
+        .u-version { font-size: 12px; }
+        .u-error-panel { margin-top: 20px; padding: 15px; background: #ff4444; color: #fff; border-radius: 8px; }
+        .u-error-message { margin-top: 10px; font-size: 14px; }
+        .u-reload-btn { margin-top: 10px; padding: 8px 16px; background: #fff; color: #ff4444; border: none; border-radius: 4px; cursor: pointer; }
+        .u-scrollbox { max-height: 420px; overflow-y: auto; }
+        .js-fehler { position: sticky; top: 0; z-index: 9999; background: #7f1d1d; color: #fff; padding: 8px 12px; font: 12px/1.4 monospace; white-space: pre-wrap; max-height: 40vh; overflow: auto; }
+        .u-chart-toolbar-pad { padding: 4px 0; }
+        .u-chart-box { height: 300px; }
+        .u-rule-name-large { font-size: 1.5rem; }
+        .u-rules-hint { font-size: 0.7rem; color: var(--text-secondary); }
+        .u-rules-summary { font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 6px; }
+        .u-etappen { margin-top: 4px; }
+        .u-etappe { display: flex; gap: 10px; flex-wrap: wrap; font-size: 0.75rem; color: var(--text-secondary); }
+        .u-etappe-urgent { font-weight: 600; color: var(--text-primary); }
+        .u-etappe-name-wide { min-width: 92px; }
+        .u-etappe-name { min-width: 64px; }
+        .u-uebersicht { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border, #333); }
+        .u-uebersicht-head { font-size: 0.7rem; color: var(--text-secondary); margin-bottom: 3px; }
+        .u-hinweis { font-size: 0.65rem; color: var(--text-secondary); margin-top: 3px; }
+        .u-bar-wrap-korr { display: flex; gap: 3px; align-items: flex-end; height: 30px; }
+        .u-bar-wrap-week { display: flex; gap: 4px; align-items: flex-end; height: 34px; }
+        .u-bar-wrap-surplus { display: flex; gap: 3px; align-items: flex-end; }
+        .u-bar-col { flex: 1; text-align: center; }
+        .u-bar-col-wide { flex: 1; min-width: 18px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+        .u-bar { border-radius: 2px; opacity: 0.85; }
+        .u-bar-ok { background: #4caf50; }
+        .u-bar-warn { background: #ffa726; }
+        .u-bar-bad { background: #ff6b6b; }
+        .u-bar-accent { background: var(--accent, #3b82f6); }
+        .u-bar-label-06 { font-size: 0.6rem; color: var(--text-secondary); }
+        .u-bar-label-065 { font-size: 0.65rem; color: var(--text-secondary); }
+        .u-stale-row { color: #ff6b6b; }
+        .u-scroll-list { font-size: 0.78rem; max-height: 260px; overflow-y: auto; }
+        .u-lernstand-box { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-color, rgba(128,128,128,0.25)); }
+        .u-progress { height: 10px; background: #333; border-radius: 5px; overflow: hidden; margin-top: 8px; }
+        .u-boiler-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #ff9800, #ffc107); transition: width 0.5s; }
+        .u-canvas-mt { margin-top: 8px; }
+        .u-legend-row { margin-top: 8px; }
+        .u-swatch { display: inline-block; width: 10px; height: 10px; margin-right: 4px; }
+        .u-swatch-orange { background: #ff9800; }
+        .u-swatch-cyan { background: #22b8cf; margin-left: 8px; }
+        .u-box-08 { font-size: 0.8rem; margin: 10px 0; }
+        .u-chart-unavailable { color: var(--accent-warning); }
+        [hidden] { display: none !important; }
+        .u-bar-inner-surplus { width: 100%; height: 64px; display: flex; align-items: flex-end; }
+        .u-w100 { width: 100%; }
+        /* Ergänzungen für die Komplett-Umstellung (keine Inline-Styles mehr):
+           Spät-Utilities gewinnen per Reihenfolge gegen .info-row etc. */
+        .u-bar-r2 { border-radius: 2px 2px 0 0; }
+        .u-bar-u-radius { border-radius: 2px 2px 0 0; opacity: 0.85; }
+        .u-color-accent { color: var(--accent, #3b82f6); }
+        .u-color-orange { color: #ff9800; }
+        .u-color-green { color: #66bb6a; }
+        .u-color-red { color: #ff6b6b; }
+        .u-color-success { color: var(--accent-success); }
+        .u-text-072 { font-size: 0.72rem; }
+        .u-err-row { align-items: flex-start; }
+        .u-err-time { min-width: 128px; white-space: nowrap; }
+        .u-err-badge { min-width: 86px; text-align: center; }
+        .u-err-text { word-break: break-word; white-space: normal; }
+        .u-decision-row { margin-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 4px; }
+        .u-decision-grund { font-size: 0.72rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .u-dot-ok { background: var(--accent-success); }
+        .u-dot-secondary { background: var(--accent-secondary); }
+        .u-target-ok { color: var(--accent-success); }
+        .u-takt-warn { color: #ff9800; }
+        .u-kompakt { font-size: 0.75rem; }
+        .u-flex-grund { display: flex; }
+
         .toggle-label {
             font-size: 1rem;
             color: var(--text-primary);

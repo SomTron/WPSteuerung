@@ -225,9 +225,11 @@ def test_app_huelle_ist_vom_limit_ausgenommen():
     Counter-Key, sie teilt sich das Kontingent also nicht mit /status.
     """
     mw = _mw()
+    # Der fruehere /static-Mount ist entfernt (die Huelle kommt
+    # ausschliesslich ueber explizite Routen) - /static/... ist jetzt
+    # ein normaler 404-Pfad und gehoert NICHT mehr zur Huelle.
     for pfad in ("/", "/index.html", "/service-worker.js", "/manifest.json",
-                 "/icon-192.png", "/icon-512.png", "/static/service-worker.js",
-                 "/static/index.html"):
+                 "/icon-192.png", "/icon-512.png"):
         assert mw._get_limit_for_path(pfad) > 1000, pfad
     # Live- und Schreibrouten bleiben unveraendert limitiert
     assert mw._get_limit_for_path("/status") == 100

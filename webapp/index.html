@@ -55,9 +55,7 @@
          bisher stumm leer ("alle Werte -"), waehrend der Verbindungstext
          unveraendert stehen blieb. Ohne Browser-Konsole war die Ursache
          nicht zu finden (Befund 23.10.2026). Jetzt steht die Meldung oben. -->
-    <div id="js-fehler" style="display:none;position:sticky;top:0;z-index:9999;
-         background:#7f1d1d;color:#fff;padding:8px 12px;font:12px/1.4 monospace;
-         white-space:pre-wrap;max-height:40vh;overflow:auto"></div>
+    <div id="js-fehler" class="js-fehler" hidden></div>
     <div class="container">
                 <header>
             <h1>Wärmepumpen Steuerung</h1>
@@ -68,11 +66,11 @@
                     <span id="connection-status">Verbunden</span>
                 </div>
                 <span class="status-badge badge-compressor off" id="header-compressor">Kompressor AUS</span>
-                <span class="status-badge badge-night" id="header-nightsperre" style="display:none">🌙 Nacht</span>
-                <span class="status-badge badge-info" id="header-rule" style="display:none"></span>
-                <span class="status-badge badge-info" id="header-health" style="display:none"></span>
-                <span class="status-badge badge-info" id="header-antwortzeit" style="display:none"></span>
-                <span class="status-badge badge-info" id="control-feedback" style="display:none"></span>
+                <span class="status-badge badge-night" id="header-nightsperre" hidden>🌙 Nacht</span>
+                <span class="status-badge badge-info" id="header-rule" hidden></span>
+                <span class="status-badge badge-info" id="header-health" hidden></span>
+                <span class="status-badge badge-info" id="header-antwortzeit" hidden></span>
+                <span class="status-badge badge-info" id="control-feedback" hidden></span>
             </div>
             <!--
                 aria-live: Der Kompressor-/Regelstatus ist fuer Screenreader
@@ -99,7 +97,7 @@
             Pflege: bei jedem Release mit dem Verzeichnisnamen der Log-Ablage
             abgleichen (logs/<Version>/).
         -->
-        <span class="status-badge badge-info" id="app-version" style="font-size: 12px;" title="Version der WebApp / des ausgelieferten Stands">—</span>
+        <span class="status-badge badge-info u-version" id="app-version" title="Version der WebApp / des ausgelieferten Stands">—</span>
         </header>
 
         <div id="app">
@@ -109,14 +107,14 @@
                 <div class="skeleton"></div>
                 <div class="loading-copy">Betriebsdaten werden geladen …</div>
             </div>
-            <div id="error-panel" style="display: none; margin-top: 20px; padding: 15px; background: #ff4444; color: white; border-radius: 8px;">
+            <div id="error-panel" class="u-error-panel" hidden>
                 <strong>⚠️ Fehler beim Laden</strong>
-                <p id="error-message" style="margin-top: 10px; font-size: 14px;"></p>
-                <button data-action="reload" style="margin-top: 10px; padding: 8px 16px; background: white; color: #ff4444; border: none; border-radius: 4px; cursor: pointer;">Neu laden</button>
+                <p id="error-message" class="u-error-message"></p>
+                <button data-action="reload" class="u-reload-btn">Neu laden</button>
             </div>
 
             <!-- Letzter Fehler + Historie -->
-            <div class="card" id="card-last-error" style="margin-top: 20px;">
+            <div class="card u-mt20" id="card-last-error">
                 <div class="card-header">
                     <h2>⚠️ Letzter Fehler</h2>
                     <button class="btn-icon" id="btn-error-history"
@@ -142,11 +140,11 @@
             </div>
 
             <!-- Fehlerhistorie (ein-/ausklappbar) -->
-            <div class="card" id="card-error-history" style="margin-top: 20px; display: none;">
+            <div class="card u-mt20" id="card-error-history" hidden>
                 <div class="card-header">
                     <h2>🗒️ Fehlerhistorie</h2>
-                    <div style="display:flex; gap:8px; align-items:center;">
-                        <select id="error-history-limit" class="time-btn" style="min-width:0;">
+                    <div class="u-flex-gap8">
+                        <select id="error-history-limit" class="time-btn u-minw0">
                             <option value="50">50</option>
                             <option value="100" selected>100</option>
                             <option value="200">200</option>
@@ -155,7 +153,7 @@
                         <button class="btn-icon" id="btn-error-history-close" title="Schließen">✕</button>
                     </div>
                 </div>
-                <div id="error-history-meta" class="info-row" style="display:none;">
+                <div id="error-history-meta" class="info-row" hidden>
                     <span class="info-label">Quelle</span>
                     <span class="info-value" id="error-history-source">—</span>
                 </div>
@@ -163,7 +161,7 @@
                     <span class="info-label">Abgedeckt</span>
                     <span class="info-value" id="error-history-range">—</span>
                 </div>
-                <div id="error-history-list" style="max-height: 420px; overflow-y: auto;">
+                <div id="error-history-list" class="u-scrollbox">
                     <div class="skeleton wide"></div>
                 </div>
             </div>

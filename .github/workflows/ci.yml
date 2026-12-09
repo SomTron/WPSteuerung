@@ -84,6 +84,15 @@ jobs:
           npm run lint
           echo "eslint OK"
 
+      - name: WebApp-Smoke-Test (Laufzeit)
+        # Fuehrt app.js in einer Node-VM mit DOM-Stub aus: Syntax, top-level
+        # Fehler und fehlende Browser-Globals fallen hier auf - die
+        # Quelltext-Vertragstests (test_webapp_contract.py) sehen das nicht.
+        run: |
+          cd webapp
+          node test/smoke.mjs
+          echo "smoke OK"
+
       - name: Syntaxcheck (Python und POSIX-Shell)
         # archive/ und simulation/ sind historisch bzw. manuell und werden
         # bewusst nicht geprueft; Tests laufen unten ohnehin via pytest.

@@ -31,7 +31,10 @@
 // v32 (09.12.2026): Keine Inline-Handler mehr (data-action-Delegation) und
 // stale-while-revalidate fuer app.js/app.css/vendor - Huelle neu laden,
 // sonst laeuft die alte Fassung weiter.
-const CACHE_NAME = 'wp-webapp-shell-v32';
+// v33 (10.12.2026): Keine Inline-style-Attribute mehr (Utility-Klassen +
+// hidden; dynamische Balkenhoehen per data-bh/data-bp + CSSOM) - Huelle
+// neu laden, sonst laeuft die alte Fassung mit style-Attributen weiter.
+const CACHE_NAME = 'wp-webapp-shell-v33';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

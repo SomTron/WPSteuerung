@@ -84,7 +84,9 @@ def test_debug_texte_sind_nicht_mehr_sichtbar_und_leerwerte_einheitlich():
     for debug_text in ("Script loaded!", "API Request...", "Parsing JSON...", "renderApp() called...", "updateValues() called..."):
         assert debug_text not in html
     assert "const NO_DATA = '—'" in html
-    assert "errorPanel.style.display = 'none'" in html
+    # Fehlerpanel wird per hidden ein-/ausgeblendet (keine Inline-Styles
+    # mehr - strikte CSP ohne 'unsafe-inline', Punkt 4).
+    assert "errorPanel.hidden = true" in html
 
 
 def test_touch_ziele_und_chart_hinweis_sind_vorhanden():
@@ -706,8 +708,12 @@ def test_shell_header_csp_und_cache_differenziert():
 
     csp = api._WEBAPP_CSP
     assert "script-src 'self'" in csp
-    assert "unsafe-inline" not in csp.split("style-src-attr")[0], (
-        "script-src darf kein unsafe-inline enthalten")
+    # Strikte CSP ohne 'unsafe-inline' (Punkt 3, 10.12.2026): Weder Skripte
+    # noch Styles duerfen inline sein. Die WebApp nutzt data-action-
+    # Delegation (keine Inline-Handler) und Utility-Klassen + hidden
+    # (keine style-Attribute; dynamische Hoehen via data-bh/data-bp).
+    assert "unsafe-inline" not in csp, (
+        "CSP darf kein unsafe-inline enthalten")
     assert "object-src 'none'" in csp
     assert "frame-ancestors 'none'" in csp
     assert "fonts.googleapis.com" in csp and "fonts.gstatic.com" in csp
