@@ -469,19 +469,22 @@ class TestSurplusProfil:
         assert info["surplus_profil"] is None      # noch unbrauchbar
         assert info["forecast_ratio"] == 1.0
         assert info["quellen"]["zu_frueh_14d"] == 0
-        # Nach dem Lernen steht das Profil {stunde: watt} im Payload:
-        for i in range(6):
-            _schritt(engine, datetime(2026, 8, 26, 12, i), False,
-                     hausverbrauch=120.0, stundenprofil=True)
-        for i in range(6):
-            _schritt(engine, datetime(2026, 8, 26, 13, i), False,
-                     hausverbrauch=600.0, stundenprofil=True)
-        for i in range(6):
-            _schritt(engine, datetime(2026, 8, 26, 14, i), False,
-                     hausverbrauch=500.0, stundenprofil=True)
-        for i in range(6):
-            _schritt(engine, datetime(2026, 8, 26, 15, i), False,
-                     hausverbrauch=450.0, stundenprofil=True)
+        # Nach dem Lernen steht das Profil {stunde: watt} im Payload.
+        # Nr. 6: Dafuer braucht es >=3 Tage (frueher: ein Tag/50 s genuegte).
+        for tag_offset in range(3):
+            _tag = datetime(2026, 8, 26) + timedelta(days=tag_offset)
+            for i in range(6):
+                _schritt(engine, _tag.replace(hour=12, minute=i), False,
+                         hausverbrauch=120.0, stundenprofil=True)
+            for i in range(6):
+                _schritt(engine, _tag.replace(hour=13, minute=i), False,
+                         hausverbrauch=600.0, stundenprofil=True)
+            for i in range(6):
+                _schritt(engine, _tag.replace(hour=14, minute=i), False,
+                         hausverbrauch=500.0, stundenprofil=True)
+            for i in range(6):
+                _schritt(engine, _tag.replace(hour=15, minute=i), False,
+                         hausverbrauch=450.0, stundenprofil=True)
         info = engine.get_info()
         assert set(info["surplus_profil"].keys()) == {"12", "13", "14", "15"}
         assert info["surplus_profil"]["12"] == pytest.approx(120.0, abs=1.0)

@@ -12,7 +12,7 @@ import os
 import shutil
 import time
 from datetime import datetime, timedelta
-from typing import Optional, Dict, List
+from typing import Any, Optional, Dict, List
 from dataclasses import dataclass, field, asdict, fields
 
 from utils import to_naive
@@ -41,6 +41,36 @@ RATE_DEFAULT_GESAMT_C_H: float = 2.0
 RATE_GESAMT_FAKTOR: float = 0.67
 #: Default-Grenze (C) fuer Komfort-Verletzungen (Fallback; die Config hat Vorrang).
 KOMFORT_GRENZ_DEFAULT_C: float = 40.0
+
+# ── Prio-1-Haertung (12/2026) ──────────────────────────────────────────────
+#: Aufbewahrungszeit fuer surplus_by_hour-Buckets (Tage). Das Feld waechst
+#: sonst unbegrenzt (24 Eintraege/Tag): Die JSON wird bei jedem _save()
+#: komplett neu geschrieben (indent + fsync) - auf der SD-Karte des Pi
+#: waere das nach einem Jahr ~8.760 Eintraege. Der Getter nutzt ohnehin
+#: nur die letzten 7 Tage je Stunde.
+SURPLUS_AUFBEWAHRUNG_TAGE: int = 28
+#: Intervall (Sekunden, monoton), in dem die Tages-Akkumulatoren
+#: eigenstaendig gesichert werden. Bei einem Neustart gehen dann max.
+#: fuenf Minuten Tagesintegral verloren statt des ganzen Tages.
+TAGES_AKK_SPEICHER_INTERVALL_SEC: float = 300.0
+#: Zapfmenge: Spanne fuer den Peak (letzte plausible Zapfungen) und das
+#: Perzentil. Ein einzelnes extremes Ereignis (Baden + Sensorartefakt)
+#: darf die Vorhaltung nicht fuer immer erhoehen - deshalb kein Maximum
+#: mehr, sondern ein rollierendes Perzentil ueber die letzten Ereignisse.
+ZAPFMENGE_PEAK_FENSTER: int = 30
+ZAPFMENGE_PEAK_PERZENTIL: float = 0.90
+#: Stundenprofil (Nr. 6): Freigabe erst ab so vielen unterschiedlichen
+#: Tagen. Vorher genuegten 5 Zehntelsekunden-Samples (50 s) - ein einziger
+#: Tag machte das Profil "brauchbar" und fror dann auf dem Tageswert ein.
+SURPLUS_MIN_TAGE: int = 3
+#: Je Stunde brauchbar ab so vielen Tageswerten (letzte 14 Tage).
+SURPLUS_MIN_TAGESWERTE_PRO_STUNDE: int = 3
+#: Wie viele Tage je Stunde in den Mittelwert eingehen.
+SURPLUS_FENSTER_TAGE: int = 14
+#: Zapf-Fenster (Nr. 7): Perzentile statt min/max. Ein einzelnes
+#: fruehes/spaetes Ereignis weitete das Fenster sofort aus.
+ZAPF_FENSTER_PERZENTIL_UNTER: float = 0.10
+ZAPF_FENSTER_PERZENTIL_OBER: float = 0.90
 
 
 @dataclass
@@ -248,6 +278,54 @@ def _filtere_config_keys(config_raw):
     return {k: v for k, v in config_raw.items() if k in bekannte}
 
 
+def _beschraenke_surplus_by_hour(
+        buckets: Dict[str, Any],
+        heute: Optional[object] = None) -> Dict[str, Any]:
+    """Nur die letzten ``SURPLUS_AUFBEWAHRUNG_TAGE`` Tages-Buckets behalten.
+
+    Die Keys sind "YYYY-MM-DD-HH" (Tag+Stunde). Ohne diese Beschraenkung
+    waechst das Feld unbegrenzt (24 Eintraege/Tag), und die JSON wird bei
+    jedem _save() komplett neu geschrieben - auf der SD-Karte des Pi ein
+    Jahr lang ~8.760 Eintraege. Der Getter nutzt ohnehin nur die letzten
+    7 Tage je Stunde. Unlesbare Keys werden verworfen.
+
+    ``heute`` ist ein ``datetime.date`` (oder datetime); Default ist das
+    Systemdatum. Beim Tageswechsel in update() wird das Engine-``now``
+    uebergeben, damit historische (Test-)Daten nicht am Systemdatum
+    gemessen werden.
+    """
+    if not isinstance(buckets, dict) or not buckets:
+        return {}
+    if heute is None:
+        heute_d = datetime.now().date()
+    elif isinstance(heute, datetime):
+        heute_d = heute.date()
+    else:
+        heute_d = heute  # type: ignore[assignment]
+    try:
+        grenze = heute_d - timedelta(days=SURPLUS_AUFBEWAHRUNG_TAGE)  # type: ignore[operator]
+    except (TypeError, AttributeError):
+        return dict(buckets)
+    behalten: Dict[str, Any] = {}
+    for key, wert in buckets.items():
+        try:
+            tag = datetime.strptime(str(key)[:10], "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            continue
+        if tag >= grenze:
+            behalten[key] = wert
+    return behalten
+
+
+def _perzentil(sorted_werte, p: float) -> float:
+    """Perzentil (naechster Rang) einer bereits sortierten Liste."""
+    if not sorted_werte:
+        raise ValueError("leere Liste")
+    idx = int(round(p * (len(sorted_werte) - 1)))
+    idx = max(0, min(len(sorted_werte) - 1, idx))
+    return float(sorted_werte[idx])
+
+
 def _sanitisiere_heat_rates(heat_rates, fallback):
     """Jede Saison auf ein valides ``{"avg": float, "count": int}`` normalisieren.
 
@@ -269,7 +347,20 @@ def _sanitisiere_heat_rates(heat_rates, fallback):
             count = int(werte.get("count", 0))
         except (TypeError, ValueError):
             count = 0
-        bereinigt[saison] = {"avg": avg, "count": count}
+        eintrag = {"avg": avg, "count": count}
+        # Nr. 5: Mitten-Rate (avg_mitte/count_mitte) mit uebernehmen,
+        # wenn vorhanden und plausibel - sonst geht sie beim Laden
+        # verloren (Roundtrip-Test).
+        try:
+            if isinstance(werte.get("avg_mitte"), (int, float)) \
+                    and not isinstance(werte.get("avg_mitte"), bool):
+                eintrag["avg_mitte"] = float(werte["avg_mitte"])
+            if isinstance(werte.get("count_mitte"), (int, float)) \
+                    and not isinstance(werte.get("count_mitte"), bool):
+                eintrag["count_mitte"] = int(werte["count_mitte"])
+        except (TypeError, ValueError):
+            pass
+        bereinigt[saison] = eintrag
     return bereinigt or fallback
 
 
@@ -383,6 +474,12 @@ class LearningData:
     # Gelernte MORGENliche Zapf-Zeit (Duschen frueh morgens)
     learned_morning_target_hour: float = 7.0
     morning_target_hour_samples: int = 0
+    # Morgen-Zielzeit je Tagtyp (Technik-Aufarbeitung): analog zur
+    # Abend-Zielzeit getrennt fuer Werktag/Wochenende gelernt.
+    learned_morning_target_hour_werk: float = 0.0
+    learned_morning_target_hour_we: float = 0.0
+    morning_target_hour_samples_werk: int = 0
+    morning_target_hour_samples_we: int = 0
 
     # Zapfungsmenge (BUGFIX 22.10.2026): Aus dem Temperaturabfall des
     # unteren Fuehlers und dem Speichervolumen geschaetzt.
@@ -459,18 +556,133 @@ class LearningData:
     start_korrektur_last: str = ""
     start_korrektur_season: str = ""
 
+    # ── Zielzeit je Tagtyp (Nr. 7) ──
+    # Die globale learned_target_hour mischt Werktag und Wochenende. Diese
+    # EWMA-Werte (Abend-Band) werden getrennt gelernt und vom Getter
+    # bevorzugt genutzt, sobald genug Samples je Tagtyp vorliegen.
+    learned_target_hour_werk: float = 0.0
+    learned_target_hour_we: float = 0.0
+    target_hour_samples_werk: int = 0
+    target_hour_samples_we: int = 0
+
+    # ── Online-Kalibrierung Speichermodell (Nr. 5) ──
+    # Skalierungsfaktor auf die Heizleistung des thermischen Modells,
+    # aus dem Vorhersagefehler je Heizzyklus gelernt (EWMA, geklemmt).
+    speicher_leistung_faktor: float = 1.0
+    speicher_leistung_samples: int = 0
+
     # ── Konfigurierbare Lernparameter (persistiert) ──
     config: LearningConfig = field(default_factory=LearningConfig)
 
+    # ── Tages-Akkumulatoren (persistiert, Prio-1-Fix) ──
+    # Diese Werte waren frueher nur im RAM. Bei einem Neustart am Abend
+    # kalibrierte die Forecast-Logik mit einem fast leeren Tagesintegral
+    # (oder doppelt, weil das Kalibrierungsdatum verloren war) und die
+    # Tages-Haushaltsbilanz ging verloren. Sie werden jetzt mitgespeichert;
+    # beim Laden nur uebernommen, wenn ihr Datum dem heutigen entspricht,
+    # und beim Tageswechsel zurueckgesetzt.
+    tages_akkumulator_tag: str = ""
+    tages_akk_vortag: Dict[str, Any] = field(default_factory=dict)
+    tages_akk_pv_wh: float = 0.0
+    tages_akk_surplus_wh: float = 0.0
+    tages_akk_haus_wh: float = 0.0
+    tages_akk_mess_secs: float = 0.0
+    kalibriert_datum: str = ""
+    pending_zu_frueh: List[Dict[str, Any]] = field(default_factory=list)
+
 
 def _get_season(month: int) -> str:
-    """Bestimmt die Jahreszeit."""
+    """Bestimmt die Jahreszeit.
+
+    Robustifizierung: Fruehling und Herbst werden getrennt gelernt
+    (frueher gemeinsam als "transition"). Der Getter faellt fuer die
+    beiden neuen Buckets auf den Altbestand "transition" zurueck,
+    sodass keine Lernwerte verloren gehen (s. get_learned_heating_rate).
+    """
     if month in (12, 1, 2):
         return "winter"
-    elif month in (3, 4, 5, 9, 10, 11):
-        return "transition"
+    elif month in (3, 4, 5):
+        return "fruehling"
+    elif month in (9, 10, 11):
+        return "herbst"
     else:
         return "summer"
+
+
+def _learning_data_aus_raw(raw, defaults, usage_events):
+    """Generischer Loader: alle ``LearningData``-Felder aus ``raw``.
+
+    Technik-Aufarbeitung (12/2026): Frueher wurden die Felder von Hand
+    aufgelistet - ein vergessenes Feld (z. B. die Zapfmenge, Prio 1)
+    ging bei jedem Neustart verloren. Jetzt wird jedes Dataclass-Feld,
+    das in der Datei vorhanden ist, uebernommen; fehlende/ungueltige
+    Werte fallen auf den Dataclass-Default zurueck, Fremdfelder werden
+    ignoriert. Die bekannten Spezialbehandlungen bleiben erhalten:
+    Heat-Rate-Sanitisierung, Surplus-Pruning (28 Tage), Tagesbilanz-
+    Filter (nur Eintraege mit "saison"), Start-Korrektur-Migration und
+    Config-Key-Filterung.
+    """
+    if not isinstance(raw, dict):
+        return defaults
+    kwargs = {}
+    for f in fields(LearningData):
+        if f.name == "config":
+            kwargs[f.name] = LearningConfig(
+                **_filtere_config_keys(raw.get("config", {})))
+            continue
+        if f.name == "heat_rates":
+            kwargs[f.name] = _sanitisiere_heat_rates(
+                raw.get("heat_rates", defaults.heat_rates),
+                defaults.heat_rates)
+            continue
+        if f.name == "usage_events":
+            kwargs[f.name] = usage_events
+            continue
+        if f.name == "surplus_by_hour":
+            kwargs[f.name] = _beschraenke_surplus_by_hour(
+                raw.get("surplus_by_hour", {}) or {})
+            continue
+        if f.name == "tages_haushalt":
+            # BUGFIX (21.10.2026): Alte Eintraege OHNE "saison" (fehlerhafte
+            # Formel "Erzeugung - Einspeisung") werden verworfen.
+            kwargs[f.name] = [
+                dict(e) for e in (raw.get("tages_haushalt", []) or [])
+                if isinstance(e, dict) and e.get("saison")
+            ]
+            continue
+        if f.name == "start_korrektur":
+            kwargs[f.name] = _sanitisiere_start_korrektur(
+                raw.get("start_korrektur"))
+            continue
+        if f.name not in raw:
+            continue
+        wert = raw.get(f.name)
+        # Typkoerzion wie bisher fuer die numerischen Felder; sonst
+        # Rohwert uebernehmen, Defaults bleiben bei None aus der Datei.
+        if f.type in ("float", float) or (isinstance(f.type, str)
+                                          and f.type == "float"):
+            try:
+                wert = float(wert or 0.0)
+            except (TypeError, ValueError):
+                continue
+        elif f.type in ("int", int) or (isinstance(f.type, str)
+                                        and f.type == "int"):
+            try:
+                wert = int(wert or 0)
+            except (TypeError, ValueError):
+                continue
+        elif f.type in ("str", str) or (isinstance(f.type, str)
+                                        and f.type == "str"):
+            wert = str(wert or "")
+        kwargs[f.name] = wert
+    # Pflichtfelder ohne Dataclass-Default (cycles, learned_target_hour,
+    # target_hour_samples) aus den Defaults ergaenzen, falls sie in der
+    # Datei fehlen - sonst wuerde LearningData() fehlschlagen und der
+    # komplette Lernstand verworfen.
+    for _pflicht in ("cycles", "learned_target_hour", "target_hour_samples"):
+        if _pflicht not in kwargs:
+            kwargs[_pflicht] = getattr(defaults, _pflicht)
+    return LearningData(**kwargs)
 
 
 class LearningEngine:
@@ -504,7 +716,7 @@ class LearningEngine:
         self._cycle_feedin_ws: float = 0.0   # Zeitintegral Einspeisung [Ws]
         self._cycle_soc_sum_ws: float = 0.0
         self._cycle_secs: float = 0.0
-        self._pending_zu_frueh: List[Dict] = []   # nur im RAM: {"ende": iso, "verpasste_wh": Wh}
+        self._pending_zu_frueh: List[Dict] = []   # {"ende": iso, "verpasste_wh": Wh}
         self._day_surplus_wh: float = 0.0
         self._day_pv_wh: float = 0.0
         # BUGFIX (21.10.2026): Tagesbilanz des echten Hausverbrauchs
@@ -513,6 +725,31 @@ class LearningEngine:
         self._day_mess_secs: float = 0.0
         self._surplus_tag: str = ""
         self._kalibriert_datum: str = ""
+        # Prio-1-Fix: Tages-Akkumulatoren aus der Datei wiederherstellen,
+        # wenn sie zum HEUTIGEN Tag gehoeren. Sonst (Ablauf gestern) faengt
+        # der Tag sauber bei 0 an - der Tageswechsel in update() erledigt
+        # das dann ueber _bilanziere_vortag. Zusaetzlich: Die Vortag-Werte
+        # (pv/haus/mess) fuer die Bilanzierung nach einem Neustart ueber
+        # Mitternacht.
+        _heute = datetime.now().strftime("%Y-%m-%d")
+        if self.data.tages_akkumulator_tag == _heute:
+            self._day_pv_wh = float(self.data.tages_akk_pv_wh or 0.0)
+            self._day_surplus_wh = float(self.data.tages_akk_surplus_wh or 0.0)
+            self._day_haus_wh = float(self.data.tages_akk_haus_wh or 0.0)
+            self._day_mess_secs = float(self.data.tages_akk_mess_secs or 0.0)
+            self._surplus_tag = self.data.tages_akkumulator_tag
+            self._pending_zu_frueh = list(self.data.pending_zu_frueh or [])
+        elif self.data.tages_akk_vortag:
+            # Neustart nach Mitternacht: Vortag-Werte fuer _bilanziere_vortag.
+            _v = self.data.tages_akk_vortag
+            self._day_pv_wh = float(_v.get("pv_wh", 0.0) or 0.0)
+            self._day_surplus_wh = float(_v.get("surplus_wh", 0.0) or 0.0)
+            self._day_haus_wh = float(_v.get("haus_wh", 0.0) or 0.0)
+            self._day_mess_secs = float(_v.get("mess_secs", 0.0) or 0.0)
+            self._surplus_tag = str(_v.get("tag", "") or "") or None
+        self._kalibriert_datum = str(self.data.kalibriert_datum or "")
+        # Monotoner Zeitstempel der letzten Tages-Akkumulator-Speicherung.
+        self._letzte_tages_speicherung: float = 0.0
         self._last_update_time: Optional[datetime] = None
         # Zeitstempel der letzten echten Speicherung (monoton) - koalesziert
         # mehrfaches _save() im selben Zyklus (SD-Karte schonen).
@@ -552,42 +789,7 @@ class LearningEngine:
                         ev.pop("temp_before", None)
                         ev.pop("temp_after", None)
                         ev.pop("drop_k", None)
-                return LearningData(
-                    cycles=raw.get("cycles", []),
-                    heat_rates=_sanitisiere_heat_rates(
-                        raw.get("heat_rates", defaults.heat_rates), defaults.heat_rates
-                    ),
-                    usage_events=usage_events,
-                    learned_target_hour=raw.get("learned_target_hour", 17.0),
-                    target_hour_samples=raw.get("target_hour_samples", 0),
-                    learned_morning_target_hour=raw.get("learned_morning_target_hour", 7.0),
-                    morning_target_hour_samples=raw.get("morning_target_hour_samples", 0),
-                    version=4,
-                    komfort_verletzungen=raw.get("komfort_verletzungen", []),
-                    runtime_by_quelle_sec=raw.get("runtime_by_quelle_sec", {
-                        "pv": 0.0, "batterie": 0.0, "gemischt": 0.0, "netz": 0.0,
-                    }),
-                    zu_frueh_events=raw.get("zu_frueh_events", []),
-                    forecast_ratio=raw.get("forecast_ratio", 1.0),
-                    forecast_ratio_samples=raw.get("forecast_ratio_samples", 0),
-                    forecast_hourly_deviations=raw.get("forecast_hourly_deviations", {}),
-                    surplus_by_hour=raw.get("surplus_by_hour", {}),
-    # BUGFIX (21.10.2026): Alte Eintraege OHNE das Feld "saison"
-    # wurden mit der fehlerhaften Formel "Erzeugung - Einspeisung"
-    # berechnet (nur der Sonnentag, ohne Nachtverbrauch). Sie werden
-    # verworfen - sonst wuerden sie die Auswahl mit falschen Werten
-    # verfaelschen.
-    tages_haushalt=[
-        dict(e) for e in (raw.get("tages_haushalt", []) or [])
-        if isinstance(e, dict) and e.get("saison")
-    ],
-                    start_korrektur=_sanitisiere_start_korrektur(
-                        raw.get("start_korrektur")
-                    ),
-                    start_korrektur_last=str(raw.get("start_korrektur_last", "") or ""),
-                    start_korrektur_season=str(raw.get("start_korrektur_season", "") or ""),
-                    config=LearningConfig(**_filtere_config_keys(raw.get("config", {}))),
-                )
+                return _learning_data_aus_raw(raw, defaults, usage_events)
         except Exception as e:
             logging.warning(f"Konnte Lern-Daten nicht laden: {e}")
             self._sichere_korrupte_datei()
@@ -634,18 +836,77 @@ class LearningEngine:
             except OSError:
                 pass
 
+    def _sichere_tages_akkumulatoren(self, *, erzwingen: bool = False) -> None:
+        """RAM-Tagesakkumulatoren in die persistierten Felder spiegeln.
+
+        Laeuft beim Tageswechsel (immer) und sonst alle
+        ``TAGES_AKK_SPEICHER_INTERVALL_SEC`` Sekunden (monoton): Bei einem
+        Neustart geht dann hoechstens das Integral der letzten fuenf
+        Minuten verloren statt des ganzen Tages (Forecast-Kalibrierung
+        und Tagesbilanz bleiben gueltig).
+        """
+        jetzt = time.monotonic()
+        if (not erzwingen
+                and jetzt - self._letzte_tages_speicherung
+                < TAGES_AKK_SPEICHER_INTERVALL_SEC):
+            return
+        # Test-Fakes mit leerem Pfad: nichts zu speichern (wie _save()
+        # wuerde der Sync sonst bei jedem Aufruf einen Fehler loggen).
+        if not self.data_path:
+            return
+        self._letzte_tages_speicherung = jetzt
+        if self._surplus_tag:
+            self.data.tages_akkumulator_tag = self._surplus_tag
+            self.data.tages_akk_pv_wh = round(float(self._day_pv_wh), 1)
+            self.data.tages_akk_surplus_wh = round(
+                float(self._day_surplus_wh), 1)
+            self.data.tages_akk_haus_wh = round(float(self._day_haus_wh), 1)
+            self.data.tages_akk_mess_secs = round(
+                float(self._day_mess_secs), 1)
+        self.data.kalibriert_datum = str(self._kalibriert_datum or "")
+        self.data.pending_zu_frueh = [dict(p) for p in self._pending_zu_frueh]
+        self._save()
+
     # ── Öffentliche API ────────────────────────────────────
 
     def get_learned_heating_rate(self, month: int, sensor: str = "unten") -> float:
         """
         Gibt die gelernte Heizrate für die aktuelle Jahreszeit zurück.
         Default: 3.0 (unten) / 2.0 (gesamt).
+
+        Nr. 5: Fuer ``gesamt`` wird die getrennt gelernte Mitten-Rate
+        (``avg_mitte``) genutzt, sobald genug Samples vorliegen; sonst
+        Rueckfall auf ``avg * RATE_GESAMT_FAKTOR`` (Altverhalten).
         """
         season = _get_season(month)
         hr = self.data.heat_rates.get(season, {"avg": RATE_DEFAULT_UNTEN_C_H, "count": 0})
+        # Robustifizierung/Migration: Fruehling/Herbst ohne eigene
+        # Samples fallen auf den Altbestand "transition" zurueck, damit
+        # die Saisontrennung keine gelernten Werte verwirft.
+        if season in ("fruehling", "herbst") \
+                and hr.get("count", 0) < self.data.config.heating_rate_min_samples:
+            _alt = self.data.heat_rates.get("transition")
+            if isinstance(_alt, dict) and _alt.get("count", 0) >= \
+                    self.data.config.heating_rate_min_samples:
+                hr = _alt
         if hr.get("count", 0) < self.data.config.heating_rate_min_samples:
             return RATE_DEFAULT_UNTEN_C_H if sensor == "unten" else RATE_DEFAULT_GESAMT_C_H
-        factor = 1.0 if sensor == "unten" else RATE_GESAMT_FAKTOR
+        if sensor != "unten":
+            # Nr. 5: getrennt gelernte Mitten-Rate bevorzugen.
+            count_m = int(hr.get("count_mitte", 0) or 0)
+            avg_m = hr.get("avg_mitte")
+            if count_m >= self.data.config.heating_rate_min_samples \
+                    and isinstance(avg_m, (int, float)) and avg_m > 0:
+                wert = float(avg_m)
+                wert = max(wert, HEATING_RATE_MIN_C_H)
+                rate_max = float(
+                    getattr(self.data.config, "heating_rate_max_c_h", 0.0) or 0.0)
+                if rate_max > 0:
+                    wert = min(wert, rate_max)
+                return round(wert, 2)
+            factor = RATE_GESAMT_FAKTOR
+        else:
+            factor = 1.0
         wert = hr.get("avg", RATE_DEFAULT_UNTEN_C_H) * factor
         # Auch BEREITS PERSISTIERTE Werte begrenzen. Die Kappung beim Lernen
         # greift fuer den Altbestand erst mit der EWMA-Zeitkonstante
@@ -661,8 +922,25 @@ class LearningEngine:
         wert = max(wert, HEATING_RATE_MIN_C_H)
         return round(wert, 2)
 
-    def get_learned_target_hour(self) -> float:
-        """Gelernte optimale ABEND-Zielzeit (Default 17:00 bei < config.target_hour_min_samples Samples)."""
+    def get_learned_target_hour(self, wochentag: Optional[int] = None) -> float:
+        """Gelernte optimale ABEND-Zielzeit (Default 17:00 bei < config.target_hour_min_samples Samples).
+
+        Nr. 7: Mit ``wochentag`` wird der tagtyp-spezifische EWMA
+        (werk/we) bevorzugt, sobald dafuer genug Samples vorliegen;
+        sonst gilt der globale Wert.
+        """
+        if wochentag is not None:
+            try:
+                wd = int(wochentag)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                wd = -1
+            if 0 <= wd <= 6:
+                if wd >= 5:
+                    if self.data.target_hour_samples_we >= self.data.config.target_hour_min_samples:
+                        return self.data.learned_target_hour_we
+                else:
+                    if self.data.target_hour_samples_werk >= self.data.config.target_hour_min_samples:
+                        return self.data.learned_target_hour_werk
         if self.data.target_hour_samples < self.data.config.target_hour_min_samples:
             return 17.0
         return self.data.learned_target_hour
@@ -716,13 +994,31 @@ class LearningEngine:
         # Zu wenige Daten fuer diesen Wochentag: globaler Wert.
         return self.get_learned_zapfmenge_l()
 
-    def get_learned_morning_target_hour(self) -> float:
-        """Gelernte MORGEN-Zielzeit (Default 07:00 bei < config.target_hour_min_samples Samples)."""
+    def get_learned_morning_target_hour(self, wochentag: Optional[int] = None) -> float:
+        """Gelernte MORGEN-Zielzeit (Default 07:00 bei < config.target_hour_min_samples Samples).
+
+        Mit ``wochentag`` wird der tagtyp-spezifische EWMA (werk/we)
+        bevorzugt, sobald dafuer genug Samples vorliegen.
+        """
+        if wochentag is not None:
+            try:
+                wd = int(wochentag)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                wd = -1
+            if 0 <= wd <= 6:
+                _min = self.data.config.target_hour_min_samples
+                if wd >= 5:
+                    if self.data.morning_target_hour_samples_we >= _min:
+                        return self.data.learned_morning_target_hour_we
+                else:
+                    if self.data.morning_target_hour_samples_werk >= _min:
+                        return self.data.learned_morning_target_hour_werk
         if self.data.morning_target_hour_samples < self.data.config.target_hour_min_samples:
             return 7.0
         return self.data.learned_morning_target_hour
 
-    def get_start_korrektur_min(self, wochentag: int, etappe: str = "Abend") -> float:
+    def get_start_korrektur_min(self, wochentag: int, etappe: str = "Abend",
+                                now: Optional[datetime] = None) -> float:
         """Aktuelle Start-Korrektur (Minuten) fuer den CalcStart - adaptiv (EWMA).
 
         Der Wert wird aus Ziel-Verfehlungen / "zu frueh"-Laeufen kontinuierlich
@@ -736,6 +1032,18 @@ class LearningEngine:
         cfg = self.data.config
         if not getattr(cfg, "start_korrektur_aktiv", True):
             return 0.0
+        # Reset nach Inaktivitaet/Saisonwechsel auch LESEND anwenden
+        # (Nr. 8): Frueher lief der Check nur im Schreibpfad
+        # (_vermerke_startkorrektur) - ein veralteter Wert aus der
+        # Vorsaison blieb aktiv, bis ein CalcStart-Zyklus ohne
+        # Nahe-Zapfung endete. Nur mit explizitem ``now`` (Produktivpfad
+        # ueber pcl_pv); ohne Zeitangabe bleibt der Getter rein lesend
+        # (Tests/Simulation mit historischer Zeit).
+        if now is not None:
+            _vorher = dict(self.data.start_korrektur or {})
+            self._reset_startkorrektur_if_needed(now)
+            if self.data.start_korrektur != _vorher:
+                self._save(force=True)
         try:
             wd = int(wochentag)
         except (TypeError, ValueError):
@@ -756,6 +1064,21 @@ class LearningEngine:
                 wert = 0.0
         max_min = float(getattr(cfg, "start_korrektur_max_min", 45.0))
         wert = max(-max_min, min(max_min, wert))
+        # Age-Decay (Nr. 8): Der EWMA zerfaellt mit der Zeit gegen 0,
+        # Halbwertszeit 30 Tage seit dem letzten CalcStart-Zyklus.
+        # Ohne ihn blieben selten gelesene Werte (z. B. Wochenende-
+        # Abend) ueber Monate stehen, obwohl die Randbedingungen
+        # (Saison, Verhalten) sich laengst geaendert haben.
+        if now is not None and wert:
+            _letzter = self._parse_ts(
+                str(getattr(self.data, "start_korrektur_last", "") or ""))
+            if _letzter is not None:
+                _tage = max(
+                    0.0,
+                    (to_naive(now) - _letzter).total_seconds() / 86400.0)
+                wert *= 0.5 ** (_tage / 30.0)
+                if abs(wert) < 0.5:
+                    wert = 0.0
         return round(wert, 1)
 
     @classmethod
@@ -809,8 +1132,16 @@ class LearningEngine:
             stunden.append(ts.hour + ts.minute / 60.0)
         if len(stunden) < min_samples:
             return None
-        frueheste = max(min(stunden) - vorlauf_h, 4.5)
-        spaeteste = min(max(stunden) + nachlauf_h, 11.5)
+        # Nr. 7: Perzentile statt min/max - ein einzelnes fruehes/spaetes
+        # Ereignis darf das Fenster nicht sofort ausweiten.
+        stunden_sorted = sorted(stunden)
+        if len(stunden_sorted) >= 6:
+            frueh = _perzentil(stunden_sorted, ZAPF_FENSTER_PERZENTIL_UNTER)
+            spaet = _perzentil(stunden_sorted, ZAPF_FENSTER_PERZENTIL_OBER)
+        else:
+            frueh, spaet = stunden_sorted[0], stunden_sorted[-1]
+        frueheste = max(frueh - vorlauf_h, 4.5)
+        spaeteste = min(spaet + nachlauf_h, 11.5)
         return round(frueheste, 2), round(spaeteste, 2)
 
     def get_learned_evening_window(
@@ -849,8 +1180,15 @@ class LearningEngine:
                 stunden.append(ts.hour + ts.minute / 60.0)
             if len(stunden) < min_samples:
                 return None
-            frueheste = max(min(stunden) - vorlauf_h, 16.0)
-            spaeteste = min(max(stunden) + nachlauf_h, 23.75)
+            # Nr. 7: Perzentile statt min/max (s. Morgenfenster).
+            stunden_sorted = sorted(stunden)
+            if len(stunden_sorted) >= 6:
+                frueh = _perzentil(stunden_sorted, ZAPF_FENSTER_PERZENTIL_UNTER)
+                spaet = _perzentil(stunden_sorted, ZAPF_FENSTER_PERZENTIL_OBER)
+            else:
+                frueh, spaet = stunden_sorted[0], stunden_sorted[-1]
+            frueheste = max(frueh - vorlauf_h, 16.0)
+            spaeteste = min(spaet + nachlauf_h, 23.75)
             return round(frueheste, 2), round(spaeteste, 2)
 
     def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=KOMFORT_GRENZ_DEFAULT_C, max_pro_tag=3):
@@ -903,23 +1241,45 @@ class LearningEngine:
             if (ts := self._parse_ts(v)) is not None and ts >= grenze
         )
 
-    def get_komfort_bonus_vorlauf(self, schwellwert=2, tage=7) -> float:
-        """Gibt zusaetzlichen Vorlauf fuer das Morgenfenster (0 oder 0.5 h),
-        wenn in den letzten tage mehr als schwellwert Verletzungen auftraten."""
+    def get_komfort_bonus_vorlauf(self, schwellwert=None, tage=7) -> float:
+        """Gibt zusaetzlichen Vorlauf fuer das Morgenfenster,
+        wenn in den letzten tage mehr als schwellwert Verletzungen auftraten.
+
+        Konsistenz: Ohne explizite Argumente gelten die Config-Werte
+        ``comfort_bonus_schwellwert`` und ``comfort_bonus_vorlauf_h``
+        (frueher hart 2 / 0.5 h, Aenderungen in der Config wirkungslos).
+        """
+        cfg = self.data.config
+        if schwellwert is None:
+            schwellwert = int(getattr(cfg, "comfort_bonus_schwellwert", 2) or 2)
         rate = self.get_komfort_verletzung_rate(tage=tage)
         if rate > schwellwert:
-            return 0.5
+            return float(getattr(cfg, "comfort_bonus_vorlauf_h", 0.5) or 0.0)
         return 0.0
+
+    def _forecast_ratio_grenzen(self):
+        """Einheitliche Klemmgrenzen aus der Config (Fallback: Konstanten)."""
+        cfg = self.data.config
+        lo = float(getattr(cfg, "forecast_ratio_min", FORECAST_RATIO_MIN)
+                   or FORECAST_RATIO_MIN)
+        hi = float(getattr(cfg, "forecast_ratio_max", FORECAST_RATIO_MAX)
+                   or FORECAST_RATIO_MAX)
+        if hi < lo:
+            lo, hi = hi, lo
+        return lo, hi
 
     def get_forecast_ratio(self) -> float:
         """Kalibrierte Prognose (tatsaechlicher Netzeinschuss/Prognose).
 
-        Neutral 1.0 bis mindestens 3 Tageswerte vorliegen."""
+        Neutral 1.0 bis mindestens 3 Tageswerte vorliegen.
+        Konsistenz: Klemmung auf die Config-Grenzen
+        (``forecast_ratio_min/max``, Default 0.3-2.0) - dieselben Werte
+        wie in der Kalibrierung. Frueher klemmte der Getter auf 0.3-3.0.
+        """
         if self.data.forecast_ratio_samples < 3:
             return 1.0
-        # Plausibilitäts-Clip: ein ausserhalb des Bandes liegender Wert (Fehl-
-        # kalibrierung) darf die Forecast-Skalierung nicht verzerren.
-        return min(FORECAST_RATIO_MAX, max(FORECAST_RATIO_MIN, self.data.forecast_ratio))
+        lo, hi = self._forecast_ratio_grenzen()
+        return min(hi, max(lo, self.data.forecast_ratio))
 
     def get_lernstand_drift(self) -> Dict:
         """Fruehwarnung: unplausible Werte / Drift im Lernstand.
@@ -929,20 +1289,145 @@ class LearningEngine:
         auffaellt - statt erst ueber die Regelwirkung.
         """
         warnungen: List[str] = []
+        details: Dict[str, Any] = {}
         if self.data.forecast_ratio_samples >= 3:
+            details["forecast_ratio"] = round(
+                float(self.data.forecast_ratio), 3)
+            details["forecast_ratio_samples"] = int(
+                self.data.forecast_ratio_samples or 0)
             r = self.data.forecast_ratio
-            if r < FORECAST_RATIO_MIN or r > FORECAST_RATIO_MAX:
+            _lo, _hi = self._forecast_ratio_grenzen()
+            if r < _lo or r > _hi:
                 warnungen.append(
                     f"forecast_ratio {r:.2f} ausserhalb "
-                    f"[{FORECAST_RATIO_MIN}, {FORECAST_RATIO_MAX}]"
+                    f"[{_lo}, {_hi}]"
                 )
         min_samples = self.data.config.heating_rate_min_samples
+        _rate_max = float(getattr(
+            self.data.config, "heating_rate_max_c_h", 0.0) or 0.0)
+        raten_details: Dict[str, Any] = {}
         for season, hr in self.data.heat_rates.items():
-            if hr.get("count", 0) >= min_samples and hr.get("avg", 0) <= 0:
+            try:
+                avg = float(hr.get("avg", 0.0) or 0.0)
+                count = int(hr.get("count", 0) or 0)
+                avg_m = hr.get("avg_mitte")
+                count_m = int(hr.get("count_mitte", 0) or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            raten_details[season] = {
+                "avg": round(avg, 2), "count": count,
+                "avg_mitte": (round(float(avg_m), 2)
+                              if isinstance(avg_m, (int, float))
+                              and not isinstance(avg_m, bool) else None),
+                "count_mitte": count_m,
+            }
+            if count >= min_samples and avg <= 0:
                 warnungen.append(
-                    f"Heizrate {season} <= 0 trotz {hr.get('count')} Samples"
+                    f"Heizrate {season} <= 0 trotz {count} Samples"
                 )
-        return {"warnungen": warnungen, "anzahl": len(warnungen)}
+            elif count >= min_samples and _rate_max > 0 and avg > _rate_max:
+                warnungen.append(
+                    f"Heizrate {season} {avg:.2f} C/h ueber physikalischer "
+                    f"Obergrenze {_rate_max:.1f} C/h (Fehlkalibrierung?)"
+                )
+            if count_m >= min_samples and isinstance(avg_m, (int, float)) \
+                    and not isinstance(avg_m, bool):
+                if float(avg_m) <= 0:
+                    warnungen.append(
+                        f"Heizrate mitte {season} <= 0 trotz {count_m} Samples"
+                    )
+                elif _rate_max > 0 and float(avg_m) > _rate_max:
+                    warnungen.append(
+                        f"Heizrate mitte {season} {float(avg_m):.2f} C/h "
+                        f"ueber Obergrenze {_rate_max:.1f} C/h"
+                    )
+        details["heat_rates"] = raten_details
+        # ── Alter gelernter Werte ──
+        _jetzt = datetime.now()
+
+        def _alter_tage(iso_wert):
+            ts = self._parse_ts(str(iso_wert or ""))
+            if ts is None:
+                return None
+            try:
+                return round(max(0.0, (_jetzt - ts).total_seconds() / 86400.0), 1)
+            except TypeError:
+                return None
+
+        _letzte_zapfung = None
+        for _ev in reversed(self.data.usage_events or []):
+            _letzte_zapfung = _alter_tage(_ev.get("timestamp"))
+            if _letzte_zapfung is not None:
+                break
+        details["alter_letzte_zapfung_tage"] = _letzte_zapfung
+        if _letzte_zapfung is not None and _letzte_zapfung > 30:
+            warnungen.append(
+                f"Keine plausible Zapfung seit {_letzte_zapfung:.0f} Tagen "
+                f"- Zielzeit/Fenster koennten veraltet sein")
+        _letzter_zyklus = None
+        for _zy in reversed(self.data.cycles or []):
+            if isinstance(_zy, dict):
+                _letzter_zyklus = _alter_tage(_zy.get("end_time"))
+                if _letzter_zyklus is not None:
+                    break
+        details["alter_letzter_zyklus_tage"] = _letzter_zyklus
+        if _letzter_zyklus is not None and _letzter_zyklus > 30:
+            warnungen.append(
+                f"Kein Heizzyklus seit {_letzter_zyklus:.0f} Tagen "
+                f"- Heizraten koennten veraltet sein")
+        _letzte_bilanz = None
+        for _e in reversed(self.data.tages_haushalt or []):
+            if isinstance(_e, dict):
+                _letzte_bilanz = _alter_tage(_e.get("ts"))
+                if _letzte_bilanz is not None:
+                    break
+        details["alter_letzte_tagesbilanz_tage"] = _letzte_bilanz
+        details["stundenprofil_tage"] = len({
+            str(k)[:10] for k in (self.data.surplus_by_hour or {})
+        })
+        details["alter_start_korrektur_tage"] = _alter_tage(
+            getattr(self.data, "start_korrektur_last", ""))
+        # ── Speichermodell-Faktor + Residuen ──
+        _faktor = float(getattr(self.data, "speicher_leistung_faktor", 1.0) or 1.0)
+        _faktor_n = int(getattr(self.data, "speicher_leistung_samples", 0) or 0)
+        details["speicher_leistung_faktor"] = round(_faktor, 3)
+        details["speicher_leistung_samples"] = _faktor_n
+        if _faktor_n >= 3 and (_faktor <= 0.51 or _faktor >= 1.79):
+            warnungen.append(
+                f"Speichermodell-Faktor {_faktor:.2f} an der Klemmgrenze "
+                f"(Modell passt nicht zum Speicher?)"
+            )
+        try:
+            _saison_jetzt = _get_season(_jetzt.month)
+            hr_jetzt = self.data.heat_rates.get(_saison_jetzt) or {}
+            _gelernt = float(hr_jetzt.get("avg", 0.0) or 0.0)
+            _residuen = []
+            for _zy in list(self.data.cycles or [])[-10:]:
+                if not isinstance(_zy, dict):
+                    continue
+                if _zy.get("season") not in (None, _saison_jetzt):
+                    continue
+                try:
+                    _r = float(_zy.get("rate_unten_c_h") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if _r > 0:
+                    _residuen.append(_r)
+            details["zyklus_raten_letzte10"] = [round(x, 2) for x in _residuen]
+            if _gelernt > 0 and _residuen:
+                _mittel = sum(_residuen) / len(_residuen)
+                details["zyklus_rate_mittel_letzte10"] = round(_mittel, 2)
+                details["gelernte_rate_aktuell"] = round(_gelernt, 2)
+                if _mittel > 0 and abs(_mittel - _gelernt) / _gelernt > 0.30:
+                    warnungen.append(
+                        f"Letzte Zyklen mitteln {_mittel:.2f} C/h, gelernt "
+                        f"{_gelernt:.2f} C/h (Abweichung >30 %) "
+                        f"- Rate/Messung auseinanderdriftend?"
+                    )
+        except Exception:
+            pass
+        return {"warnungen": warnungen, "anzahl": len(warnungen),
+                "details": details}
 
     @staticmethod
     def _saison_von_datum(tag: str) -> str:
@@ -1190,8 +1675,11 @@ class LearningEngine:
         Gesamtprofil zurueckgefallen (lieber ein Mittelwert als gar
         keiner).
 
-        Eine Stunde gilt als brauchbar ab n>=5 Samples; das Profil als
-        Ganzes ab 4 brauchbaren Stunden (Tageslicht-Luecken erlaubt).
+        Eine Stunde gilt als brauchbar ab `SURPLUS_MIN_TAGESWERTE_PRO_STUNDE`
+        Tageswerten; das Profil als Ganzes ab 4 brauchbaren Stunden und
+        `SURPLUS_MIN_TAGE` unterschiedlichen Tagen (Nr. 6: frueher genuegten
+        5 Zehntelsekunden-Samples = 50 s - ein einziger Tag machte das
+        Profil "brauchbar").
 
         BUGFIX (21.10.2026): Die Buckets sind jetzt tag+stunden-basiert
         ("2026-10-05-08"). Davor war der Key nur die Stunde, wodurch
@@ -1204,13 +1692,13 @@ class LearningEngine:
         nicht verschieben. Ohne das ist die Anzeige der letzte Tag -
         und der kann voellig untypisch sein.
         """
-        # Buckets nach Stunde sammeln (Tag+Stunde -> Wert).
+        # Buckets nach Stunde sammeln (Tag+Stunde -> Tageswert).
         #
-        # Wichtig: Die Mindestzahl Samples (n>=5) wird ueber ALLE Tage
-        # einer Stunde geprueft, nicht je Tag. Im 10-Minuten-Takt
-        # fallen nur ~3 Samples auf die volle Stunde (die restlichen
-        # laufen in die Folgestunde), ein einzelner Tag erreicht also
-        # nie n>=5 - der Buckettest wuerde das Profil nie freigeben.
+        # Nr. 6: Massgeblich sind TAGE, nicht Ticks. Jeder Tages-Bucket
+        # zaehlt als ein Tageswert (sein Mittel), unabhaengig davon, wie
+        # viele 10-s-Samples darin stecken. Freigabe: >=3 Tageswerte je
+        # Stunde (letzte SURPLUS_FENSTER_TAGE) und >=SURPLUS_MIN_TAGE
+        # unterschiedliche Tage im Profil.
         #
         # BUGFIX (21.10.2026): Der Key enthaelt den TAG ("2026-10-05-08").
         # Damit lassen sich die Tage nach Wochentag und Jahreszeit
@@ -1232,7 +1720,8 @@ class LearningEngine:
                     return False
             return True
 
-        je_stunde = {}
+        je_stunde: Dict[int, List[float]] = {}
+        tage_gesamt = set()
         for key, e in self.data.surplus_by_hour.items():
             try:
                 # Schluessel-Format: "YYYY-MM-DD-HH"
@@ -1241,18 +1730,25 @@ class LearningEngine:
                 continue
             if not _passt(key):
                 continue
-            je_stunde.setdefault(stunde, []).append(e)
-        nutzbar = {}
-        for stunde, eintraege in je_stunde.items():
-            # Die letzten 7 Tage dieses Buckets (neueste zuerst gespeichert)
-            eintraege = eintraege[-7:]
-            n_gesamt = sum(int(e.get("n", 0)) for e in eintraege)
-            if n_gesamt < 5:
+            tage_gesamt.add(str(key)[:10])
+            try:
+                # Tagesmittel: mit summe/n exakt, sonst avg (Altbestand).
+                if isinstance(e, dict) and e.get("n"):
+                    tageswert = float(e.get("summe", 0.0)) / float(e["n"])
+                else:
+                    tageswert = float(e.get("avg", 0.0))  # type: ignore[attr-defined]
+            except (TypeError, ValueError, KeyError, AttributeError):
                 continue
-            # Mittel der Tageswerte (jeder Tag zaehlt gleich - ein Tag
-            # mit mehr Samples soll nicht staerker wiegen)
-            werte = [float(e["avg"]) for e in eintraege]
-            nutzbar[stunde] = round(sum(werte) / len(werte), 1)
+            je_stunde.setdefault(stunde, []).append(tageswert)
+        nutzbar = {}
+        for stunde, tageswerte in je_stunde.items():
+            # Die letzten SURPLUS_FENSTER_TAGE Tageswerte (neueste zuerst).
+            fenster = tageswerte[-SURPLUS_FENSTER_TAGE:]
+            if len(fenster) < SURPLUS_MIN_TAGESWERTE_PRO_STUNDE:
+                continue
+            nutzbar[stunde] = round(sum(fenster) / len(fenster), 1)
+        if len(tage_gesamt) < SURPLUS_MIN_TAGE:
+            nutzbar = {}
         if len(nutzbar) < 4 and (wochentag is not None or saison is not None):
             # Zu wenige passende Daten (z.B. der Wochentag kam erst
             # zweimal vor): auf das Gesamtprofil zurueckfallen. Lieber
@@ -1407,6 +1903,8 @@ class LearningEngine:
         now: datetime,
         temp_dict: Dict[str, Optional[float]],
         compressor_is_on: bool,
+        nachtsperre_start: Optional[int] = None,
+        nachtsperre_ende: Optional[int] = None,
         feedin_watt: Optional[float] = None,
         pv_acpower_watt: Optional[float] = None,
         pv_erzeugung_watt: Optional[float] = None,
@@ -1437,6 +1935,22 @@ class LearningEngine:
         ):
             if float(pv_array_size_qm) > 0:
                 self.data.config.pv_array_size_qm = float(pv_array_size_qm)
+        # Sensorfilter vor Lernentscheidungen (12/2026): Unplausible
+        # Werte (wie _parse_sensor: -20..100 C) werden als None
+        # behandelt, damit Glitches keine Zapf-/Raten-/Komfort-
+        # Entscheidungen ausloesen. Der Produktivpfad filtert zusaetzlich
+        # im SensorManager (Median-of-3); dies ist die zweite Linie.
+        if isinstance(temp_dict, dict):
+            _gefiltert = {}
+            for _k, _v in temp_dict.items():
+                if _v is None:
+                    _gefiltert[_k] = None
+                elif isinstance(_v, (int, float)) and not isinstance(_v, bool) \
+                        and -20.0 <= float(_v) <= 100.0:
+                    _gefiltert[_k] = float(_v)
+                else:
+                    _gefiltert[_k] = None
+            temp_dict = _gefiltert
         # ── Solar-Tracking ──
         # now immer auf naive-UTC reduzieren, damit interne Speicherung
         # (JSON naive-Timestamps) mit Produktions-now (timezone-aware)
@@ -1457,6 +1971,18 @@ class LearningEngine:
             # bilanzieren, BEVOR die Zaehler zurueckgesetzt werden. Ohne
             # das ginge die Tagesbilanz verloren und die Haushalts-
             # schaetzung (fuer die Legionellen-Tageswahl) haette nie Daten.
+            # Prio-1-Fix: Vortag-Werte VOR dem Reset aufbewahren, damit ein
+            # Neustart nach Mitternacht den Vortag noch bilanzieren kann
+            # (die persistierten tages_akk_*-Felder zeigen sonst schon auf
+            # den neuen Tag).
+            if self._surplus_tag:
+                self.data.tages_akk_vortag = {
+                    "tag": self._surplus_tag,
+                    "pv_wh": round(float(self._day_pv_wh), 1),
+                    "surplus_wh": round(float(self._day_surplus_wh), 1),
+                    "haus_wh": round(float(self._day_haus_wh), 1),
+                    "mess_secs": round(float(self._day_mess_secs), 1),
+                }
             if self._surplus_tag is not None:
                 self._bilanziere_vortag(self._surplus_tag)
             self._surplus_tag = heute
@@ -1470,6 +1996,12 @@ class LearningEngine:
             #   hausverbrauch = acpower - feedin - batPower
             self._day_haus_wh = 0.0
             self._day_mess_secs = 0.0
+            # Prio-1-Fix: Alte surplus_by_hour-Buckets (Tag+Stunde) jetzt
+            # beschneiden statt unbegrenzt wachsen zu lassen (s. Helper).
+            self.data.surplus_by_hour = _beschraenke_surplus_by_hour(
+                self.data.surplus_by_hour, heute=now)
+            # Neue Tages-Akkumulatoren sofort persistieren (Tag=heute, 0).
+            self._sichere_tages_akkumulatoren(erzwingen=True)
         if feedin_watt is not None and dt_secs > 0:
             self._day_surplus_wh += max(feedin_watt, 0.0) * dt_secs / 3600.0
         # Die Kalibrierung braucht die ERZEUGTE Energie, nicht die
@@ -1544,7 +2076,7 @@ class LearningEngine:
             # (neue Stunde) - das ist selten und schreibt nicht bei
             # jedem 10-Sekunden-Takt auf die Platte.
             if len(self.data.forecast_hourly_deviations) != vorher:
-                self._save()
+                self._save(force=True)
 
         # Stundensurplus-Profil: Nur bei AUSgeschaltetem Kompressor sampeln,
         # sonst verfaelscht die WP-Leistung das Haushaltsmuster. Persistenz
@@ -1581,13 +2113,24 @@ class LearningEngine:
                 and not compressor_is_on:
             key = f"{heute}-{now.hour:02d}"
             wert = max(0.0, float(hausverbrauch_watt))
-            alt_e = self.data.surplus_by_hour.get(
-                key, {"avg": wert, "n": 0})
-            alpha_surplus = self.data.config.surplus_ewma_alpha
+            # Nr. 6: Echtes Tagesmittel (Summe + Zaehler) statt EWMA pro
+            # 10-s-Tick. Mit alpha=0.08 war der Bucket nach ~8 Samples
+            # (80 s) praktisch eingefroren - ein "Stundenwert" aus der
+            # letzten Minute statt aus der Stunde.
+            alt_e = self.data.surplus_by_hour.get(key) or {}
+            try:
+                summe_alt = float(alt_e.get("summe",
+                                            float(alt_e.get("avg", 0.0))
+                                            * int(alt_e.get("n", 0) or 0)))
+                n_alt = int(alt_e.get("n", 0) or 0)
+            except (TypeError, ValueError):
+                summe_alt, n_alt = 0.0, 0
+            summe_neu = summe_alt + wert
+            n_neu = n_alt + 1
             self.data.surplus_by_hour[key] = {
-                "avg": round(alt_e["avg"] * (1.0 - alpha_surplus)
-                             + wert * alpha_surplus, 1),
-                "n": alt_e["n"] + 1}
+                "avg": round(summe_neu / n_neu, 1) if n_neu else wert,
+                "summe": round(summe_neu, 1),
+                "n": n_neu}
 
         # Zyklus-Akkumulation fuer die Quellen-Attribution
         if compressor_is_on and dt_secs > 0:
@@ -1661,7 +2204,15 @@ class LearningEngine:
         t_oben_aktuell = temp_dict.get("oben")
         if not compressor_is_on and t_oben_aktuell is not None:
             h = now.hour
-            nachtsperre = (19 <= h or h < 8)
+            # Konsistenz: Nachtsperre aus der Config (sicherheit.*),
+            # vom Aufrufer uebergeben. Fallback 19-8 fuer Aufrufer ohne
+            # diese Werte (Tests/Simulation).
+            _ns_start = 19 if nachtsperre_start is None else int(nachtsperre_start)
+            _ns_ende = 8 if nachtsperre_ende is None else int(nachtsperre_ende)
+            if _ns_start <= _ns_ende:
+                nachtsperre = _ns_start <= h < _ns_ende
+            else:
+                nachtsperre = h >= _ns_start or h < _ns_ende
             self._detect_komfort_verletzung(
                 now, t_oben_aktuell, nachtsperre_aktiv=nachtsperre,
                 grenz_c=self._komfort_grenz_c,
@@ -1671,6 +2222,11 @@ class LearningEngine:
         # das temp_dict von außen, um unerwartete Aenderungen zu vermeiden)
         self._last_temps = dict(temp_dict)
         self._last_temp_time = now
+
+        # Prio-1-Fix: Tages-Akkumulatoren regelmaessig persistieren (alle
+        # 5 min, monoton gedrosselt) - sonst gehen sie bei einem Neustart
+        # komplett verloren (s. _sichere_tages_akkumulatoren).
+        self._sichere_tages_akkumulatoren()
 
     # ── Heizzyklus auswerten ───────────────────────────────
 
@@ -1716,7 +2272,11 @@ class LearningEngine:
         max_eintraege = 120
         if len(self.data.tages_haushalt) > max_eintraege:
             self.data.tages_haushalt = self.data.tages_haushalt[-max_eintraege:]
-        self._save()
+        # force=True: Tages-Ereignis. Ein nicht-erzwungenes _save() koennte
+        # im 1-s-Koaleszenzfenster nach dem Tageswechsel-Sync des
+        # Tagesakkumulator-Speichers verschluckt werden - die Bilanz
+        # gaenge dann beim Neustart verloren.
+        self._save(force=True)
 
     def _erfasse_stunden_abweichung(self, now: datetime,
                                      forecast_hourly_wh: Dict[int, float],
@@ -1727,11 +2287,14 @@ class LearningEngine:
         seit Anlage existierte, aber nie befuellt wurde - und nutzt damit
         den bis dahin toten Parameter `forecast_hourly_wh`.
 
-        Je Stunde wird ein EWMA ueber
-            actual   = erzeugte Energie dieser Stunde (Wh)
-            forecast = erwartete Energie dieser Stunde (Wh)
-        gebildet. Die Abweichung (actual - forecast) zeigt, OB und WIE
-        stark die Prognose danebenliegt.
+        Je Stunde werden die Intervalle SUMMIERT (Nr. 6):
+            actual   = erzeugte Energie dieser Stunde (Wh, Summe)
+            forecast = erwartete Energie dieser Stunde (Wh, Summe)
+        Die Abweichung (actual - forecast) zeigt, OB und WIE
+        stark die Prognose danebenliegt. Frueher wurde ein EWMA ueber
+        die 10-s-Intervallenergien gebildet - das Verhaeltnis
+        actual/forecast stimmte naeherungsweise, aber der Absolutwert
+        war keine Stundenenergie.
 
         Wichtig: Die Stundenwerte werden pro Kalendertag getrennt
         gesammelt (Schluessel "YYYY-MM-DD-HH"), damit der Vergleich
@@ -1760,11 +2323,12 @@ class LearningEngine:
         schluessel = f"{now.strftime('%Y-%m-%d')}-{stunde:02d}"
         alt = self.data.forecast_hourly_deviations.get(schluessel)
         if alt and alt.get("n"):
-            alpha = self.data.config.surplus_ewma_alpha
-            forecast_wh = (alt.get("forecast", forecast_wh) * (1 - alpha)
-                           + forecast_wh * alpha)
-            actual_wh = (alt.get("actual", actual_wh) * (1 - alpha)
-                         + actual_wh * alpha)
+            # Nr. 6: Summieren statt EWMA. Altbestand (EWMA-Werte ohne
+            # Summenfelder) wird als Basis uebernommen: forecast/actual
+            # als bisherige Summe interpretieren (n-fach zurueckgewichtet
+            # ist nicht moeglich - die Quotienten bleiben brauchbar).
+            forecast_wh = float(alt.get("forecast", forecast_wh)) + forecast_wh
+            actual_wh = float(alt.get("actual", actual_wh)) + actual_wh
             n = int(alt.get("n", 0)) + 1
         else:
             n = 1
@@ -1849,6 +2413,69 @@ class LearningEngine:
             f"{flaeche_qm:.0f}m2) -> Faktor "
             f"{self.data.forecast_ratio:.2f} (n={n})")
 
+    def _kalibriere_speichermodell(self, start, end, start_temps, end_temps):
+        """Online-Kalibrierung des Speichermodells (Nr. 5).
+
+        Simuliert den abgeschlossenen Zyklus mit dem kalibrierten
+        Modell und vergleicht den Mitteltemperatur-Anstieg mit der
+        Messung. Der Quotient (gemessen/simuliert) geht als EWMA in
+        ``speicher_leistung_faktor`` ein (geklammert 0.5..1.8). Der
+        Faktor wird in ``regel_helpers._etappen_heizzeit_h`` auf die
+        Heizleistung angewendet - so lernt das physikalische Modell
+        aus dem Betrieb statt nur die Raten-EWMA.
+        """
+        try:
+            from thermal_modell import Speicher, SpeicherParameter
+        except ImportError:
+            return
+        try:
+            su = float(start_temps.get("unten"))
+            sm = float(start_temps.get("mittig"))
+            so = float(start_temps.get("oben"))
+            eu = float(end_temps.get("unten"))
+            em = float(end_temps.get("mittig"))
+            eo = float(end_temps.get("oben"))
+        except (TypeError, ValueError, AttributeError):
+            return
+        dauer_h = (end - start).total_seconds() / 3600.0
+        if dauer_h <= 0:
+            return
+        # Gemessener (kapazitaetsgewichteter) Anstieg.
+        ist_start = (su * 0.28 + sm * 0.34 + so * 0.38)
+        ist_ende = (eu * 0.28 + em * 0.34 + eo * 0.38)
+        delta_ist = ist_ende - ist_start
+        if delta_ist < 0.5:
+            return
+        parameter = SpeicherParameter.gemessen_oktober_2026()
+        speicher = Speicher(parameter, start_unten=su, start_mitte=sm,
+                            start_oben=so)
+        minuten = 0.0
+        schritt_s = 900.0
+        while minuten < dauer_h * 60.0:
+            speicher.schritt(schritt_s, kompressor_ein=True)
+            minuten += schritt_s / 60.0
+        sim_start = ist_start
+        sim_ende = speicher.mitteltemperatur
+        delta_sim = sim_ende - sim_start
+        if delta_sim <= 0.1:
+            return
+        quotient = delta_ist / delta_sim
+        quotient = max(0.5, min(1.8, quotient))
+        alpha = 0.15
+        alt = float(self.data.speicher_leistung_faktor or 1.0)
+        if int(self.data.speicher_leistung_samples or 0) <= 0:
+            neu = quotient
+        else:
+            neu = alt * (1.0 - alpha) + quotient * alpha
+        neu = max(0.5, min(1.8, neu))
+        self.data.speicher_leistung_faktor = round(neu, 3)
+        self.data.speicher_leistung_samples = int(
+            self.data.speicher_leistung_samples or 0) + 1
+        logging.info(
+            "Speichermodell-Kalibrierung: gemessen %+.1fK, simuliert "
+            "%+.1fK -> Faktor %.3f (n=%d)",
+            delta_ist, delta_sim, neu, self.data.speicher_leistung_samples)
+
     def _finalize_cycle(self, now: datetime, temp_dict: Dict[str, Optional[float]],
                         calcstart_soll_c: Optional[float] = None):
         """Wertet einen abgeschlossenen Heizzyklus aus."""
@@ -1863,14 +2490,22 @@ class LearningEngine:
             self._cycle_start_time = None
             return
 
-        start_unten = self._cycle_start_temps.get("unten")
-        start_unten = 0.0 if start_unten is None else start_unten
-        end_unten = temp_dict.get("unten")
-        end_unten = 0.0 if end_unten is None else end_unten
-        start_mitte = self._cycle_start_temps.get("mittig")
-        start_mitte = 0.0 if start_mitte is None else start_mitte
-        end_mitte = temp_dict.get("mittig")
-        end_mitte = 0.0 if end_mitte is None else end_mitte
+        # Robustifizierung: Fehlende Sensorwerte NICHT als 0.0 C
+        # interpretieren. Ein fehlender Fuehler am Start/Ende ist kein
+        # Messwert - der Zyklus wird protokolliert, zaehlt aber nicht
+        # zur Rate (keine 0-C-Kunstzyklen mit unendlicher Rate).
+        _s_unten = self._cycle_start_temps.get("unten")
+        _e_unten = temp_dict.get("unten")
+        _s_mitte = self._cycle_start_temps.get("mittig")
+        _e_mitte = temp_dict.get("mittig")
+        sensor_ok = all(
+            isinstance(v, (int, float)) and not isinstance(v, bool)
+            for v in (_s_unten, _e_unten, _s_mitte, _e_mitte)
+        )
+        start_unten = float(_s_unten) if sensor_ok else 0.0
+        end_unten = float(_e_unten) if sensor_ok else 0.0
+        start_mitte = float(_s_mitte) if sensor_ok else 0.0
+        end_mitte = float(_e_mitte) if sensor_ok else 0.0
 
         delta_unten = max(0.1, end_unten - start_unten)
         delta_mitte = max(0.1, end_mitte - start_mitte)
@@ -1953,11 +2588,30 @@ class LearningEngine:
             getattr(self.data.config, "heating_rate_min_anstieg_k", 0.5))
         lang_genug = duration_min >= lern_min if lern_min > 0 else True
         gewaermt = anstieg_k >= max(min_anstieg, 0.0)
-        zaehlwert = lang_genug and gewaermt
+        # Robustifizierung: Zapfung WAEHREND des Zyklus schliesst ihn
+        # vom Raten- und Modelllernen aus (der Temperaturverlauf ist
+        # dann kein reiner Heizvorgang mehr).
+        zapfung_waehrend = False
+        try:
+            for _ev in self.data.usage_events:
+                if not _ev.get("plausibel", True):
+                    continue
+                _ts = self._parse_ts(_ev.get("timestamp"))
+                if _ts is not None and start <= _ts <= end:
+                    zapfung_waehrend = True
+                    break
+        except Exception:
+            zapfung_waehrend = False
+        zaehlwert = bool(sensor_ok and lang_genug and gewaermt
+                         and not zapfung_waehrend)
         if not zaehlwert:
             # Zyklus wird weiter protokolliert, zaehlt aber nicht zur Rate.
             new_avg, count = hr.get("avg", 3.0), hr.get("count", 0)
-            if not lang_genug:
+            if not sensor_ok:
+                grund = ", Sensor fehlt (keine Rate aus Kunstwerten)"
+            elif zapfung_waehrend:
+                grund = ", Zapfung waehrend des Zyklus"
+            elif not lang_genug:
                 grund = ", zu kurz fuer die Rate"
             elif anstieg_k <= 0:
                 grund = f", keine Aufwaermung (unten {anstieg_k:+.1f}K)"
@@ -1972,20 +2626,72 @@ class LearningEngine:
                 gekappt = True
             count = hr.get("count", 0) + 1
             if count <= 1:
-                new_avg = rate_fuer_lernen
+                # Robustifizierung: Erster Sample nur gedaempft uebernehmen
+                # (50 % Default + 50 % Messung) statt 100 % Rohwert - ein
+                # einzelner Ausreisser-Zyklus darf die Saisonrate nicht
+                # sofort auf seinen Wert ziehen.
+                new_avg = 0.5 * RATE_DEFAULT_UNTEN_C_H + 0.5 * rate_fuer_lernen
             else:
                 alpha_hr = self.data.config.heating_rate_ewma_alpha
-                new_avg = hr.get("avg", 3.0) * (1.0 - alpha_hr) + rate_fuer_lernen * alpha_hr
+                _alt = float(hr.get("avg", RATE_DEFAULT_UNTEN_C_H) or RATE_DEFAULT_UNTEN_C_H)
+                # Sprungbegrenzung: Zielwert je Zyklus auf +/-20 % des
+                # bisherigen Werts klemmen, bevor die EWMA ihn mittelt.
+                _ziel = max(_alt * 0.8, min(_alt * 1.2, rate_fuer_lernen))
+                new_avg = _alt * (1.0 - alpha_hr) + _ziel * alpha_hr
             if gekappt:
                 logging.info(
                     "Heizrate auf %.1f C/h gekappt (Zyklus meldete %.1f C/h) - "
                     "lokaler Knoten, nicht der ganze Speicher",
                     rate_max, rate_unten,
                 )
+        _alt_hr = self.data.heat_rates.get(season, {}) or {}
         self.data.heat_rates[season] = {
             "avg": round(new_avg, 3),
             "count": count,
+            # Nr. 5: Mitten-Felder des Vorzyklus erhalten (werden unten
+            # ggf. fortgeschrieben) - sonst gehen sie bei jedem Zyklus
+            # verloren und count_mitte zaehlt immer neu ab 1.
+            **{k: _alt_hr[k] for k in ("avg_mitte", "count_mitte")
+               if k in _alt_hr},
         }
+        # Nr. 5: Mitten-Rate getrennt lernen (statt starr avg*0.67).
+        # Gleiche Gate-Regeln (lang genug + Anstieg), eigener EWMA.
+        # WICHTIG: Aus dem AKTUELLEN Dict lesen (mit avg_mitte aus dem
+        # letzten Zyklus), nicht aus dem gerade frisch geschriebenen
+        # Basis-Dict - sonst zaehlt count_mitte jeden Zyklus neu ab 1.
+        try:
+            hr_m = dict(self.data.heat_rates.get(season, {}) or {})
+            anstieg_mitte_k = end_mitte - start_mitte
+            if lang_genug and anstieg_mitte_k >= max(min_anstieg, 0.0) \
+                    and rate_gesamt > 0:
+                rate_m = rate_gesamt
+                if rate_max > 0 and rate_m > rate_max:
+                    rate_m = rate_max
+                cnt_m = int(hr_m.get("count_mitte", 0) or 0) + 1
+                avg_m_alt = hr_m.get("avg_mitte")
+                if cnt_m <= 1 or not isinstance(avg_m_alt, (int, float)):
+                    # Wie unten-Rate: erster Sample gedaempft uebernehmen.
+                    avg_m_neu = 0.5 * RATE_DEFAULT_GESAMT_C_H + 0.5 * rate_m
+                else:
+                    _a = self.data.config.heating_rate_ewma_alpha
+                    _alt_m = float(avg_m_alt)
+                    _ziel_m = max(_alt_m * 0.8, min(_alt_m * 1.2, rate_m))
+                    avg_m_neu = _alt_m * (1.0 - _a) + _ziel_m * _a
+                hr_m["avg_mitte"] = round(avg_m_neu, 3)
+                hr_m["count_mitte"] = cnt_m
+                self.data.heat_rates[season] = hr_m
+        except Exception:  # Lernen darf den Zyklus nie brechen.
+            pass
+        # Nr. 5: Online-Kalibrierung des Speichermodells (Skalierungs-
+        # faktor auf die Heizleistung) aus dem Vorhersagefehler.
+        # Nur bei zaehlwert-Zyklen mit allen drei Fuehlern; der Faktor
+        # wird von _etappen_heizzeit_h (regel_helpers) angewendet.
+        try:
+            if zaehlwert:
+                self._kalibriere_speichermodell(
+                    start, end, self._cycle_start_temps or {}, temp_dict)
+        except Exception:
+            pass
 
         self._save(force=True)
         logging.info(
@@ -2347,6 +3053,32 @@ class LearningEngine:
                 or alter_min >= float(cfg.usage_event_fenster_max_min)):
             self._finalisiere_usage(now)
 
+    def _aktualisiere_zapfmenge_peak(self) -> None:
+        """Zapf-Peak als Perzentil der letzten Zapfungen (Prio-1-Fix).
+
+        Frueher war der Peak das Maximum ueber die GESAMTE Historie und
+        wuchs nie zurueck: Ein einzelnes extremes Ereignis (Baden +
+        Sensorartefakt) erhoehte die Vorhaltung fuer immer. Jetzt wird
+        das ``ZAPFMENGE_PEAK_PERZENTIL``-Perzentil (0,90) der letzten
+        ``ZAPFMENGE_PEAK_FENSTER`` plausiblen Zapfungen mit bekannter
+        Menge genommen - der schlimmste Fall bleibt abgedeckt, ein
+        einzelner Ausreisser faellt mit der Zeit heraus.
+        """
+        mengen = [
+            float(e.get("zapfmenge_l", 0.0) or 0.0)
+            for e in self.data.usage_events
+            if e.get("plausibel", True)
+            and isinstance(e.get("zapfmenge_l"), (int, float))
+            and not isinstance(e.get("zapfmenge_l"), bool)
+            and float(e.get("zapfmenge_l", 0.0) or 0.0) > 0.0
+        ]
+        if not mengen:
+            return
+        mengen = sorted(mengen[-ZAPFMENGE_PEAK_FENSTER:])
+        idx = int(ZAPFMENGE_PEAK_PERZENTIL * (len(mengen) - 1) + 0.5)
+        idx = max(0, min(len(mengen) - 1, idx))
+        self.data.learned_zapfmenge_peak_l = round(mengen[idx], 1)
+
     def _finalisiere_usage(self, now):
         """Legt den verfolgten Vorgang als Ereignis ab und lernt die Zielzeit.
 
@@ -2401,7 +3133,26 @@ class LearningEngine:
             if abfall_unten > 0:
                 # Waermekapazitaet des Speichers: 1,163 Wh/(l*K)
                 waerme_wh = abfall_unten * vol_l * 1.163 * 0.5
-                zapfmenge_l = round(waerme_wh / (1.163 * 45.0), 1)
+                # Prio-1-Fix: Echte Spreizung statt fester 45 K. Das
+                # entnommene Wasser verlaesst den Speicher mit der
+                # OBEREN Temperatur (Zapfaustritt), das Kaltwasser
+                # kommt mit ~10 C zurueck. Bei 42 C Speicher sind das
+                # 32 K statt 45 K - die Menge wurde bisher um ~30 %
+                # unterschaetzt. Plausibilitaetsband 10..55 K, sonst
+                # Fallback auf 45 K (Altverhalten).
+                t_oben_vor = pend["before"].get("oben")
+                t_oben_vor_f = (
+                    float(t_oben_vor)
+                    if isinstance(t_oben_vor, (int, float))
+                    and not isinstance(t_oben_vor, bool)
+                    else None
+                )
+                delta_t = 45.0
+                if t_oben_vor_f is not None:
+                    kandidat = t_oben_vor_f - 10.0
+                    if 10.0 <= kandidat <= 55.0:
+                        delta_t = kandidat
+                zapfmenge_l = round(waerme_wh / (1.163 * delta_t), 1)
 
         event = UsageEvent(
             timestamp=pend["start"].isoformat(),
@@ -2423,6 +3174,9 @@ class LearningEngine:
         self._last_usage_event_time = now
         if len(self.data.usage_events) > cfg.max_usage_events:
             self.data.usage_events = self.data.usage_events[-cfg.max_usage_events:]
+        # Prio-1-Fix: Peak aus den letzten Ereignissen neu berechnen
+        # (Perzentil statt monotonem Maximum, s. _aktualisiere_...).
+        self._aktualisiere_zapfmenge_peak()
 
         uhrzeit = pend["start"].strftime("%H:%M")
         dauer_min = (now - pend["start"]).total_seconds() / 60.0
@@ -2439,14 +3193,31 @@ class LearningEngine:
             self._save()
             return
 
-        # Nur erste Zapfung(en) pro Tageshaelfte beruecksichtigen
-        ist_morgen = now.hour < 12
+        # Nr. 7: Bänder statt Tageshälften. Eine 13-Uhr-Zapfung darf die
+        # Abend-Zielzeit nicht Richtung Mittag ziehen (die Fenster-Getter
+        # trennen schon 5-12 und 16-24). Mittags-Zapfungen werden nur
+        # protokolliert und lernen keine Zielzeit.
+        start_std = pend["start"].hour
+        if 5 <= start_std < 12:
+            band = "morgen"
+        elif 16 <= start_std < 24:
+            band = "abend"
+        else:
+            band = None
+        if band is None:
+            logging.info(
+                f"Learning: Zapfung {uhrzeit} im Mittagsband "
+                f"({start_std} Uhr) nur protokolliert -> keine Zielzeit")
+            self._save()
+            return
+        ist_morgen = band == "morgen"
         today_str = now.strftime("%Y-%m-%d")
         today_events = [
             e for e in self.data.usage_events
             if e["timestamp"].startswith(today_str)
             and (ts := self._parse_ts(e["timestamp"])) is not None
-            and (ts.hour < 12) == ist_morgen
+            and ((5 <= ts.hour < 12) if ist_morgen
+                 else (16 <= ts.hour < 24))
             and e.get("plausibel", True)
         ]
         if len(today_events) <= cfg.max_usage_per_half_day:
@@ -2460,6 +3231,21 @@ class LearningEngine:
                 new_target = hour_f if count <= 1 else alt * (1.0 - alpha_t) + hour_f * alpha_t
                 self.data.learned_morning_target_hour = round(new_target, 2)
                 self.data.morning_target_hour_samples = count
+                # Tagtyp-getrennt (werk/we) mitlernen, wie beim Abend.
+                if pend["start"].weekday() >= 5:
+                    _c = self.data.morning_target_hour_samples_we + 1
+                    _a = (hour_f if _c <= 1 else
+                          self.data.learned_morning_target_hour_we * (1.0 - alpha_t)
+                          + hour_f * alpha_t)
+                    self.data.learned_morning_target_hour_we = round(_a, 2)
+                    self.data.morning_target_hour_samples_we = _c
+                else:
+                    _c = self.data.morning_target_hour_samples_werk + 1
+                    _a = (hour_f if _c <= 1 else
+                          self.data.learned_morning_target_hour_werk * (1.0 - alpha_t)
+                          + hour_f * alpha_t)
+                    self.data.learned_morning_target_hour_werk = round(_a, 2)
+                    self.data.morning_target_hour_samples_werk = _c
             else:
                 count = self.data.target_hour_samples + 1
                 alt = self.data.learned_target_hour
@@ -2467,6 +3253,21 @@ class LearningEngine:
                 new_target = hour_f if count <= 1 else alt * (1.0 - alpha_t) + hour_f * alpha_t
                 self.data.learned_target_hour = round(new_target, 2)
                 self.data.target_hour_samples = count
+                # Nr. 7: Tagtyp-getrennt (werk/we) mitlernen.
+                if pend["start"].weekday() >= 5:
+                    _c = self.data.target_hour_samples_we + 1
+                    _a = (hour_f if _c <= 1 else
+                          self.data.learned_target_hour_we * (1.0 - alpha_t)
+                          + hour_f * alpha_t)
+                    self.data.learned_target_hour_we = round(_a, 2)
+                    self.data.target_hour_samples_we = _c
+                else:
+                    _c = self.data.target_hour_samples_werk + 1
+                    _a = (hour_f if _c <= 1 else
+                          self.data.learned_target_hour_werk * (1.0 - alpha_t)
+                          + hour_f * alpha_t)
+                    self.data.learned_target_hour_werk = round(_a, 2)
+                    self.data.target_hour_samples_werk = _c
             # BUGFIX (22.10.2026): Zapfungsmenge MITlernen. Aus ihr
             # berechnet der CalcStart die Vorhaltung, damit "unten" nach
             # der Zapfung warm bleibt. Ohne die Menge war das nicht
@@ -2499,11 +3300,9 @@ class LearningEngine:
                 self.data.learned_zapfmenge_je_wochentag[_wd] = round(
                     _neu_wd, 1)
                 self.data.zapfmenge_samples_je_wochentag[_wd] = _count_wd
-                # Der Peak wird NICHT verstimmt - er ist der schlimmste
-                # Fall (Duschen am Wochenende) und fuer die Vorhaltung
-                # maßgeblich.
-                if zapfmenge_l > self.data.learned_zapfmenge_peak_l:
-                    self.data.learned_zapfmenge_peak_l = round(zapfmenge_l, 1)
+                # Der Peak wird oben in _aktualisiere_zapfmenge_peak()
+                # als Perzentil ueber die letzten Zapfungen berechnet
+                # (Prio-1-Fix: frueher monotones Maximum, das nie sank).
             self._save()
             logging.info(
                 f"Learning: Zapfung {uhrzeit} "

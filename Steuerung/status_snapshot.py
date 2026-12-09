@@ -52,6 +52,8 @@ def _learning_summary(source):
             # Start-Korrektur (adaptiv/EWMA) je Tagtyp+Etappe - fuer die WebApp.
             "start_korrektur_min",
             "lernstand",
+            # Erweiterte Lern-Diagnose (Alter, Residuen, Faktor-Saettigung).
+            "lernstand_drift",
         )
         if key in info
     }

@@ -150,7 +150,8 @@ class TestHeizzyklen:
         assert engine.get_learned_heating_rate(10) == pytest.approx(14.2)
 
     def test_saison_bestimmt_die_rate(self, engine):
-        for monat, saison in [(1, "winter"), (4, "transition"), (7, "summer")]:
+        # Robustifizierung: Fruehling/Herbst getrennt statt "transition".
+        for monat, saison in [(1, "winter"), (4, "fruehling"), (7, "summer")]:
             e = LearningEngine(data_path=engine.data_path)
             start = datetime(2026, monat, 10, 8, 0)
             e.update(start, {"unten": 40.0, "mittig": 41.0, "oben": 45.0}, True)
@@ -537,3 +538,66 @@ class TestUpdateSignature:
         # Validierung: Die Methode muss erfolgreich ohne TypeError ausgeführt werden
         info = engine.get_info()
         assert info["total_cycles"] >= 0  # Sollte mindestens initialisiert sein
+        # Validierung: Die Methode muss erfolgreich ohne TypeError ausgeführt werden
+        info = engine.get_info()
+        assert info["total_cycles"] >= 0  # Sollte mindestens initialisiert sein
+
+
+# ── Nr. 5 (12/2026): Mitten-Rate + Modell-Kalibrierung ────────────────────
+
+def _heizzyklus_nr5(engine, start, unten_vor, mitte_vor, oben_vor,
+                    unten_nach, mitte_nach, oben_nach, minuten=60):
+    """Ein Heizzyklus (>=30 min, damit er fuer die Rate zaehlt)."""
+    engine.update(start, {"unten": unten_vor, "mittig": mitte_vor,
+                          "oben": oben_vor}, True)
+    engine.update(start + timedelta(minutes=minuten),
+                  {"unten": unten_nach, "mittig": mitte_nach,
+                   "oben": oben_nach}, False)
+
+
+class TestNr5MittenRate:
+    def test_mitte_wird_getrennt_gelernt(self, tmp_path):
+        eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+        # 3 Zyklen: unten +6 K/h, mitte +3 K/h (je 60 min).
+        for d in range(3):
+            _heizzyklus_nr5(
+                eng, datetime(2026, 10, 15, 10, 0) + timedelta(days=d),
+                36.0, 38.0, 42.0, 42.0, 41.0, 43.0)
+        hr = eng.data.heat_rates["herbst"]  # Oktober = Herbst (getrennt)
+        assert hr.get("count_mitte", 0) >= 3
+        assert hr.get("avg_mitte") == pytest.approx(3.0, abs=0.6)
+        # Getter "gesamt" nutzt die gelernte Mitten-Rate (nicht avg*0.67=4.0).
+        assert eng.get_learned_heating_rate(10, "gesamt") == pytest.approx(
+            hr["avg_mitte"], abs=0.01)
+
+    def test_fallback_ohne_mitte_samples(self, tmp_path):
+        eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+        eng.data.heat_rates["transition"] = {"avg": 6.0, "count": 10}
+        # Keine avg_mitte -> alter Faktor 0.67 (6.0*0.67=4.02).
+        assert eng.get_learned_heating_rate(10, "gesamt") == pytest.approx(
+            4.02, abs=0.01)
+
+
+class TestNr5ModellFaktor:
+    def test_faktor_wird_aus_zyklus_gelernt(self, tmp_path):
+        eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+        _heizzyklus_nr5(
+            eng, datetime(2026, 10, 15, 10, 0),
+            36.0, 38.0, 42.0, 42.0, 41.0, 43.0)
+        assert eng.data.speicher_leistung_samples >= 1
+        assert 0.5 <= eng.data.speicher_leistung_faktor <= 1.8
+
+    def test_faktor_verkuerzt_die_heizzeit(self, tmp_path):
+        """Hoeherer Leistungsfaktor -> kuerzere simulierte Heizzeit."""
+        from json_config import CalcEtappeConfig
+        import regel_helpers as rh
+        rh._ETAPPEN_CACHE.clear()
+        etappe = CalcEtappeConfig(name="Abend", ziel_uhr=18.0,
+                                  solltemperatur_c=42.0,
+                                  temperaturfuehler="unten", puffer_h=0.5)
+        temps = {"unten": 30.0, "mittig": 35.0, "oben": 40.0}
+        h1 = rh._etappen_heizzeit_h(temps, etappe, leistung_faktor=1.0)
+        h18 = rh._etappen_heizzeit_h(temps, etappe, leistung_faktor=1.8)
+        assert h1 is not None and h18 is not None
+        assert h18[0] < h1[0], (h1, h18)
+

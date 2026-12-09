@@ -17,7 +17,9 @@ def test_forecast_ratio_oben_geclampt(tmp_path):
     e = _engine(tmp_path)
     e.data.forecast_ratio = 5.0
     e.data.forecast_ratio_samples = 3
-    assert e.get_forecast_ratio() == le.FORECAST_RATIO_MAX
+    # Konsistenz: Getter klemmt auf die Config-Grenze (2.0), nicht mehr
+    # auf die alte Modulkonstante 3.0.
+    assert e.get_forecast_ratio() == e.data.config.forecast_ratio_max
 
 
 def test_forecast_ratio_unten_geclampt(tmp_path):

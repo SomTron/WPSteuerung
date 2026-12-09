@@ -56,9 +56,9 @@ class TestSurplusProfilTagesTrennung:
             for k in range(6):
                 _schritt(eng, tag1 + timedelta(hours=h, minutes=10 * k),
                          hausverbrauch=w, stundenprofil=True)
-        profil = eng.get_surplus_profile()
-        assert profil is not None
-        assert profil[8] == pytest.approx(900.0, abs=1.0)
+        # Nr. 6: Ein Tag allein gibt das Profil noch nicht frei
+        # (frueher: nach 5 Ticks/50 s "brauchbar").
+        assert eng.get_surplus_profile() is None
 
         # Zweiter Tag mit 0 W in denselben Stunden
         tag2 = datetime(2026, 10, 6, 0, 0)
@@ -66,17 +66,21 @@ class TestSurplusProfilTagesTrennung:
             for k in range(6):
                 _schritt(eng, tag2 + timedelta(hours=h, minutes=10 * k),
                          hausverbrauch=0.0, stundenprofil=True)
+        # Immer noch zu wenige Tage (<3) -> kein Profil.
+        assert eng.get_surplus_profile() is None
+
+        # Dritter Tag (wieder 900 W) -> Freigabe; der Wert ist das
+        # gleichgewichtete Mittel der Tageswerte (900+0+900)/3 = 600 W,
+        # NICHT der alte EWMA-Mischwert (frueher 545,7 W nach zwei Tagen).
+        tag3 = datetime(2026, 10, 7, 0, 0)
+        for h, w in stunden.items():
+            for k in range(6):
+                _schritt(eng, tag3 + timedelta(hours=h, minutes=10 * k),
+                         hausverbrauch=w, stundenprofil=True)
         profil = eng.get_surplus_profile()
         assert profil is not None
-        # Der Wert darf NICHT der Mischwert aus beiden Tagen sein
-        # (vor dem Fix: 545,7 W statt 900 W)
-        # Vor dem Fix war das ein EWMA-Mischwert aus beiden Tagen
-        # (gemessen: 545,7 W) - der neuere Tag wog staerker, und der
-        # Wert war damit kein Tageswert mehr. Jetzt ist es der
-        # gleichgewichtete Mittelwert der vollstaendigen Tage:
-        # (900 + 0) / 2 = 450 W.
-        assert profil[8] == pytest.approx(450.0, abs=1.0), (
-            f"Stunde 8: {profil[8]} statt 450 - die Tageswerte werden "
+        assert profil[8] == pytest.approx(600.0, abs=1.0), (
+            f"Stunde 8: {profil[8]} statt 600 - die Tageswerte werden "
             f"falsch gewichtet")
 
     def test_profil_ist_je_stunde_korrekt(self, tmp_path):
@@ -389,6 +393,43 @@ class TestWochentagsUndSaisonTrennung:
         assert saison_von_datum("2026-10-21") == "herbst"
         assert saison_von_datum(datetime(2026, 7, 15)) == "sommer"
         assert saison_von_datum("kaputt") == "unbekannt"
+
+
+class TestStundenprofilTagesmittel:
+    """Nr. 6: Freigabe an Tagen statt an Ticks; Tagesmittel aus Summen."""
+
+    def test_ein_tag_allein_reicht_nicht(self, tmp_path):
+        eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+        tag = datetime(2026, 10, 5, 0, 0)
+        for h in range(6, 18):
+            for k in range(6):
+                _schritt(eng, tag + timedelta(hours=h, minutes=10 * k),
+                         hausverbrauch=900.0, stundenprofil=True)
+        # Frueher: nach 5 Ticks (50 s) "brauchbar". Jetzt: <3 Tage -> None.
+        assert eng.get_surplus_profile() is None
+
+    def test_zwei_tage_reichen_noch_nicht(self, tmp_path):
+        eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+        for d in range(2):
+            tag = datetime(2026, 10, 5, 0, 0) + timedelta(days=d)
+            for h in range(6, 18):
+                for k in range(6):
+                    _schritt(eng, tag + timedelta(hours=h, minutes=10 * k),
+                             hausverbrauch=900.0, stundenprofil=True)
+        assert eng.get_surplus_profile() is None
+
+    def test_drei_tage_geben_das_genaue_tagesmittel(self, tmp_path):
+        eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+        # Tag 1: 900 W, Tag 2: 0 W, Tag 3: 600 W -> Mittel 500 W.
+        for d, wert in enumerate((900.0, 0.0, 600.0)):
+            tag = datetime(2026, 10, 5, 0, 0) + timedelta(days=d)
+            for h in range(6, 18):
+                for k in range(6):
+                    _schritt(eng, tag + timedelta(hours=h, minutes=10 * k),
+                             hausverbrauch=wert, stundenprofil=True)
+        profil = eng.get_surplus_profile()
+        assert profil is not None
+        assert profil[8] == pytest.approx(500.0, abs=1.0)
 
 
 class TestPvFensterUeberschuss:

@@ -255,6 +255,145 @@ class TestCalcStartVerdrahtung:
         assert d.get("start_korrektur_min") == pytest.approx(20.0)
 
 
+class TestEtappenKorrekturEinrechnung:
+    """Nr. 8: Die Start-Korrektur steckt im Etappenplan (Anzeige =
+    Entscheidung) und wird nicht doppelt addiert."""
+
+    def _start_mit_etappen(self, korrektur_min):
+        from json_config import CalcEtappeConfig
+        cfg = CalculatedStartConfig(
+            aktiv=True, solltemperatur_c=42.0, target_uhr=17, tmax_c=48.0,
+            etappen=[CalcEtappeConfig(
+                name="Abend", ziel_uhr=18.0, solltemperatur_c=42.0,
+                temperaturfuehler="unten", puffer_h=0.5)],
+        )
+        return evaluate_calculated_start(
+            calc_cfg=cfg,
+            temp_dict={"unten": 30.0, "mittig": 35.0, "oben": 40.0},
+            now_hour=10, now_minute=0,
+            nachtsperre_start=19, nachtsperre_ende=8,
+            forecast_wh_qm=2000.0,
+            learned_heating_rate_unten=3.0,
+            learned_heating_rate_gesamt=2.0,
+            learned_target_hour=17.0,
+            feedin_watt=0.0, soc=50.0, fc_ratio=1.0,
+            surplus_profile=None,
+            pv_acpower=0.0, battery_power=0.0, solar_stale=False,
+            start_korrektur_min=korrektur_min,
+        )
+
+    def test_puffer_enthaelt_die_korrektur(self):
+        r0 = self._start_mit_etappen(0.0)
+        r45 = self._start_mit_etappen(45.0)
+        e0 = r0.regel_dict["etappen"][0]
+        e45 = r45.regel_dict["etappen"][0]
+        # +45 min Korrektur = 0,75 h weniger Puffer, gleicher Heizbedarf.
+        assert abs((e0["puffer_h"] - e45["puffer_h"]) - 0.75) < 0.01, (
+            e0, e45)
+        assert e45["hours_needed"] == pytest.approx(e0["hours_needed"])
+        assert e45["start_korrektur_min"] == pytest.approx(45.0)
+
+    def test_startzeiten_wandern_mit_der_korrektur(self):
+        r0 = self._start_mit_etappen(0.0)
+        r45 = self._start_mit_etappen(45.0)
+        e0 = r0.regel_dict["etappen"][0]
+        e45 = r45.regel_dict["etappen"][0]
+        assert abs((e0["start_uhr"] - e45["start_uhr"]) - 0.75) < 0.01, (
+            e0, e45)
+        assert abs((e0["spaetester_start_uhr"]
+                    - e45["spaetester_start_uhr"]) - 0.75) < 0.01, (e0, e45)
+
+    def test_keine_doppelzaehlung_im_bedarf(self):
+        """regel_dict.hours_needed = Etappen-Bedarf + Korrektur (einmal)."""
+        r0 = self._start_mit_etappen(0.0)
+        r45 = self._start_mit_etappen(45.0)
+        bedarf = r45.regel_dict["hours_needed"] - r0.regel_dict["hours_needed"]
+        assert abs(bedarf - 0.75) < 0.01, (
+            f"Bedarf waechst um {bedarf} h statt 0.75 h (Doppelzaehlung?)")
+
+    def test_negativer_puffer_entspricht_zu_spaet(self):
+        """Anzeige = Entscheidung: knapper Puffer => ZU SPAET."""
+        from json_config import CalcEtappeConfig
+        cfg = CalculatedStartConfig(
+            aktiv=True, solltemperatur_c=42.0, target_uhr=17, tmax_c=48.0,
+            etappen=[CalcEtappeConfig(
+                name="Abend", ziel_uhr=12.0, solltemperatur_c=42.0,
+                temperaturfuehler="unten", puffer_h=0.5)],
+        )
+        r_ohne = evaluate_calculated_start(
+            calc_cfg=cfg,
+            temp_dict={"unten": 30.0, "mittig": 35.0, "oben": 40.0},
+            now_hour=10, now_minute=0,
+            nachtsperre_start=19, nachtsperre_ende=8,
+            forecast_wh_qm=2000.0,
+            learned_heating_rate_unten=3.0,
+            learned_heating_rate_gesamt=2.0,
+            learned_target_hour=17.0,
+            feedin_watt=0.0, soc=50.0, fc_ratio=1.0,
+            surplus_profile=None,
+            pv_acpower=0.0, battery_power=0.0, solar_stale=False,
+            start_korrektur_min=0.0,
+        )
+        r = evaluate_calculated_start(
+            calc_cfg=cfg,
+            temp_dict={"unten": 30.0, "mittig": 35.0, "oben": 40.0},
+            now_hour=10, now_minute=0,
+            nachtsperre_start=19, nachtsperre_ende=8,
+            forecast_wh_qm=2000.0,
+            learned_heating_rate_unten=3.0,
+            learned_heating_rate_gesamt=2.0,
+            learned_target_hour=17.0,
+            feedin_watt=0.0, soc=50.0, fc_ratio=1.0,
+            surplus_profile=None,
+            pv_acpower=0.0, battery_power=0.0, solar_stale=False,
+            start_korrektur_min=45.0,
+        )
+        etappe = r.regel_dict["etappen"][0]
+        etappe_ohne = r_ohne.regel_dict["etappen"][0]
+        # Anzeige und Entscheidung dieselbe Rechnung: Ohne Korrektur
+        # laege der Puffer noch bei -0.25 h... mit +45 min Korrektur
+        # waere er -1.0 h - in beiden Faellen ist die Zeit abgelaufen,
+        # aber die ANZEIGE (puffer_h) zeigt jetzt denselben Wert wie
+        # die Entscheidung beruecksichtigt, statt 0.75 h zu optimistisch.
+        assert etappe_ohne["puffer_h"] == pytest.approx(-0.25, abs=0.01), etappe_ohne
+        assert etappe["puffer_h"] == pytest.approx(-1.0, abs=0.01), etappe
+        assert abs((etappe_ohne["puffer_h"] - etappe["puffer_h"]) - 0.75) < 0.01
+        assert "ZU SPAET" in r.grund, r.grund
+
+
+class TestKorrekturAlterung:
+    """Nr. 8: Reset auch lesend + Age-Decay im Getter."""
+
+    def test_reset_lesend_nach_saisonwechsel(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.start_korrektur = {
+            "werk": {"Mittag": 20.0, "Abend": 20.0},
+            "we": {"Mittag": 10.0, "Abend": 10.0},
+        }
+        eng.data.start_korrektur_last = "2026-09-15T18:00:00"
+        eng.data.start_korrektur_season = "transition"
+        # Mit explizitem now (Dezember) loest der Getter den Saison-Reset aus.
+        from datetime import datetime as _dt
+        wert = eng.get_start_korrektur_min(0, "Abend", now=_dt(2026, 12, 7, 10, 0))
+        assert wert == pytest.approx(0.0)
+        assert eng.data.start_korrektur["werk"]["Abend"] == 0.0
+
+    def test_age_decay_zerfaellt(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.start_korrektur = {
+            "werk": {"Mittag": 0.0, "Abend": 40.0},
+            "we": {"Mittag": 0.0, "Abend": 0.0},
+        }
+        # Letzter Zyklus + Saison passend zum Messzeitpunkt (kein Reset),
+        # Alter 30 Tage -> Halbwertszeit: 40 -> 20.
+        eng.data.start_korrektur_last = "2026-11-07T18:00:00"
+        eng.data.start_korrektur_season = "winter"
+        from datetime import datetime as _dt
+        wert = eng.get_start_korrektur_min(
+            0, "Abend", now=_dt(2026, 12, 7, 18, 0))
+        assert wert == pytest.approx(20.0, abs=1.0), wert
+
+
 class TestSchemaMigration:
     """Schema-Migration der Start-Korrektur (Lücke 2) - jetzt Etappen-Form."""
 

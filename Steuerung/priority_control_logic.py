@@ -692,6 +692,8 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         recent_usage_events,
         start_korrektur_mittag,
         start_korrektur_abend,
+        speicher_leistung_faktor,
+        boiler_max_fuehler,
     ) = _hole_gelernte_werte(
         state, learning_engine, temp_dict, effektive_config, pv_leistung,
         forecast_today_wh, hourly_forecast_watt, pv_flaeche, now_local,
@@ -768,6 +770,8 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         zapfmenge_l=gelernte_zapfmenge_l,
         start_korrektur_mittag=start_korrektur_mittag,
         start_korrektur_abend=start_korrektur_abend,
+        speicher_leistung_faktor=speicher_leistung_faktor,
+        boiler_max_fuehler=boiler_max_fuehler,
         fc_ratio=fc_ratio,
         surplus_profile=surplus_profil,
         recent_usage_events=recent_usage_events,

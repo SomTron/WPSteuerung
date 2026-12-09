@@ -157,6 +157,8 @@ class RuleContext:
     lauf_start_regel: Optional[str] = None
     start_korrektur_mittag: float = 0.0
     start_korrektur_abend: float = 0.0
+    speicher_leistung_faktor: float = 1.0
+    boiler_max_fuehler: str = "unten"
 
 
 #: Feldreihenfolge fuer den positionalen Rueckwaerts-Wrapper.
@@ -173,7 +175,7 @@ _CTX_FIELD_ORDER = (
     "pv_fenster_stunde", "pv_fenster_aktiv", "pv_quelle_erlaubt",
     "pv_fenster_reserve_h", "forecast_hourly_wh", "zapf_vorhaltung_k",
     "zapfmenge_l", "lauf_start_regel", "start_korrektur_mittag",
-    "start_korrektur_abend",
+    "start_korrektur_abend", "speicher_leistung_faktor", "boiler_max_fuehler",
 )
 
 
@@ -258,6 +260,8 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     lauf_start_regel = ctx.lauf_start_regel
     start_korrektur_mittag = ctx.start_korrektur_mittag
     start_korrektur_abend = ctx.start_korrektur_abend
+    speicher_leistung_faktor = ctx.speicher_leistung_faktor
+    boiler_max_fuehler = ctx.boiler_max_fuehler
     if now is None:
         now = datetime.now()
 
@@ -555,6 +559,10 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             now_month=now.month,
             # Netz-Fallback jetzt je Etappe statt global ab 0 Uhr.
             netz_fallback_ab_uhr_override=_cs_netzfallback_stunde,
+            # Nr. 5: online-gelernter Leistungsfaktor des Speichermodells.
+            speicher_leistung_faktor=speicher_leistung_faktor,
+            # Produktiver Boiler-Max-Referenzfuehler.
+            boiler_max_fuehler=boiler_max_fuehler,
         )
         ergebnisse.append(ergebnis)
 

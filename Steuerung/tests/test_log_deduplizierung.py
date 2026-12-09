@@ -123,8 +123,9 @@ def test_debug_once_unterschiedliche_keys_teilen_keinen_merkspeicher(sammler):
 def test_die_regelungslogik_bleibt_unveraendert(sammler):
     """Die Korrektur der Heizzeit wird weiterhin JEDEM Lauf angewandt.
 
-    Der Fix darf nur das Schreiben beeinflussen, nicht die Berechnung:
-    die 0.25h muessen bei jedem Lauf abgezogen werden.
+    Der Fix darf nur das Schreiben beeinflussen, nicht die Berechnung.
+    Prio 3: Die Semantik ist korrigiert - eine frische Zapfung
+    verlagert den Start VOR (Zusatzbedarf), statt den Bedarf zu senken.
     """
     cfg = CalculatedStartConfig(solltemperatur_c=42.0, target_uhr=17)
 
@@ -136,8 +137,9 @@ def test_die_regelungslogik_bleibt_unveraendert(sammler):
         cfg, {"oben": 56.1, "mittig": 43.0, "unten": 23.0, "verd": 20.6},
         14, 46, forecast_wh_qm=None, recent_usage_events=[EREIGNIS],
     )
-    # 0.5K Drop -> 0.25h Korrektur; der Bedarf muss also kleiner sein.
+    # 0.5K Drop -> 0.25K Vorverlagerung; der Bedarf muss also groesser
+    # sein (frueherer Start), nicht kleiner.
     a = ohne.regel_dict["hours_needed"]
     b = mit.regel_dict["hours_needed"]
-    assert b < a, f"Zapfungskorrektur wirkte nicht: {b} !< {a}"
-    assert abs((a - b) - 0.25 / 3.0) < 0.01  # drop/2 / heizrate_unten
+    assert b > a, f"Zapfungskorrektur wirkte nicht: {b} !> {a}"
+    assert abs((b - a) - 0.25 / 3.0) < 0.01  # drop/2 / heizrate_unten

@@ -17,6 +17,12 @@ class SensorManager:
         self.base_dir = base_dir
         self.last_sensor_readings: Dict[str, Tuple[datetime, float]] = {}
         self.sensor_read_interval = timedelta(seconds=5)
+        # Sensorfilter (12/2026): Median der letzten 3 Rohlesungen je
+        # Sensor. Ein einzelner Glitch (falsche aber plausible Temperatur)
+        # wird damit unterdrueckt, bevor er Regelung/Lernen erreicht.
+        # Echte Spruenge (Zapfung) brauchen drei Samples - bei 10-s-Takt
+        # ~20-30 s Verzoegerung, fuer Lernentscheidungen unkritisch.
+        self._rohmessungen: Dict[str, list] = {}
         # Fehlerzähler je Sensor (Degradations-Trend). Ein zufälliger Lesefehler
         # kann passieren; eine steigende Rate deutet auf alternde Verkabelung
         # oder einen defekten Sensor hin (Empfehlung "Sensor-Degradation tracken").
@@ -32,7 +38,22 @@ class SensorManager:
     def reset_cache(self) -> None:
         """Leert den Temperatur-Cache."""
         self.last_sensor_readings.clear()
+        self._rohmessungen.clear()
         logging.debug("Sensor-Cache geleert")
+
+    def _mediane(self, sensor_id: str, rohwert: float) -> float:
+        """Median-of-3 ueber die letzten Rohlesungen eines Sensors.
+
+        Unterdrueckt einzelne Glitches; bei weniger als 3 Werten wird
+        der aktuelle Wert durchgereicht (Startphase).
+        """
+        historie = self._rohmessungen.setdefault(sensor_id, [])
+        historie.append(float(rohwert))
+        del historie[:-3]
+        if len(historie) < 3:
+            return float(rohwert)
+        sortiert = sorted(historie)
+        return float(sortiert[1])
 
     def _track_sensor_error(self, sensor_id: str) -> None:
         """Erhoeht den Fehlerzaehler und warnt auf logarithmischen Schwellen.
@@ -120,8 +141,13 @@ class SensorManager:
                     await asyncio.sleep(0.2)
         
         if temp is not None:
-             self.last_sensor_readings[sensor_id] = (now, temp)
-        
+            # Sensorfilter: Median-of-3 statt Rohwert in Cache/State.
+            try:
+                temp = self._mediane(sensor_id, float(temp))
+            except (TypeError, ValueError):
+                pass
+            self.last_sensor_readings[sensor_id] = (now, temp)
+
         return temp
 
     async def get_all_temperatures(self) -> Dict[str, Optional[float]]:

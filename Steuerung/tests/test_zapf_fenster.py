@@ -207,3 +207,62 @@ async def test_pcl_uebergibt_gelerntes_abendfenster():
     # Um 12 Uhr inaktiv, ABER mit dem GELERNTEN Fenster 16-23 im Grundtext:
     assert "gelernt" in abend.grund
     assert "16-23" in abend.grund
+
+
+# ── Nr. 7 (12/2026): Zielzeit-Bänder, Tagtyp, Perzentil-Fenster ──
+
+def _zapfe_nr7(engine, start):
+    """Eine steile Zapfung an ``start`` (unten faellt stark)."""
+    temps_vor = {"unten": 43.0, "mittig": 47.0, "oben": 47.5}
+    temps_nach = {"unten": 27.0, "mittig": 46.5, "oben": 46.5}
+    engine.update(start, temps_vor, False)
+    engine.update(start + timedelta(minutes=1), temps_nach, False)
+    engine.update(start + timedelta(minutes=8), temps_nach, False)
+
+
+def test_nr7_mittags_zapfung_lernt_keine_zielzeit(tmp_path):
+    """13-Uhr-Zapfung darf die Abend-Zielzeit nicht Richtung Mittag ziehen."""
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    _zapfe_nr7(eng, datetime(2026, 10, 19, 13, 0))   # Montag 13:00
+    assert eng.data.target_hour_samples == 0
+    assert eng.get_learned_target_hour() == pytest.approx(17.0)
+
+
+def test_nr7_abend_zapfung_lernt_zielzeit(tmp_path):
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    for d in range(3):
+        _zapfe_nr7(eng, datetime(2026, 10, 19, 18, 30) + timedelta(days=d))
+    assert eng.data.target_hour_samples >= 3
+    assert eng.get_learned_target_hour() == pytest.approx(18.5, abs=0.5)
+
+
+def test_nr7_tagtyp_getrennt(tmp_path):
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    # Werktag 18:30 (Mo-Di-Mi), Wochenende 20:00 (Sa-So-Sa).
+    _zapfe_nr7(eng, datetime(2026, 10, 19, 18, 30))
+    _zapfe_nr7(eng, datetime(2026, 10, 20, 18, 30))
+    _zapfe_nr7(eng, datetime(2026, 10, 21, 18, 30))
+    _zapfe_nr7(eng, datetime(2026, 10, 24, 20, 0))
+    _zapfe_nr7(eng, datetime(2026, 10, 25, 20, 0))
+    _zapfe_nr7(eng, datetime(2026, 10, 31, 20, 0))
+    assert eng.data.target_hour_samples_werk >= 3
+    assert eng.data.target_hour_samples_we >= 3
+    assert eng.get_learned_target_hour(0) < eng.get_learned_target_hour(5)
+
+
+def test_nr7_perzentil_fenster_ignoriert_ausreisser(tmp_path):
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    # 9x 18:30 + ein Ausreisser 16:05 -> 10-Perzentil bleibt bei 18:30.
+    basis = datetime(2026, 10, 5, 18, 30)
+    for i in range(9):
+        ts = basis + timedelta(days=i)
+        eng.data.usage_events.append({
+            "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%S"), "plausibel": True})
+    ts = basis.replace(hour=16, minute=5) + timedelta(days=9)
+    eng.data.usage_events.append({
+        "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%S"), "plausibel": True})
+    fenster = eng.get_learned_evening_window(now=datetime(2026, 10, 20, 12, 0))
+    assert fenster is not None
+    # frueheste = P10 (18.5) - 1.5 Vorlauf = 17.0 (nicht min-basiert 16.0)
+    assert fenster[0] == pytest.approx(17.0, abs=0.1), fenster
+

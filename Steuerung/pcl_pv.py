@@ -237,6 +237,34 @@ def _baue_effektive_config(state):
     return effektive_config
 
 
+def _nachtsperre_kwargs(effektive_config, learning_engine=None):
+    """Nachtsperre aus der Config als update-Kwargs (oder leer).
+
+    Liefert die Kwargs nur, wenn die Lernengine die Parameter kennt
+    (Signaturpruefung), damit Test-Fakes ohne diese Parameter nicht mit
+    TypeError brechen. Ohne Config-Werte gilt in der Engine 19-8.
+    """
+    kwargs = {}
+    sicherheit = getattr(effektive_config, "sicherheit", None)
+    start = getattr(sicherheit, "nachtsperre_start", None)
+    ende = getattr(sicherheit, "nachtsperre_ende", None)
+    if start is None and ende is None:
+        return kwargs
+    if learning_engine is not None:
+        try:
+            import inspect
+            params = inspect.signature(learning_engine.update).parameters
+        except (TypeError, ValueError):
+            return kwargs
+        if "nachtsperre_start" not in params or "nachtsperre_ende" not in params:
+            return kwargs
+    if start is not None:
+        kwargs["nachtsperre_start"] = int(start)
+    if ende is not None:
+        kwargs["nachtsperre_ende"] = int(ende)
+    return kwargs
+
+
 def _hole_gelernte_werte(
     state,
     learning_engine,
@@ -264,7 +292,7 @@ def _hole_gelernte_werte(
     if learning_engine is None:
         # BUGFIX (22.10.2026): Auch ohne Lernengine belegt definieren -
         # sonst bricht der Aufrufer mit UnboundLocalError ab.
-        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0, 0.0)
+        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0, 0.0, 1.0, "unten")
 
     # --- Zapfmenge + Vorhaltung VOR update() bestimmen (#1) ---
     # Die Vorhaltung gehoert in den Sollwert, gegen den am Zyklus-Ende die
@@ -319,6 +347,11 @@ def _hole_gelernte_werte(
         now=pcl._now_for_state(state),
         temp_dict=temp_dict,
         compressor_is_on=state.control.kompressor_ein,
+        # Konsistenz: Nachtsperre aus der Config statt hart 19-8 in der
+        # Lernengine (Komfort-Verletzungen). Aeltere Test-Fakes ohne
+        # diese Parameter wuerden TypeError werfen - daher defensiv
+        # ueber einen Helper mit Fallback.
+        **_nachtsperre_kwargs(effektive_config, learning_engine),
         feedin_watt=pv_leistung,
         # Die Kalibrierung braucht die ERZEUGTE Energie, nicht den Export
         # und nicht den Wechselstromausgang. `pv_acpower` ist Haus + Netz
@@ -364,7 +397,13 @@ def _hole_gelernte_werte(
     gelernte_rate_gesamt = learning_engine.get_learned_heating_rate(
         now_local.month, "gesamt"
     )
-    gelernte_zielzeit = learning_engine.get_learned_target_hour()
+    # Nr. 7: Zielzeit tagtyp-spezifisch (Wochentag des Zieltages).
+    _ziel_datum_th = planned_date if isinstance(planned_date, date) else now_local.date()
+    try:
+        gelernte_zielzeit = learning_engine.get_learned_target_hour(
+            _ziel_datum_th.weekday())
+    except TypeError:
+        gelernte_zielzeit = learning_engine.get_learned_target_hour()
     # (Zapfmenge + Vorhaltung wurden bereits VOR update() berechnet - #1.)
     # Defensiv: aeltere Lern-Engines/Fakes kennen die Methoden evtl.
     # nicht -> dann neutral bleiben (Ratio 1.0 / kein Profil).
@@ -422,21 +461,44 @@ def _hole_gelernte_werte(
     start_korrektur_abend = 0.0
     _sk_getter = getattr(learning_engine, "get_start_korrektur_min", None)
     if callable(_sk_getter):
+        # Nr. 8: now uebergeben, damit Reset/Age-Decay mit der echten
+        # (simulierten) Zeit laufen statt mit dem Systemdatum.
+        def _sk(wd, etappe_name):
+            try:
+                return float(_sk_getter(wd, etappe_name, now=now_local) or 0.0)
+            except TypeError:
+                return float(_sk_getter(wd, etappe_name) or 0.0)
         try:
-            start_korrektur_mittag = float(
-                _sk_getter(now_local.weekday(), "Mittag") or 0.0)
+            start_korrektur_mittag = _sk(now_local.weekday(), "Mittag")
         except (TypeError, ValueError):
             start_korrektur_mittag = 0.0
         try:
-            start_korrektur_abend = float(
-                _sk_getter(now_local.weekday(), "Abend") or 0.0)
+            start_korrektur_abend = _sk(now_local.weekday(), "Abend")
         except (TypeError, ValueError):
             start_korrektur_abend = 0.0
+    # Nr. 5: Online-gelernter Leistungsfaktor des Speichermodells.
+    speicher_leistung_faktor = 1.0
+    try:
+        _faktor = float(
+            getattr(getattr(learning_engine, "data", None),
+                    "speicher_leistung_faktor", 1.0) or 1.0)
+        if _faktor > 0:
+            speicher_leistung_faktor = _faktor
+    except (TypeError, ValueError, AttributeError):
+        speicher_leistung_faktor = 1.0
+    # Produktiver Boiler-Max-Referenzfuehler aus der Config.
+    try:
+        boiler_max_fuehler = str(
+            getattr(getattr(effektive_config, "sicherheit", None),
+                    "boiler_max_fuehler", "unten") or "unten")
+    except (TypeError, ValueError, AttributeError):
+        boiler_max_fuehler = "unten"
     return (
         gelernte_rate_unten, gelernte_rate_gesamt, gelernte_zielzeit,
         gelerntes_abendfenster, gelernte_zapfmenge_l, zapf_vorhaltung_k,
         fc_ratio, surplus_profil, recent_usage_events,
         start_korrektur_mittag, start_korrektur_abend,
+        speicher_leistung_faktor, boiler_max_fuehler,
     )
 
 
@@ -493,9 +555,14 @@ def _berechne_pv_fenster(
     # BUGFIX (21.10.2026): Das Fenster bewertet den UEBERSCHUSS
     # (Erzeugung minus Hausverbrauch), nicht die Brutto-Erzeugung.
     # Das gelernte Haushaltsprofil liefert den Verbrauch je Stunde.
+    # Konsistenz: Liegen stundenscharfe Korrekturfaktoren vor, ersetzen
+    # sie den globalen fc_ratio im Fenster - sonst wuerde dieselbe
+    # Prognoseabweichung zweimal korrigiert (Stundenfaktor UND
+    # Tagesfaktor). Ohne Stundenfaktoren bleibt fc_ratio wirksam.
+    _fc_fenster = 1.0 if hourly_korrigiert else fc_ratio
     fenster = pv_fenster_ueberschuss(
         hourly_korrigiert or hourly_forecast_watt,
-        jetzt_stunde, pv_fenster_min_w, fc_ratio,
+        jetzt_stunde, pv_fenster_min_w, _fc_fenster,
         haushalt_profil=surplus_profil,
     )
     pv_fenster_stunde = fenster[0] if fenster else None

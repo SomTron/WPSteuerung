@@ -709,9 +709,24 @@ Auswertung der Zyklen 01.-15.10.2026: 41 von 84 Zyklen waren kuerzer als
 ### 5.1 Saisonal gelernte Heizrate
 
 Jeder abgeschlossene Heizzyklus (>5 min) liefert °C/h am unteren Fühler; gleitender
-Mittelwert getrennt nach Winter / Übergang / Sommer (ab 3 Zyklen aktiv).
+Mittelwert getrennt nach Winter / Frühling / Sommer / Herbst (ab 3 Zyklen aktiv).
+Der Altbestand `transition` bleibt als Fallback für Frühling/Herbst erhalten,
+bis diese Buckets eigene Samples haben. Die Mitten-Rate wird getrennt gelernt
+(`avg_mitte`) statt starr mit Faktor 0,67 abgeleitet.
 CalcStart nutzt die Rate für die Vorlaufzeit-Berechnung – die Steuerung lernt also,
 *wie schnell* ihr Boiler in der jeweiligen Jahreszeit ist.
+
+**Robustifizierung (12/2026):**
+- Erster Sample pro Saison nur gedämpft (50 % Default + 50 % Messung).
+- Sprungbegrenzung: Zielwert je Zyklus auf ±20 % des bisherigen Werts geklemmt,
+  bevor die EWMA mittelt (unten und mitte).
+- Fehlende Sensorwerte werden nicht als 0,0 °C interpretiert; der Zyklus zählt
+  dann nicht zur Rate.
+- Eine plausible Zapfung **während** des Zyklus schließt ihn vom Raten- und
+  Modelllernen aus.
+- Zusätzlich kalibriert die Engine online einen **Leistungsfaktor** des
+  thermischen Speichermodells (`speicher_leistung_faktor`, EWMA aus
+  Vorhersagefehlern, geklemmt 0,5–1,8); die Etappen-Simulation wendet ihn an.
 
 **Befund 18.10.2026 (nur echte Aufwärmvorgänge zählen):** Die Zyklus-Rate wird
 technisch auf mindestens 0,1 K geklemmt. Zyklen, in denen der Fühler gefallen
@@ -756,7 +771,12 @@ Speicher von 41,8 auf 22,2 °C fiel. Jetzt:
 
 `get_learned_evening_window()` bestimmt aus allen Zapfungen der letzten 14 Tage
 die früheste und späteste Zapfzeit (inkl. 1.5 h Vorlauf / 0.75 h Nachlauf, ab
-4 Ereignissen aktiv). MindestTemp-Einträge mit `"fenster_aus_lernen": true`
+4 Ereignissen aktiv). **Perzentile statt min/max (12/2026):** Bei ≥6 Ereignissen
+entscheiden das 10- bzw. 90-Perzentil – ein einzelner Ausreißer weitet das
+Fenster nicht mehr sofort aus. Die Zielzeit selbst lernt nur aus den Bändern
+05–12 Uhr (Morgen) und 16–24 Uhr (Abend); Mittag (12–16 Uhr) lernt keine
+Zielzeit. Abend- und Morgen-Zielzeit werden zusätzlich getrennt nach
+Werktag/Wochenende gelernt. MindestTemp-Einträge mit `"fenster_aus_lernen": true`
 (das Abend-Fenster ist per Default so konfiguriert) passen ihren Zeitraum
 dynamisch an: Duscht der Haushalt z. B. regelmäßig schon ab 18 Uhr, beginnt die
 Garantie entsprechend früher – geklemmt auf max. 2 h früher / 1 h später als die
@@ -831,6 +851,50 @@ CalcStart zaehlt diese Stunden zwischen jetzt und Zielzeit nur zu 75% als
 Heizzeit: Der Start verfrueht sich, die WP erreicht Soll VOR dem Tief,
 pausiert waehrenddessen natuerlich (Komfort-AUS) und bedient die Zapfzeit
 trotzdem. Im Log als `| Mittagsstromtief 12-13 Uhr`.
+
+### 5.7 Persistenz, Sensorfilter und Lern-Diagnose (12/2026)
+
+**Persistenz (`learning_data.json`):**
+- Der Loader ist **generisch** (`_learning_data_aus_raw`): Alle
+  `LearningData`-Felder werden aus der JSON restauriert; fehlende Felder
+  erhalten ihre Dataclass-Defaults, Fremdfelder werden ignoriert. Damit
+  kann kein Feld wie früher die Zapfmenge beim Neustart verloren gehen
+  (Roundtrip-Test über alle Felder). Spezialbehandlungen bleiben:
+  Heat-Rate-Sanitisierung, Surplus-Pruning, Tagesbilanz-Filter (nur mit
+  `saison`), Start-Korrektur-Migration, Config-Key-Filterung.
+- `surplus_by_hour` wird auf die letzten **28 Tage** begrenzt (Laden +
+  Tageswechsel) statt unbegrenzt zu wachsen.
+- **Tages-Akkumulatoren** (PV-/Surplus-/Haus-Wh, Messsekunden,
+  Kalibrier-Datum, offene Zu-frueh-Fenster) werden persistiert und beim
+  Start nur restauriert, wenn sie zum heutigen Tag gehören; zusätzlich
+  alle 300 s synchronisiert und der Vortag für die Bilanzierung nach
+  Mitternacht bereitgehalten.
+- Zapf-Peak ist das **90-Perzentil der letzten 30** plausiblen Zapfungen
+  (statt monotonem Maximum); die Zapfmenge nutzt die echte Spreizung
+  `T_oben_vor - T_kalt` (Fallback 45 K).
+
+**Konsistenz (Forecast/Komfort):**
+- Die Nachtsperre der Komfort-Erkennung kommt aus der Config
+  (`sicherheit.nachtsperre_*`, Fallback 19–8 Uhr); der Komfort-Bonus nutzt
+  `comfort_bonus_schwellwert`/`comfort_bonus_vorlauf_h` statt fester Werte.
+- `forecast_ratio` wird einheitlich auf die Config-Grenzen **0,3–2,0**
+  geklemmt (Getter, Drift-Warnung, Kalibrierung).
+- Im PV-Fenster ersetzen vorhandene Stunden-Korrekturfaktoren den globalen
+  `fc_ratio` – keine Doppelkorrektur derselben Prognoseabweichung.
+- Das Stundenprofil mittelt echte Tagesmittel (Summe/Zähler je Tag+Stunde)
+  und wird erst ab 3 Tagen freigegeben.
+
+**Sensorfilter vor Lernentscheidungen:**
+- `SensorManager` liefert den **Median-of-3** aufeinanderfolgender
+  Rohlesungen je Sensor (einzelne Glitches werden unterdrückt).
+- `LearningEngine.update()` verwirft Werte außerhalb −20…100 °C als `None`,
+  bevor Zapfungs-, Raten- oder Komfort-Entscheidungen sie sehen.
+
+**Lern-Diagnose:** `get_lernstand_drift()` liefert zusätzlich zu
+`warnungen`/`anzahl` ein `details`-Dict: Alter der letzten Zapfung/zyklus/
+Tagesbilanz, Heizraten (unten+mitte) je Saison, Faktor-Sättigung des
+Speichermodells und Residuen der letzten Zyklen gegen die gelernte Rate.
+Über `/status` (`lernstand_drift`) sichtbar.
 
 ---
 

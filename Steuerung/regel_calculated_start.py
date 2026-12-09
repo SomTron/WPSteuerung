@@ -56,6 +56,10 @@ def evaluate_calculated_start(
     now_month: Optional[int] = None,
     # Netz-Fallback pro Etappe; None = globaler Config-Wert.
     netz_fallback_ab_uhr_override: Optional[int] = None,
+    # Nr. 5: Online-gelernter Leistungsfaktor des Speichermodells.
+    speicher_leistung_faktor: float = 1.0,
+    # Produktiver Boiler-Max-Referenzfuehler (sicherheit.boiler_max_fuehler).
+    boiler_max_fuehler: str = "unten",
 ) -> RegelErgebnis:
     """
     Berechnete-Startzeit-Regel: Schaltet rechtzeitig vor der Zielzeit ein.
@@ -202,6 +206,16 @@ def evaluate_calculated_start(
             # waehrend die Regel wegen desselben Aufschlags "ZU SPAET" meldete.
             surplus_profile=surplus_profile,
             monat=now_month,
+            # Nr. 8: Start-Korrektur gehoert in den Etappenplan (Anzeige =
+            # Entscheidung), nicht erst als Aufschlag danach.
+            start_korrektur_h=(
+                float(start_korrektur_min) / 60.0
+                if start_korrektur_min else 0.0
+            ),
+            # Nr. 5: gelernter Leistungsfaktor des Speichermodells.
+            leistung_faktor=float(speicher_leistung_faktor or 1.0),
+            # Boiler-Max am produktiven Referenzfuehler pruefen.
+            boiler_max_fuehler=str(boiler_max_fuehler or "unten"),
         )
         if etappen_ziel is not None:
             ziel_uhr = etappen_ziel
@@ -221,23 +235,72 @@ def evaluate_calculated_start(
     #
     # Noch vor Zielzeit?
     if current_time >= ziel_uhr:
-        # Nach Zielzeit ist der Fahrplan erfuellt - bewusst kein Notfall-Start
-        # (Vertrag: `test_calcstart_zielzeit.py`; die zu frueh gelernte Zielzeit
-        # darf keine Dauerstarts erzwingen). Liegt der Speicher danach trotzdem
-        # deutlich unter Soll, heizt die Abweichungs-Regel (Prio 47) - seit dem
-        # 18.10.2026 auch dann, wenn oben noch warm ist (Schichtungs-Start).
-        # Das Journal nennt diesen Weg jetzt ausdruecklich, damit "Nach
-        # Zielzeit" nicht mehr wie eine Stoerung aussieht (Befund 18.10.2026:
-        # unten fiel von 41 auf 22 C, waehrend die Regel nur "Nach Zielzeit"
-        # meldete).
+        # Nach Zielzeit ist der Fahrplan erfuellt - bewusst kein genereller
+        # Notfall-Start (Vertrag: `test_calcstart_zielzeit.py`; die zu frueh
+        # gelernte Zielzeit darf keine Dauerstarts erzwingen). Prio 3: Nur
+        # bei deutlichem Defizit unten und freigegebener Quelle bzw.
+        # aktiviertem Netzfallback greift unten ein begrenzter Fallback.
+        # Die Abweichungs-Regel ist in der ausgelieferten Config
+        # deaktiviert und kann diese Luecke sonst nicht schliessen.
         defizit_unten = max(0.0, calc_cfg.solltemperatur_c - temp_unten)
         mindestdef = float(getattr(calc_cfg, "notfall_mindestdefizit_k", 0.0) or 0.0)
+        # Prio 3: Begrenzter Fallback statt nur Hinweistext. Die
+        # Abweichungs-Regel ist in der ausgelieferten Config deaktiviert,
+        # daher wuerde der alte Hinweis sonst ins Leere zeigen. Starten
+        # darf der Fallback nur bei SEHR deutlichem Defizit (>= 8 K oder
+        # unten unter der Notfall-Grenze; kleine Restdefizite nach der
+        # Zielzeit bleiben bewusst ohne Start, damit eine falsch
+        # gelernte Zielzeit keine Dauerstarts erzwingt und die
+        # Abweichungs-Regel (Prio 47, wo aktiv) nicht verdeckt wird)
+        # UND mit freigegebener Quelle oder aktiviertem Netzfallback.
+        _quelle_ok, _quelle_grund = _energiequelle_mit_grund(
+            feedin_watt,
+            soc,
+            getattr(calc_cfg, "pv_einspeisung_min_watt", 50.0),
+            getattr(calc_cfg, "soc_min_prozent", 90.0),
+            getattr(calc_cfg, "max_netzbezug_watt", -50.0),
+            pv_acpower=pv_acpower,
+            battery_power=battery_power,
+            battery_min_watt=getattr(calc_cfg, "batterie_entladung_min_watt", 50.0),
+            solar_stale=solar_stale,
+            pv_erlaubt=pv_quelle_erlaubt,
+        )
+        _netzfallback_ok = (
+            bool(getattr(calc_cfg, "netz_fallback_erlaubt", False))
+            and now_hour >= netzfallback_ab_uhr
+        )
+        aktiv_defizit = max(mindestdef, 8.0)
+        _notfall_grenze = float(getattr(calc_cfg, "notfall_unten_c", 32.0))
+        _sehr_deutlich = (
+            defizit_unten >= aktiv_defizit or temp_unten < _notfall_grenze
+        )
+        if _sehr_deutlich and (_quelle_ok or _netzfallback_ok):
+            _quelle_label = _quelle_grund if _quelle_ok else "Netzfallback"
+            result.einschalten = True
+            result.grund = (
+                f"CalcStart: Nach Zielzeit, aber unten {defizit_unten:.1f}K "
+                f"unter Soll {calc_cfg.solltemperatur_c:.0f}C -> EIN "
+                f"(begrenzter Fallback; Quelle: {_quelle_label})"
+            )
+            result.regel_dict = {
+                "planned_start_hour": round(current_time, 2),
+                "spaetester_start_hour": round(ziel_uhr, 2),
+                "target_hour": round(ziel_uhr, 2),
+                "hours_needed": 0.0,
+                "time_left_hours": 0.0,
+                "effective_buffer_hours": 0.0,
+                "nach_zielzeit": True,
+                "nach_zielzeit_fallback": True,
+                "start_korrektur_min": round(float(start_korrektur_min or 0.0), 1),
+            }
+            return result
         hinweis = ""
         if mindestdef > 0.0 and defizit_unten >= mindestdef:
             hinweis = (
                 f" | unten {defizit_unten:.1f}K unter "
-                f"{calc_cfg.solltemperatur_c:.0f}C: Heizung laeuft ueber die "
-                f"Abweichungs-Regel (PV/Batterie)"
+                f"{calc_cfg.solltemperatur_c:.0f}C: kein Nach-Zielzeit-Fallback "
+                f"(Defizit < {aktiv_defizit:.1f}K oder keine freigegebene Quelle); "
+                f"Abweichungs-Regel ist in der Config ggf. deaktiviert"
             )
         result.grund = (
             f"CalcStart: Nach Zielzeit ({now_hour}:{now_minute:02d} > "
@@ -300,10 +363,27 @@ def evaluate_calculated_start(
 
     if etappen_hours is not None:
         if etappen_hours <= 0.0:
-            result.grund = (
-                "CalcStart: alle Etappenziele erreicht (%d Etappen geprueft)"
-                % len(etappen_plan)
-            )
+            # Unterscheiden: Ziel erreicht vs. unerreichbar (Boiler-Max
+            # am Referenzfuehler). Frueher meldete beides "alle
+            # Etappenziele erreicht" - bei oben 54 C / mittig 25 C war
+            # das irrefuehrend (die Simulation brach am falschen
+            # Fuehler ab).
+            _unerreichbar = [
+                e for e in etappen_plan
+                if not e.get("erreichbar", True)
+            ]
+            if _unerreichbar:
+                _namen = ", ".join(str(e.get("name", "?")) for e in _unerreichbar)
+                result.grund = (
+                    f"CalcStart: Etappenziel(e) {_namen} nicht erreichbar "
+                    f"(Boiler-Max {float(calc_cfg.tmax_c):.0f}C am Fuehler "
+                    f"{boiler_max_fuehler}) - kein Start"
+                )
+            else:
+                result.grund = (
+                    "CalcStart: alle Etappenziele erreicht (%d Etappen geprueft)"
+                    % len(etappen_plan)
+                )
             return result
     elif diff_gesamt <= 0:
         result.grund = f"CalcStart: Soll {calc_cfg.solltemperatur_c}C bereits erreicht"
@@ -334,35 +414,41 @@ def evaluate_calculated_start(
         hours_needed = max(hours_needed, hours_needed_mitte)
 
     # === Multisensor-Zapfungsdaten einbeziehen (Punkt 4) ===
-    # Temperaturverlust aus erkannter Zapfung abziehen, damit der
-    # CalcStart die tatsaechliche Startzeit korrigeriert und die
-    # Zapf-Garantie waerert.
+    # Prio 3: Vorzeichen korrigiert. Der aktuelle Speicherzustand enthaelt
+    # den Zapfungsverlust bereits in diff_unten/diff_mitte; ihn zusaetzlich
+    # vom Bedarf abzuziehen, verzoegerte den Start. Die Config beschreibt
+    # die Wirkung dagegen als Vorverlagerung des Starts.
+    #
+    # Deshalb wird nur der Anteil als Zusatzbedarf beruecksichtigt, der
+    # oberhalb des bereits aus dem aktuellen Unten-Defizit folgenden
+    # Bedarfs liegt und auf 50 % des Drops begrenzt bleibt. So kann eine
+    # frische Zapfung den Start frueher ausloesen, ohne den Verlust
+    # doppelt zu verrechnen.
     usage_drop_gesamt_k = 0.0
+    usage_vorverlagerung_h = 0.0
     if recent_usage_events and etappen_hours is None:
-        # Letzte Zapfung nehmen und Temperaturverlust als "bereits verlorene
-        # Energie" interpretieren -> reduziert effektive Heizzeit
-        # (die WP muss den Verlust nicht mehr kompensieren, er ist
-        #  already passiert; der Schicht-Temperaturabfall muss aber
-        #  innerhalb des Zeitfensters ausgeglichen werden, daher
-        #  begrenzen wir den Effekt auf max. 50% des Abfalls)
         neueste = recent_usage_events[-1]
-        drop = neueste.get("drop_gesamt_k", 0.0)
-        usage_drop_gesamt_k = round(drop * 0.5, 2)
+        try:
+            drop = float(neueste.get("drop_gesamt_k", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            drop = 0.0
+        usage_drop_gesamt_k = round(max(drop, 0.0) * 0.5, 2)
         if usage_drop_gesamt_k > 0:
-            hours_needed = max(
-                0.0, hours_needed - usage_drop_gesamt_k / max(heizrate_unten, 0.1)
-            )
-            # Nur einmal je Ereignis loggen. Die Identitaet besteht bewusst
-            # NUR aus Zeitstempel und Drop, NICHT aus dem errechneten
-            # 'hours_needed': dieser Wert schwankt mit der Temperatur und
-            # wuerde die Zeile sonst erneut im 10-s-Takt ausloesen - genau
-            # das war der Spam. Die Korrektur selbst bleibt unveraendert bei
-            # jedem Lauf aktiv.
+            _rate = max(float(heizrate_unten or 0.0), 0.1)
+            # Begrenzte Vorverlagerung: 50 % des Drops als Zusatzbedarf.
+            # Der aktuelle Speicherzustand enthaelt den Verlust bereits;
+            # dieser Aufschlag stellt daher nur die konfigurierte
+            # Vorverlagerung wieder her und ersetzt den frueheren,
+            # starts verzoegernden Abzug.
+            usage_vorverlagerung_h = usage_drop_gesamt_k / _rate
+            hours_needed = max(0.0, hours_needed + usage_vorverlagerung_h)
             _debug_once(
                 "calcstart_nutzungsevent",
                 f"CalcStart: Nutzungsevent {neueste.get('timestamp','')} "
-                f"drop {drop:.1f}K -> Stundenbedarf -{usage_drop_gesamt_k:.2f}h "
-                f"(neu {hours_needed:.2f}h)",
+                f"drop {drop:.1f}K -> Start um "
+                f"{usage_vorverlagerung_h:.2f}h vorverlagert "
+                f"(aktuelles Defizit {diff_unten:.1f}K, Bedarf "
+                f"{hours_needed:.2f}h)",
                 identity=f"{neueste.get('timestamp','')}|{drop:.3f}",
             )
 
@@ -388,17 +474,30 @@ def evaluate_calculated_start(
         # Schwellen aus der Config (CalculatedStartConfig). Vorher standen
         # hier fest 3000/1500/500 im Code - eine Aenderung an
         # `forecast.fc_schwelle_hoch_wh` wirkte auf CalcStart dadurch nicht.
-        if prognose_eff >= float(getattr(calc_cfg, "fc_schwelle_sehr_sonnig_wh", 3000.0)):
-            pv_faktor = 2.0
-            pv_label = f"sehr sonnig{kalibrier_label}"
-        elif prognose_eff >= float(getattr(calc_cfg, "fc_schwelle_sonnig_wh", 1500.0)):
-            pv_faktor = 1.5
-            pv_label = f"sonnig{kalibrier_label}"
-        elif prognose_eff <= float(getattr(calc_cfg, "fc_schwelle_bewoelkt_wh", 500.0)):
+        #
+        # Prio 3: Die Stufen 0.5/1.5/2.0 sind durch eine stueckweise
+        # lineare Interpolation ersetzt. Ein Forecast knapp unter oder
+        # ueber einer Schwelle darf den Puffer nicht sprunghaft
+        # verdoppeln/hal­bieren. Die Endpunkte bleiben erhalten:
+        # <= bewoelkt -> 0.5, sonnig -> 1.5, sehr sonnig -> 2.0.
+        _sehr_sonnig = float(getattr(calc_cfg, "fc_schwelle_sehr_sonnig_wh", 3000.0))
+        _sonnig = float(getattr(calc_cfg, "fc_schwelle_sonnig_wh", 1500.0))
+        _bewoelkt = float(getattr(calc_cfg, "fc_schwelle_bewoelkt_wh", 500.0))
+        # Schwellen defensiv ordnen, falls die Config sie vertauscht.
+        _bewoelkt, _sonnig, _sehr_sonnig = sorted((_bewoelkt, _sonnig, _sehr_sonnig))
+        if prognose_eff <= _bewoelkt:
             pv_faktor = 0.5
             pv_label = f"bewoelkt{kalibrier_label}"
+        elif prognose_eff >= _sehr_sonnig:
+            pv_faktor = 2.0
+            pv_label = f"sehr sonnig{kalibrier_label}"
+        elif prognose_eff >= _sonnig:
+            _spanne = max(_sehr_sonnig - _sonnig, 1.0)
+            pv_faktor = 1.5 + (prognose_eff - _sonnig) / _spanne * 0.5
+            pv_label = f"sonnig{kalibrier_label}"
         else:
-            pv_faktor = 1.0
+            _spanne = max(_sonnig - _bewoelkt, 1.0)
+            pv_faktor = 0.5 + (prognose_eff - _bewoelkt) / _spanne * 1.0
             pv_label = f"{prognose_eff:.0f} Wh/qm{kalibrier_label}"
     else:
         pv_label = "keine Prognose"
@@ -448,8 +547,12 @@ def evaluate_calculated_start(
     # Start frueher gelegt (positiv), zu viele "zu frueh"-Laeufe ihn spaeter
     # (negativ). Der Betrag kommt bereits fest geklemmt aus der Lernengine -
     # hier nur anwenden, damit die Regel nicht "ueberschiesst".
+    # Nr. 8: Mit konfigurierten Etappen steckt die Korrektur bereits im
+    # Etappenplan (`etappen_hours` und angezeigter Puffer) - ein zweiter
+    # Aufschlag wuerde doppelt zaehlen. Nur im Raten-Fallback (ohne
+    # Etappen) wird sie hier addiert.
     start_korrektur_h = 0.0
-    if start_korrektur_min:
+    if start_korrektur_min and etappen_hours is None:
         try:
             start_korrektur_h = float(start_korrektur_min) / 60.0
         except (TypeError, ValueError):

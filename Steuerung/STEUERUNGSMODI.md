@@ -650,15 +650,27 @@ Konfigurationsschlüsseln.
      entfällt die Speicher-Simulation, die Regel rechnet mit gelernten Raten
      weiter.
   4. `temp_unten >= tmax_c` (48) → `AUS` (Ziel bereits erreicht).
-  5. `current_time >= target_uhr` → inaktiv („Nach Zielzeit").
+  5. `current_time >= target_uhr` → inaktiv („Nach Zielzeit") – **Ausnahme
+     Prio 3:** Bei sehr deutlichem Unten-Defizit (≥ 8 K oder unter
+     `notfall_unten_c`) **und** freigegebener Quelle / Netzfallback startet
+     ein begrenzter Fallback ("begrenzter Fallback"). Kleine Restdefizite
+     bleiben ohne Start (keine Dauerstarts bei falsch gelernter Zielzeit;
+     die Abweichungs-Regel ist in der ausgelieferten Config deaktiviert).
   6. **Temperatur-Differenz:** `diff = max(0, soll - ist)` für unten/mittig/oben;
      `diff_gesamt` muss > 0 sein, sonst `AUS`.
   7. **Heizrate:** gelernte Rate (`learning_engine.get_learned_heating_rate`)
      oder Config-Default `heizrate_unten_c_h` (3.0 °C/h) /
      `heizrate_gesamt_c_h` (2.0 °C/h).
   8. `hours_needed = diff_unten / max(heizrate_unten, 0.1)` (+ Mittagsstromtief).
+     Frische unkompensierte Zapfung (Recent-Usage, nur im Raten-Fallback):
+     50 % ihres Drops werden als **Zusatzbedarf** addiert → Start wird
+     vorverlagert (Prio 3; früher wurde der Bedarf gesenkt – falsches
+     Vorzeichen). Die Start-Korrektur und der online gelernte
+     Speichermodell-Leistungsfaktor (`speicher_leistung_faktor`) sind bei
+     konfigurierten Etappen bereits im Etappenplan eingerechnet.
   9. **PV-Faktor** multipliziert den Puffer (Prognose heute × `fc_ratio`):
-     ≥ 3000 Wh/m² → ×2.0; ≥ 1500 → ×1.5; ≤ 500 → ×0.5; sonst ×1.0.
+     stückweise linear interpoliert – ≤ 500 Wh/m² → ×0.5, 1500 → ×1.5,
+     ≥ 3000 → ×2.0 (Prio 3; keine Sprünge mehr an den Schwellen).
   10. **Mittagsstromtief** (`_mittagstief_stunden`): gelernte Stunden mit hohem
       **Haushaltsstrom**-Verbrauch (Kochen; nicht Zapfungen!) zwischen jetzt und
       Zielzeit zählen nur **75 %** als Heizzeit → `hours_needed` vergrößert

@@ -455,6 +455,8 @@ def _etappen_heizzeit_h(
     schritt_min: int = 15,
     boiler_max_c: float = 48.0,
     monat: Optional[int] = None,
+    leistung_faktor: float = 1.0,
+    boiler_max_fuehler: str = "unten",
 ) -> Optional[Tuple[float, bool]]:
     """Heizzeit (h) bis eine Etappe ihre Zieltemperatur erreicht.
 
@@ -490,6 +492,20 @@ def _etappen_heizzeit_h(
             parameter = SpeicherParameter.fuer_monat(int(monat))
         else:
             parameter = _default_parameter()
+    # Nr. 5: Online-gelernter Leistungsfaktor auf eine Kopie anwenden
+    # (das geteilte/gecachte Parameterobjekt nie mutieren).
+    try:
+        _faktor = float(leistung_faktor or 1.0)
+    except (TypeError, ValueError):
+        _faktor = 1.0
+    if _faktor != 1.0 and parameter is not None:
+        try:
+            from dataclasses import replace as _dc_replace
+            _basis_leistung = float(getattr(parameter, "heizleistung_w", 0.0) or 0.0)
+            parameter = _dc_replace(
+                parameter, heizleistung_w=_basis_leistung * _faktor)
+        except Exception:
+            pass
     feld = getattr(etappe, "temperaturfuehler", "unten")
     ziel = float(getattr(etappe, "solltemperatur_c", 42.0))
 
@@ -503,6 +519,8 @@ def _etappen_heizzeit_h(
         feld, round(ziel, 1), round(float(boiler_max_c), 1),
         int(schritt_min), float(max_h),
         int(monat) if monat is not None else -1,
+        round(_faktor, 3),
+        str(boiler_max_fuehler or "unten"),
     )
     zwischen = _ETAPPEN_CACHE.get(schluessel)
     if zwischen is not None:
@@ -520,7 +538,23 @@ def _etappen_heizzeit_h(
             if speicher.temperaturen[feld] >= ziel:
                 ergebnis = (minuten / 60.0, True)
                 break
-            if speicher.temperaturen["oben"] >= boiler_max_c:
+            # Boiler-Max am PRODUKTIVEN Referenzfuehler pruefen
+            # (sicherheit.boiler_max_fuehler, Deployment "unten"): Die
+            # reale WP schaltet erst ab, wenn DIESER Fuehler das Limit
+            # erreicht. Frueher wurde hart auf "oben" geprueft - bei
+            # geschichtetem Speicher (oben 54 C, mittig 25 C) brach die
+            # Simulation sofort ab und CalcStart meldete faelschlich
+            # "alle Etappenziele erreicht".
+            _bmf = str(boiler_max_fuehler or "unten")
+            if _bmf == "max":
+                _bm_wert = max(speicher.temperaturen.values())
+            elif _bmf in ("mitte", "mittig"):
+                _bm_wert = speicher.temperaturen.get("mitte", 0.0)
+            elif _bmf in ("unten", "oben"):
+                _bm_wert = speicher.temperaturen.get(_bmf, 0.0)
+            else:
+                _bm_wert = speicher.temperaturen.get("unten", 0.0)
+            if _bm_wert >= boiler_max_c:
                 # Boiler-Max erreicht: die reale WP schaltet ab, mehr geht nicht.
                 ergebnis = (minuten / 60.0, False)
                 break
@@ -541,6 +575,9 @@ def _etappen_plan(
     etappen_filter: Optional[List[str]] = None,
     surplus_profile: Optional[Dict[str, float]] = None,
     monat: Optional[int] = None,
+    start_korrektur_h: float = 0.0,
+    leistung_faktor: float = 1.0,
+    boiler_max_fuehler: str = "unten",
 ) -> Tuple[Optional[float], Optional[float], Optional[float], List[Dict[str, object]]]:
     """Dringendste Etappe bestimmen.
 
@@ -558,6 +595,13 @@ def _etappen_plan(
     Vorher zeigte die WebApp "Puffer 1.4 h", waehrend die Regel wegen
     desselben Aufschlags schon "ZU SPAET" entschied (-0.5 h). Zwei Zahlen
     fuer dieselbe Frage.
+
+    ``start_korrektur_h`` (Nr. 8): Die gelernte Start-Korrektur der
+    LearningEngine (Stunden, positiv = frueher). Sie gehoert wie der
+    Tief-Aufschlag in Restpuffer, Startzeit und den zurueckgegebenen
+    Bedarf - frueher wurde sie erst NACH dem Plan auf hours_needed
+    addiert, sodass Anzeige ("Puffer 1.4 h") und Entscheidung
+    ("ZU SPAET") auseinanderliefen.
 
     ``etappen_filter`` (BEFUND 09.11.2026): Liste von Etappennamen
     (kleingeschrieben). CalcStart-Mittag und CalcStart-Abend sind eigene
@@ -577,8 +621,20 @@ def _etappen_plan(
             continue
         ziel = (float(etappe.ziel_uhr) if getattr(etappe, "ziel_uhr", None) is not None
                 else float(ziel_uhr_default))
-        erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
-                                  boiler_max_c=boiler_max_c, monat=monat)
+        try:
+            erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
+                                      boiler_max_c=boiler_max_c, monat=monat,
+                                      leistung_faktor=leistung_faktor,
+                                      boiler_max_fuehler=boiler_max_fuehler)
+        except TypeError:
+            # Aeltere Test-Fakes ohne leistung_faktor/boiler_max_fuehler.
+            try:
+                erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
+                                          boiler_max_c=boiler_max_c, monat=monat,
+                                          leistung_faktor=leistung_faktor)
+            except TypeError:
+                erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
+                                          boiler_max_c=boiler_max_c, monat=monat)
         if erg is None:
             continue
         stunden, erreichbar = erg
@@ -599,38 +655,47 @@ def _etappen_plan(
             else (0.0, "")
         )
         dip_aufschlag = dip_h * 0.75
+        # Nr. 8: Start-Korrektur wie der Tief-Aufschlag einrechnen, damit
+        # Anzeige und Entscheidung dieselbe Rechnung sehen.
+        try:
+            korr_h = float(start_korrektur_h or 0.0)
+        except (TypeError, ValueError):
+            korr_h = 0.0
         plan.append({
             "name": getattr(etappe, "name", "Etappe"),
             "ziel_uhr": round(ziel, 2),
             # GEPLANTE Startzeit: Zielzeit minus benoetigte Heizzeit UND
-            # minus Mittagsstromtief-Aufschlag. Das ist die Zahl, die der
-            # Betreiber in der WebApp sehen will ("wann muss ich einschalten,
-            # um um 13:00 40 C zu haben?").
+            # minus Mittagsstromtief-Aufschlag UND minus Start-Korrektur.
+            # Das ist die Zahl, die der Betreiber in der WebApp sehen will
+            # ("wann muss ich einschalten, um um 13:00 40 C zu haben?").
             #
             # BUGFIX 12.11.2026: Der Aufschlag fehlte hier. Die App zeigte
             # "Start 10:15", gestartet wurde aber um 08:00 - weil die Regel
             # mit Aufschlag rechnet. Die angezeigte Startzeit war damit nicht
             # die geplante.
-            "start_uhr": round(max(0.0, min(24.0, ziel - stunden - dip_aufschlag)), 2),
+            "start_uhr": round(max(0.0, min(24.0, ziel - stunden - dip_aufschlag - korr_h)), 2),
             # Letzter moeglicher Start fuer DIESE Etappe (Ziel - Heizzeit -
-            # Aufschlag - Spaetstart-Puffer). Bewusst je Etappe und mit
-            # demselben Aufschlag wie oben, damit "geplant" und "spaetestens"
-            # zueinander passen.
+            # Aufschlag - Korrektur - Spaetstart-Puffer). Bewusst je Etappe
+            # und mit denselben Aufschlaegen wie oben, damit "geplant" und
+            # "spaetestens" zueinander passen.
             "spaetester_start_uhr": round(
-                max(0.0, min(24.0, ziel - stunden - dip_aufschlag - spaetstart_puffer)), 2),
+                max(0.0, min(24.0, ziel - stunden - dip_aufschlag - korr_h - spaetstart_puffer)), 2),
             "solltemperatur_c": float(getattr(etappe, "solltemperatur_c", 42.0)),
             "temperaturfuehler": getattr(etappe, "temperaturfuehler", "unten"),
             "hours_needed": round(stunden, 2),
             # Restpuffer WIE DIE REGEL IHN RECHNET: Heizzeit + Tief-Aufschlag
-            # + Etappen-Puffer. Negativ = "jetzt starten, sonst wird das Ziel
-            # nicht mehr erreicht".
+            # + Start-Korrektur + Etappen-Puffer. Negativ = "jetzt starten,
+            # sonst wird das Ziel nicht mehr erreicht".
             "puffer_h": round((ziel - current_time) - stunden - dip_aufschlag
+                              - korr_h
                               - float(getattr(etappe, "puffer_h", 0.5)), 2),
-            # Aufschlag offen ausweisen, damit die Anzeige erklaeren kann,
+            # Aufschlaege offen ausweisen, damit die Anzeige erklaeren kann,
             # warum der Puffer kleiner ist als "Ziel - jetzt - Heizzeit".
             "dip_h": round(dip_h, 2),
             "dip_aufschlag_h": round(dip_aufschlag, 2),
             "dip_label": dip_label,
+            "start_korrektur_h": round(korr_h, 3),
+            "start_korrektur_min": round(korr_h * 60.0, 1),
             "erreichbar": erreichbar,
         })
     if not plan:
@@ -651,8 +716,14 @@ def _etappen_plan(
     # Dringendste = kleinster Restpuffer; bei Gleichstand die fruehere Zielzeit.
     dringend = min(offen, key=lambda e: (e["puffer_h"], e["ziel_uhr"]))
     dringend["dringendste"] = True
+    # Nr. 8: Der zurueckgegebene Bedarf enthaelt die Start-Korrektur, damit
+    # die Regel nicht zweimal addiert (Anzeige = Entscheidung).
+    try:
+        _korr = float(start_korrektur_h or 0.0)
+    except (TypeError, ValueError):
+        _korr = 0.0
     return (dringend["ziel_uhr"], dringend["solltemperatur_c"],
-            dringend["hours_needed"], plan)
+            max(0.0, float(dringend["hours_needed"]) + _korr), plan)
 
 
 
