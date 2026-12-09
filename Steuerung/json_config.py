@@ -1103,6 +1103,16 @@ class CalculatedStartConfig(BaseModel):
             "Schwelle (alte Logik)."
         ),
     )
+    mittagstief_faktor: float = Field(
+        default=0.75,
+        description=(
+            "Aufschlag je Mittagsstromtief-Stunde: Eine Tief-Stunde zaehlt "
+            "nur zu diesem Anteil (0,75) als Heizzeit - der Start verfrueht "
+            "sich entsprechend, damit die WP waehrend des Tiefs pausieren "
+            "kann. Frueher hart 0.75 im Code (regel_helpers/"
+            "regel_calculated_start). 0 = Tief ignorieren, 1 = voll zaehlen."
+        ),
+    )
     nutzung_fenster_h: float = Field(
         default=2.0,
         description=(
@@ -1188,6 +1198,9 @@ class CalculatedStartConfig(BaseModel):
             raise ValueError("calculated_start: netz_einschalten_ab_k nicht negativ")
         if self.notfall_mindestdefizit_k < 0:
             raise ValueError("calculated_start: notfall_mindestdefizit_k nicht negativ")
+        if not (0.0 <= self.mittagstief_faktor <= 1.0):
+            raise ValueError(
+                "calculated_start: mittagstief_faktor muss zwischen 0 und 1 liegen")
         return self
 
 

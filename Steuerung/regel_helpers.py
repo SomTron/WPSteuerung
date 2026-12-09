@@ -654,7 +654,12 @@ def _etappen_plan(
             if surplus_profile
             else (0.0, "")
         )
-        dip_aufschlag = dip_h * 0.75
+        # Faktor aus der Config (Default 0.75); defensiv fuer Fakes ohne Feld.
+        try:
+            _dip_faktor = float(getattr(calc_cfg, "mittagstief_faktor", 0.75))
+        except (TypeError, ValueError):
+            _dip_faktor = 0.75
+        dip_aufschlag = dip_h * _dip_faktor
         # Nr. 8: Start-Korrektur wie der Tief-Aufschlag einrechnen, damit
         # Anzeige und Entscheidung dieselbe Rechnung sehen.
         try:

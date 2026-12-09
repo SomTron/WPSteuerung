@@ -420,7 +420,16 @@ def _hole_gelernte_werte(
     # Defensiv: aeltere Lern-Engines/Fakes kennen die Methoden evtl.
     # nicht -> dann neutral bleiben (Ratio 1.0 / kein Profil).
     _get_fenster = getattr(learning_engine, "get_learned_evening_window", None)
-    gelerntes_abendfenster = _get_fenster() if callable(_get_fenster) else None
+    # Abendfenster tagtyp-getrennt (Wochentag des Zieltages), wie bei
+    # Zielzeit/Morgenfenster; alte Fakes fallen auf den Aufruf ohne
+    # Parameter zurueck.
+    gelerntes_abendfenster = None
+    if callable(_get_fenster):
+        try:
+            gelerntes_abendfenster = _get_fenster(
+                wochentag=_ziel_datum_th.weekday())
+        except TypeError:
+            gelerntes_abendfenster = _get_fenster()
     _ratio_getter = getattr(learning_engine, "get_forecast_ratio", None)
     fc_ratio = _ratio_getter() if callable(_ratio_getter) else 1.0
     _profil_getter = getattr(learning_engine, "get_surplus_profile_with_forecast", None)

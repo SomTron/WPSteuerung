@@ -541,7 +541,11 @@ def evaluate_calculated_start(
             else (0.0, "")
         )
     if dip_h:
-        hours_needed = hours_needed + dip_h * 0.75
+        try:
+            _dip_faktor = float(getattr(calc_cfg, "mittagstief_faktor", 0.75))
+        except (TypeError, ValueError):
+            _dip_faktor = 0.75
+        hours_needed = hours_needed + dip_h * _dip_faktor
 
     # Start-Korrektur (NICHT lernend): wiederholte Ziel-Verfehlungen haben den
     # Start frueher gelegt (positiv), zu viele "zu frueh"-Laeufe ihn spaeter
