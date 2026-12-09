@@ -288,6 +288,34 @@ def test_webapp_schleust_kein_fremdes_html_ein():
     assert "wert.textContent = compressor.runtime_current" in html
 
 
+def test_webapp_escapt_regelkarten_texte_in_innerhtml():
+    """Regelnamen, Detailtexte und Entscheidungsgruende kommen aus der API/Config
+    und landen in den Regelkarten per innerHTML (container.innerHTML = rulesHtml
+    bzw. setAppHtml). Sie muessen escaped werden - sonst koennte ein Regeltext
+    wie ``<img onerror=...>`` HTML/JS einschleusen. Die Etappen-Zeilen waren
+    bereits escaped; Name/Detail/Grund beider Renderpfade sind es jetzt auch.
+    """
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
+    # Unescaped darf es nicht mehr geben (beide Renderpfade: Poll-Update + Voll-Render).
+    assert "+ r.name +" not in html
+    assert "+ detail +" not in html
+    assert "+ (erg.grund || '') +" not in html
+    # Escaped muss es jetzt sein.
+    assert "escapeHtml(r.name)" in html
+    assert "escapeHtml(detail)" in html
+    assert "escapeHtml(erg.grund || '')" in html
+
+
+def test_webapp_boiler_volumen_kein_falscher_fallback():
+    """Fehlt boiler.volumen_l in der API, darf die WebApp kein erfundenes
+    Volumen (frueher: 150 L) anzeigen - sie zeigt dann nur den Prozentwert.
+    """
+    html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
+    assert "boiler.volumen_l ?? 150" not in html
+    assert "boiler.volumen_l != null" in html
+    assert "' % warm'" in html
+
+
 def test_chart_fallback_warnt_statt_still_zu_scheitern():
     """Ohne CDN (Chart.js) bekommt der Nutzer eine sichtbare Meldung."""
     html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))

@@ -1585,15 +1585,15 @@
                                 '<div>Status: <span class="' + statusClass + '">' + statusText + '</span>' +
                                 ' &middot; Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') +
                                 (isWinner ? ' &middot; <b>GEWINNER</b>' : '') + '</div>' +
-                                '<div class="rule-grund">' + (erg.grund || '') + '</div></div>';
+                                '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div></div>';
                         }
 
                         let stateClass = isWinner ? 'winner' : 'loser';
                         if (!isWinner && erg && !erg.aktiv) stateClass = 'inactive';
 
                         return '<div class="rule-card ' + stateClass + '" onclick="toggleRuleDetail(' + idx + ')">' +
-                            '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + r.name + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
-                            '<div class="rule-detail">' + detail + '</div>' +
+                            '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
+                            '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
                             etappenHtml +
                             decisionHtml + '</div>';
                     }).join('') + calcStartUebersichtHtml(statusData && statusData.regel_ergebnisse);
@@ -2082,7 +2082,7 @@
             if (el('boiler-liter')) {
                 el('boiler-liter').textContent = Math.round(boiler.liter_warm ?? 0);
                 el('boiler-anteil').textContent = boiler.anteil_prozent != null
-                    ? boiler.anteil_prozent.toFixed(1) + ' % von ' + Math.round(boiler.volumen_l ?? 150) + ' L' : NO_DATA;
+                    ? boiler.anteil_prozent.toFixed(1) + ' % warm' + (boiler.volumen_l != null ? ' von ' + Math.round(boiler.volumen_l) + ' L' : '') : NO_DATA;
                 el('boiler-bar').style.width = Math.min(boiler.anteil_prozent ?? 0, 100) + '%';
             }
 
@@ -2356,8 +2356,8 @@
                         decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
                             '<div>Status: <span class="' + statusClass + '">' + statusText + '</span></div>' +
                             '<div>Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') + '</div>' +
-                              '<div class="rule-grund">' + (erg.grund || '') + '</div>' +
-                            '<div style="margin-top:4px">' + (erg.grund || '') + '</div></div>';
+                              '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div>' +
+                            '<div style="margin-top:4px">' + escapeHtml(erg.grund || '') + '</div></div>';
                     }
                 }
 
@@ -2369,8 +2369,8 @@
                 }
 
                 return '<div class="rule-card ' + stateClass + '" onclick="toggleRuleDetail(' + idx + ')">' +
-                    '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + r.name + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
-                    '<div class="rule-detail">' + detail + '</div>' +
+                    '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
+                    '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
                     decisionHtml + '</div>';
             }).join('') : '<div class="rule-detail">Keine Konfiguration geladen</div>';
 
