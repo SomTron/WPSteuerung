@@ -219,9 +219,9 @@ def _extract_ausschaltpunkt(
     return config.sicherheit.max_temp_c
 
 
-def _gelerntes_morgenfenster_mit_bonus(state, learning_engine):
+def _gelerntes_morgenfenster_mit_bonus(state, learning_engine, wochentag=None):
     """Morgenfenster + Komfort-Bonus (Punkt B): Bei Verletzungen 0.5h Vorlauf."""
-    fenster = pcl._gelerntes_morgenfenster(learning_engine)
+    fenster = pcl._gelerntes_morgenfenster(learning_engine, wochentag)
     if fenster is None:
         return None
     bonus = 0.0

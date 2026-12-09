@@ -295,13 +295,22 @@ def _set_stale_forecast(state) -> None:
         setattr(state.solar, name, None)
 
 
-def _gelerntes_morgenfenster(learning_engine):
+def _gelerntes_morgenfenster(learning_engine, wochentag=None):
     """Gelerntes Morgen-Zapffenster defensiv abfragen (alte Fakes fehlt es)."""
     if not learning_engine or not hasattr(
         learning_engine, "get_learned_morning_window"
     ):
         return None
     try:
+        # Wochentag durchreichen, damit die tagtyp-getrennte Morgen-
+        # Zielzeit greift (aeltere Engines/Fakes ohne Parameter fallen
+        # ueber TypeError auf den bisherigen Aufruf zurueck).
+        if wochentag is not None:
+            try:
+                return learning_engine.get_learned_morning_window(
+                    wochentag=wochentag)
+            except TypeError:
+                pass
         return learning_engine.get_learned_morning_window()
     except Exception as e:  # pragma: no cover - Lernen darf nie blockieren
         logging.debug(f"Morgenfenster nicht ermittelbar: {e}")
@@ -744,7 +753,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         pv_erzeugung_watt=getattr(state.solar, "pv_erzeugung", None),
         learned_evening_window=gelerntes_abendfenster,
         learned_morning_window=_gelerntes_morgenfenster_mit_bonus(
-            state, learning_engine
+            state, learning_engine, now_local.weekday()
         ),
         solar_stale=_solar_daten_veraltet(state),
         learned_heating_rate_unten=gelernte_rate_unten,

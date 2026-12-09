@@ -38,6 +38,8 @@ def _learning_summary(source):
             "total_cycles", "total_usage_events", "learned_evening_window",
             "learned_morning_target_hour", "morning_target_hour_samples",
             "learned_morning_window", "komfort_verletzungen_7d",
+            "learned_morning_target_hour_werk", "learned_morning_target_hour_we",
+            "morning_target_hour_samples_werk", "morning_target_hour_samples_we",
             "komfort_verletzungen_1d", "forecast_ratio",
             "forecast_ratio_samples", "forecast_hourly_deviations",
             "quellen", "surplus_stunden", "surplus_profil", "letzte_zapfung",

@@ -1712,6 +1712,23 @@
                     + '  |  Sa-So  Mittag ' + fmt(we.Mittag) + ' · Abend ' + fmt(we.Abend);
                 skEl.style.fontSize = '0.75rem';
             })();
+            // Lern-Diagnose (Alter, Residuen, Faktor-Saettigung)
+            (() => {
+                const driftEl = document.getElementById('learn-drift');
+                if (!driftEl) return;
+                const drift = lrn.lernstand_drift || {};
+                const warnungen = Array.isArray(drift.warnungen) ? drift.warnungen : [];
+                const details = drift.details || {};
+                if (!warnungen.length) {
+                    const zAlter = details.alter_letzte_zapfung_tage;
+                    const zAlterTxt = (zAlter == null) ? '' : ' · letzte Zapfung vor ' + Number(zAlter).toFixed(0) + 'T';
+                    driftEl.textContent = 'OK' + zAlterTxt;
+                    driftEl.style.color = '';
+                    return;
+                }
+                driftEl.textContent = warnungen.join(' · ');
+                driftEl.style.color = '#ffa726';
+            })();
             const ltEl = document.getElementById('learn-target');
             if (ltEl) {
                 if (lrn.learned_target_hour != null) {
@@ -1724,8 +1741,10 @@
                 setText('learn-fenster', (fw && fw.length === 2)
                     ? fw[0].toFixed(1).replace('.', ',') + ' - ' + fw[1].toFixed(1).replace('.', ',') + ' Uhr'
                     : 'noch nicht gelernt (<4 Zapfungen)');
-                [['winter', 'learn-rate-winter'], ['transition', 'learn-rate-transition'], ['summer', 'learn-rate-summer']].forEach(function(p) {
-                    const hr = (lrn.heat_rates || {})[p[0]] || {};
+                [['winter', 'learn-rate-winter'], ['fruehling', 'learn-rate-fruehling'], ['summer', 'learn-rate-summer'], ['herbst', 'learn-rate-herbst']].forEach(function(p) {
+                    const alle = lrn.heat_rates || {};
+                    // Altbestand "transition" als Fallback fuer Fruehling/Herbst.
+                    const hr = alle[p[0]] || alle['transition'] || {};
                     setText(p[1], (hr.avg != null ? Number(hr.avg).toFixed(2) + ' °C/h' : NO_DATA) +
                         ' (n=' + (hr.count ?? 0) + ')');
                 });
@@ -2591,8 +2610,9 @@
                         <div class="info-row"><span class="info-label">Gelernte Zapf-Zeit</span><span class="info-value" id="learn-target">—</span></div>
                         <div class="info-row"><span class="info-label">Abend-Fenster (gelernt)</span><span class="info-value" id="learn-fenster">—</span></div>
                         <div class="info-row"><span class="info-label">Heizrate Winter</span><span class="info-value" id="learn-rate-winter">—</span></div>
-                        <div class="info-row"><span class="info-label">Heizrate Uebergang</span><span class="info-value" id="learn-rate-transition">—</span></div>
+                        <div class="info-row"><span class="info-label">Heizrate Fruehling</span><span class="info-value" id="learn-rate-fruehling">—</span></div>
                         <div class="info-row"><span class="info-label">Heizrate Sommer</span><span class="info-value" id="learn-rate-summer">N/A</span></div>
+                        <div class="info-row"><span class="info-label">Heizrate Herbst</span><span class="info-value" id="learn-rate-herbst">—</span></div>
                         <div class="info-row"><span class="info-label">Lern-Basis</span><span class="info-value" id="learn-counts">-</span></div>
                         <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)">CalcStart richtet die Vorheizung an der gelernten Zapf-Zeit aus; MinTemp-Fenster folgen dem gelernten Abend-Fenster.</div>
                         <div class="info-row"><span class="info-label">Komfort-Verletzungen (7T)</span><span class="info-value" id="learn-komfort">—</span></div>
@@ -2603,6 +2623,7 @@
                                                 <div class="info-row"><span class="info-label">Letzte Zapfung</span><span class="info-value" id="learn-letzte-zapfung" style="font-size:0.75rem">—</span></div>
                                                 <div class="info-row"><span class="info-label">Zapfungs-Vorhaltung</span><span class="info-value" id="learn-zapf-vorhaltung" style="font-size:0.75rem">&mdash;</span></div>
                         <div class="info-row"><span class="info-label">Start-Korrektur (gelernt)</span><span class="info-value" id="learn-startkorrektur" style="font-size:0.75rem">&mdash;</span></div>
+                        <div class="info-row"><span class="info-label">Lern-Diagnose</span><span class="info-value" id="learn-drift" style="font-size:0.75rem">&mdash;</span></div>
                                                 <div class="info-row" style="font-size:0.75rem;color:var(--text-secondary)" id="learn-zapf-hinweis"></div>
 <!-- BUGFIX (22.10.2026): Der LERNSTAND - wie viele Rohdaten vorliegen
                              und wie weit das Gelernte fortgeschritten ist. Ohne das ist

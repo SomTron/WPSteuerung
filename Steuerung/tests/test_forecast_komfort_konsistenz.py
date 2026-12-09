@@ -15,7 +15,6 @@ from datetime import datetime, timedelta
 import pytest
 
 from learning_engine import LearningEngine
-import learning_engine as le
 
 
 def _engine(tmp_path):

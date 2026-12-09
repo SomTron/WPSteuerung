@@ -12,8 +12,6 @@
    gelernter Zielzeit); die Abweichungs-Regel ist in der ausgelieferten
    Config deaktiviert.
 """
-import pytest
-
 from json_config import CalculatedStartConfig
 from priority_control import evaluate_calculated_start
 
