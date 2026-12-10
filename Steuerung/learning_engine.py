@@ -2656,10 +2656,12 @@ class LearningEngine:
             isinstance(v, (int, float)) and not isinstance(v, bool)
             for v in (_s_unten, _e_unten, _s_mitte, _e_mitte)
         )
-        start_unten = float(_s_unten) if sensor_ok else 0.0
-        end_unten = float(_e_unten) if sensor_ok else 0.0
-        start_mitte = float(_s_mitte) if sensor_ok else 0.0
-        end_mitte = float(_e_mitte) if sensor_ok else 0.0
+        # sensor_ok garantiert numerische Werte - mypy kann das aus dem
+        # any()-Check nicht ableiten, daher explizit auf float verengt.
+        start_unten = float(_s_unten) if sensor_ok and _s_unten is not None else 0.0
+        end_unten = float(_e_unten) if sensor_ok and _e_unten is not None else 0.0
+        start_mitte = float(_s_mitte) if sensor_ok and _s_mitte is not None else 0.0
+        end_mitte = float(_e_mitte) if sensor_ok and _e_mitte is not None else 0.0
 
         delta_unten = max(0.1, end_unten - start_unten)
         delta_mitte = max(0.1, end_mitte - start_mitte)

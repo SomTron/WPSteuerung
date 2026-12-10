@@ -8,6 +8,7 @@ rechnet selbst nichts und liest keine SD-Karte im Request.
 from fastapi import APIRouter, Response
 
 import logging
+import math
 
 import api
 
@@ -25,7 +26,7 @@ def _num(value):
         f = float(value)
     except (TypeError, ValueError):
         return "NaN"
-    if f != f or f in (float("inf"), float("-inf")):
+    if math.isnan(f) or math.isinf(f):
         return "NaN"
     return repr(f)
 

@@ -498,12 +498,19 @@ def _etappen_heizzeit_h(
         _faktor = float(leistung_faktor or 1.0)
     except (TypeError, ValueError):
         _faktor = 1.0
-    if _faktor != 1.0 and parameter is not None:
+    if _faktor != 1.0 and parameter is not None and hasattr(parameter, "heizleistung_w"):
         try:
             from dataclasses import replace as _dc_replace
+            import typing as _typing
+
             _basis_leistung = float(getattr(parameter, "heizleistung_w", 0.0) or 0.0)
+            # `parameter` ist als `object` deklariert (Test-Fakes erlaubt) -
+            # mypy verlangt fuer replace() einen Dataclass-Typ. Das
+            # hasattr-Guard oben sichert zur Laufzeit ab, die Umwandlung
+            # beschreibt den intendierten Typ fuer die Typpruefung.
             parameter = _dc_replace(
-                parameter, heizleistung_w=_basis_leistung * _faktor)
+                _typing.cast(SpeicherParameter, parameter),
+                heizleistung_w=_basis_leistung * _faktor)
         except Exception:
             pass
     feld = getattr(etappe, "temperaturfuehler", "unten")

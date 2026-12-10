@@ -223,7 +223,7 @@ def safe_float(value: object, default: float = 0.0, field_name: str = "unknown")
 
 # ── CSV-Monatsrotation ────────────────────────────────────────────────
 
-def parse_csv_zeitstempel(raw) -> Optional[datetime]:
+def parse_csv_zeitstempel(raw: object) -> Optional[datetime]:
     """CSV-Zeitstempel robust parsen: ISO-Text ODER Excel-Seriennummer.
 
     Zentrale Implementierung (Konsolidierung 12/2026): frueher existierten
