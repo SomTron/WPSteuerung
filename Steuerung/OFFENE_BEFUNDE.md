@@ -20,6 +20,49 @@ nächsten Schritte – **nicht** eine Beschreibung des Soll-Zustands.
 | B5 | niedrig | `weather_forecast.py` | Docstring behauptete „IMMER genau 8 Werte", geliefert werden seit dem 7-Tage-Upgrade 9 (`forecast_tage`). | **erledigt** – Docstring nennt jetzt 9 Werte inkl. `forecast_tage`; die Tests nageln `len(result) == 9` an allen Erfolgs- und Fehlerpfaden fest |
 | B6 | mittel | `webapp/index.html`, `service-worker.js` | WebApp-Timeout `STATUS_TIMEOUT_MS` war 8 s und lag damit unter der realen `/status`-Dauer auf dem Pi. | **erledigt** (`2019248`: 12 s; hier Version `1.10.27` + Shell-Cache `v7`, damit die neue Hülle geladen wird) |
 | B7 | niedrig | Repo-Hygiene | Der unfertige Commit enthielt 28 Backup-CSVs (`backup/`), `csv log/heizungsdaten.csv`, `Updater/wp-manager.sh.bak`, `Steuerung/test_config.ini` und das Wegwerf-Skript `test_header_fix.py` (nur `print`, keine Assertions, legte `backup/` im Root an). | **erledigt** (entfernt, `.gitignore` ergänzt, echter Test `tests/test_csv_header_fix.py`) |
+| B8 | mittel | `safety_logic.py`, `main.py` (Alarmweg) | **Failsafe-Audit 12/2026:** Der Verdampfer-Schutz (`check_verdampfer_schutz`) war der einzige Schutzpfad ohne Meldung auf WARNING-Ebene. Sensorfehler (ERROR) und Übertemperatur (CRITICAL) erreichen den Betreiber über den TelegramHandler (ab WARNING am Root). Der Verdampfer-Block setzte nur `blocking_reason` und schwieg – und der dedizierte Alarmweg (`check_and_send_alerts`, Schritt 6) läuft nur im True-Zweig von `check_safety_limits`, wurde im False-Zweig also nie erreicht. Ein vereister Verdampfer, der jeden Start verhindert, blieb dadurch unsichtbar. | **erledigt** – gedrosselte WARNING im Verdampfer-Schutz (ungueltig + zu kalt), Regressionstest `test_verdampfer_block_gibt_eine_warnung_aus` |
+
+### Failsafe-Audit (12/2026) – geprüft und in Ordnung
+
+Der Audit hat die gesamte Schutz- und Sichtbarkeitskette geprüft. Folgende
+Punkte sind **korrekt verdrahtet** und blieben unverändert (hier festgehalten,
+damit niemand sie beim Refactoring „vereinfacht“):
+
+* **Einziger Sicherheits-Einstieg:** `pcl.check_safety_limits` bündelt
+  Sensorprüfung, Überhitzung (oben **und** unten) und Verdampfer-Schutz.
+  `test_safety_verdrahtung.py` nagelt die Verdrahtung fest (der historische
+  Bug vom 02.09.2026 – Funktion vorhanden, Aufruf gelöscht – ist genau
+  deshalb entstanden und genau deshalb jetzt getestet).
+* **Sensor-Degradation:** DS18B20-Lesung mit CRC-Check, Range-Check und
+  Median-of-3-Glitchfilter (`sensors.py`); Fehlerzähler mit logarithmischen
+  Warnungen; unplausible Werte werden in der Regel-Engine als DEFEKT
+  verworfen (`regel_helpers._parse_sensor`, −30…99 °C, Warn-Drossel 10 min).
+* **Fail-safe bei Phasenfehlern:** Daten- und Regelphase schalten bei Fehler
+  ab (`force=True`) und zählen `consecutive_control_errors`
+  (`main_phases.py`); optionale Phasen (VPN/Forecast/API-Health/Logging)
+  dürfen die Regelung nie blockieren.
+* **Not-Aus ist persistent und restart-fest:** Sperrdatei mit fsync,
+  Exitcode 42 gekoppelt an `RestartPreventExitStatus=42` in der Unit
+  (Contract-Test `test_notaus.py`); die Sperre wird **nur** explizit
+  aufgehoben (Telegram/API/Hand), nie durch Neustart/Crash.
+* **Startfehler vor dem Logging:** `startfehler_meldung.py` (nur
+  Standardbibliothek, wirft nie) schreibt Traceback in
+  `letzter_startfehler.txt`, meldet an Healthchecks + Telegram, gedrosselt
+  30 min je Signatur – Anzeige im Manager-Header (Option 27).
+* **Neustart-Schleifen-Dämpfung:** `start_daempfung.py` wartet ab dem 3.
+  Fehlstart in 10 min in-process (5 min), statt systemd neustarten zu
+  lassen; nur Startfehler werden gezählt, Laufzeit-Crashs starten sofort neu.
+* **Sichtbarkeit geschützter Zustände:** Not-Aus und Schutzgründe stehen in
+  der Statuszeile (`| NOT-AUS: …`, `| Blocking: …`) und über
+  `blocking_codes` klassifiziert in der WebApp; INFO-Sperren (Boiler warm,
+  Taktschutz) bleiben bewusst telegram-still.
+
+*Offen aus dem Audit (keine Fixes, nur Vermerke für die Live-Prüfung):*
+ein einzelner defekter Boiler-Fühler stoppt die Heizung weiterhin komplett
+(konservativ, schützt vor Überhitzung; Redundanz über „erster gültiger
+Fühler“ existiert nur im Notfallschutz, nicht in der Safety-Sperre) – bei
+gehäuften Sensorfehlern im Manager-Header (Option 3/16) prüfen, ob ein
+Fühler ersetzt werden muss.
 
 ### Was am unfertigen Commit konkret nachgearbeitet wurde
 

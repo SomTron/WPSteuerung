@@ -161,6 +161,18 @@ async def check_verdampfer_schutz(state, t_verd, set_kompressor_status_func: Cal
     if not is_valid_temperature(t_verd, min_temp=TEMP_VERD_MIN_VALID, max_temp=TEMP_VERD_MAX_VALID):
         state.control.ausschluss_grund = "Verdampfertemperatur ungültig"
         state.control.blocking_reason = "Verdampfer ungültig"
+        # Failsafe-Audit 12/2026: Dieser Schutzpfad loggte gar nichts. Die
+        # anderen Schutzfaelle melden sich auf ERROR/CRITICAL und erreichen
+        # ueber den TelegramHandler (ab WARNING am Root) den Betreiber; der
+        # Verdampfer-Schutz blieb stumm (nur blocking_reason/WebApp). Jetzt
+        # gedrosselte Warnung, damit ein Dauer-Block sichtbar wird, ohne den
+        # 10-s-Takt zu fluten.
+        if check_log_throttle(state, "_last_verdampfer_ungueltig_log", interval_minutes=30):
+            logging.warning(
+                "Verdampfer-Schutz blockiert: Verdampfertemperatur %s ungueltig "
+                "- Kompressorstart verhindert, laufender Kompressor wird abgeschaltet",
+                t_verd,
+            )
         if state.control.kompressor_ein:
             await set_kompressor_status_func(
                 state, False, force=True, end_grund="verdampfer_ungueltig"
@@ -214,6 +226,16 @@ async def check_verdampfer_schutz(state, t_verd, set_kompressor_status_func: Cal
         else:
             state.control.ausschluss_grund = f"Verdampfertemperatur zu niedrig ({t_verd:.1f} Grad < {verd_limit} Grad)"
             state.control.blocking_reason = f"Verdampfer zu kalt ({t_verd:.1f}°C < {verd_limit}°C)"
+
+        # Failsafe-Audit 12/2026: ohne diese Meldung blieb ein blockierender
+        # Verdampfer-Schutz fuer den Betreiber unsichtbar (siehe oben beim
+        # ungueltigen Wert). Gedrosselt wie alle Schutzmeldungen hier.
+        if check_log_throttle(state, "_last_verdampfer_block_log", interval_minutes=30):
+            logging.warning(
+                "Verdampfer-Schutz blockiert: %s (Verdampfer %s C, Grenze %s C) "
+                "- Kompressorstart verhindert, laufender Kompressor wird abgeschaltet",
+                state.control.blocking_reason, t_verd, verd_limit,
+            )
 
         if state.control.kompressor_ein:
             await set_kompressor_status_func(

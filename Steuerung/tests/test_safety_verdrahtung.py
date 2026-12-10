@@ -305,6 +305,35 @@ def test_main_ruft_check_safety_limits_auf():
 
 
 @pytest.mark.asyncio
+async def test_verdampfer_block_gibt_eine_warnung_aus(caplog):
+    """Failsafe-Audit 12/2026: der Verdampfer-Schutz war der einzige
+    Schutzpfad ohne jede Meldung auf WARNING-Ebene.
+
+    Sensorfehler loggt ERROR, Uebertemperatur CRITICAL - beides geht ueber
+    den TelegramHandler (ab WARNING am Root) aufs Handy. Der Verdampfer-
+    Schutz setzte nur blocking_reason und schwieg. Da `check_and_send_alerts`
+    (Schritt 6) nur im True-Zweig von check_safety_limits laeuft, erreichte
+    auch der dedizierte Alarmweg einen Verdampfer-Block nie. Ergebnis: ein
+    vereister Verdampfer, der jeden Start verhindert, blieb fuer den
+    Betreiber unsichtbar (nur WebApp/Log).
+    """
+    import logging
+
+    state = _state(t_verd=2.0)
+    with caplog.at_level(logging.WARNING):
+        erg, _setter = await _pruefe(state, 45.0, 35.0, 40.0, 2.0)
+
+    assert erg is False
+    warnungen = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnungen, (
+        "Verdampfer-Block muss eine WARNING+ ausloesen (TelegramHandler "
+        "haengt ab WARNING am Root) - sonst bleibt die Stoerung stumm"
+    )
+    assert any("Verdampfer" in r.getMessage() for r in warnungen), \
+        caplog.text
+
+
+@pytest.mark.asyncio
 async def test_verdampfer_ereignis_ist_ein_zeitstempel():
     """Der Verdampfer-Block nutzt die State-Zeit (nicht die Systemzeit).
 
