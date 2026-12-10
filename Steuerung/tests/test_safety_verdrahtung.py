@@ -61,6 +61,7 @@ def _state(t_oben=45.0, t_unten=35.0, t_mittig=40.0, t_verd=15.0,
         control=SimpleNamespace(
             kompressor_ein=kompressor_ein, blocking_reason=None,
             active_rule_name=None, ausschluss_grund=None,
+            sensor_notbetrieb=False, sensor_notbetrieb_fuehler=None,
         ),
         verdampfer_blocked=False,
         verdampfer_shutdowns=[],
@@ -144,38 +145,56 @@ async def test_ueberhitzung_schaltet_mit_end_code_ab():
     assert setter.await_args.kwargs.get("end_grund") == "uebertemperatur"
 
 
-# ── 2) Sensorfehler-Sperre ─────────────────────────────────────────────
+# ── 2) Sensorfehler: Notbetrieb bei EINEM, Sperre bei ZWEI defekten ────
+# Aenderung (Sensor-Notbetrieb, siehe notbetrieb.py): frueher blockierte
+# JEDER defekte Fuehler alles. Jetzt gilt: genau ein defekter Boiler-
+# Fuehler -> Notbetrieb (nur Notfallschutz, Schwelle gekappt); erst zwei
+# oder mehr defekte Fuehler legen die Heizung komplett still.
 
 @pytest.mark.asyncio
-async def test_sensorfehler_blockiert_und_schaltet_ab():
-    """NaN an einem Fuehler -> keine Heizung, laufender Zyklus AUS."""
+async def test_sensorfehler_ein_fuehler_startet_notbetrieb():
+    """NaN an EINEM Fuehler -> Notbetrieb statt Totalaus (12/2026).
+
+    Der laufende Zyklus wird NICHT mehr hart abgeschaltet; es heizt nur
+    noch der Notfallschutz mit gekappter Schwelle. Das ist der bewusste
+    Verhaltenswechsel aus dem Failsafe-Audit (B8-Vermerk)."""
     state = _state()
     erg, setter = await _pruefe(state, 45.0, float("nan"), 40.0, 15.0)
 
-    assert erg is False, "Sensorfehler muss blockieren"
-    assert "Sensor" in state.control.blocking_reason, state.control.blocking_reason
-    setter.assert_awaited_once()
-    assert setter.await_args.args[1] is False
+    assert erg is True, "Ein defekter Fuehler darf nicht mehr alles blockieren"
+    assert state.control.sensor_notbetrieb is True
+    assert state.control.sensor_notbetrieb_fuehler == "unten"
+    setter.assert_not_awaited()  # kein Hart-Abschalten im Notbetrieb
 
 
 @pytest.mark.asyncio
-async def test_abgerissener_fuehler_minus_127_blockiert():
-    """-127 C ist das klassische DS18B20-Fehlerbild ('Fuehler abgerissen')."""
+async def test_abgerissener_fuehler_minus_127_notbetrieb():
+    """-127 C ist das klassische DS18B20-Fehlerbild ('Fuehler abgerissen').
+    Ein einzelner: Notbetrieb. Ein zweiter dazu: Totalaus (Gegenprobe)."""
     state = _state()
     erg, setter = await _pruefe(state, -127.0, 35.0, 40.0, 15.0)
+    assert erg is True
+    assert state.control.sensor_notbetrieb_fuehler == "oben"
+    setter.assert_not_awaited()
 
-    assert erg is False
-    setter.assert_awaited_once()
+    # Zweitdefekt -> weiterhin alles aus (kein blinder Betrieb).
+    state2 = _state()
+    erg2, setter2 = await _pruefe(state2, -127.0, float("nan"), 40.0, 15.0)
+    assert erg2 is False
+    assert state2.control.sensor_notbetrieb is False
+    setter2.assert_awaited_once()
+    assert setter2.await_args.args[1] is False
 
 
 @pytest.mark.asyncio
-async def test_sensorfehler_bei_kompressor_aus_blockiert_start():
-    """Auch ohne laufenden Kompressor: ein Start darf nicht stattfinden."""
+async def test_sensorfehler_bei_kompressor_aus_notbetrieb():
+    """Ohne laufenden Kompressor: ein defekter Fuehler -> Notbetrieb
+    (Start nur ueber Notfallschutz moeglich), kein Abschalt-Aufruf."""
     state = _state(kompressor_ein=False)
     erg, setter = await _pruefe(state, 45.0, float("nan"), 40.0, 15.0)
 
-    assert erg is False
-    # Kein laufender Kompressor -> nichts abzuschalten, aber Start blockiert.
+    assert erg is True
+    assert state.control.sensor_notbetrieb is True
     setter.assert_not_awaited()
 
 

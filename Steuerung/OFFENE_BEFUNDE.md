@@ -64,6 +64,18 @@ Fühler“ existiert nur im Notfallschutz, nicht in der Safety-Sperre) – bei
 gehäuften Sensorfehlern im Manager-Header (Option 3/16) prüfen, ob ein
 Fühler ersetzt werden muss.
 
+**Nachtrag 12/2026 (Sensor-Notbetrieb umgesetzt):** Der Vermerk oben ist
+abgearbeitet. Genau ein defekter Boiler-Fühler aktiviert jetzt den
+**Sensor-Notbetrieb** (`notbetrieb.py`): nur der Notfallschutz heizt,
+Überhitzungs-Schwelle auf 50 °C gekappt, Lernen pausiert, Manual-Force
+gesperrt. Telegram meldet Eintritt (sofort), Tages-Erinnerung und
+Entwarnung; die Drossel verhindert Flut. Bei ≥2 defekten Fühlern bleibt
+es beim Totalaus, der Verdampfer-Schutz bleibt unverändert hart.
+Regressionstests: `tests/test_sensor_notbetrieb.py` (Verdrahtungsebene)
+plus angepasste Safety-Tests in `test_safety_verdrahtung.py`. Beim Audit
+ebenfalls gefunden und behoben: fehlende `None`-Guards für `t_oben` in
+Schritt 4 von `check_safety_limits` (Crash bei defektem oberen Fühler).
+
 ### Was am unfertigen Commit konkret nachgearbeitet wurde
 
 * **B3 (`api.py`)** – Der Cache rechnet nicht mehr im Request:

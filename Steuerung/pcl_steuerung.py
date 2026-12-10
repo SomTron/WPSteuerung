@@ -91,10 +91,17 @@ async def check_safety_limits(
     # kennen (Circular-Import) - deshalb der Override.
     ueberhitz = pcl._effektive_ueberhitzung_schwelle(state)
 
-    # Schritt 1: Sensorpruefung. Ein ungueltiger Messwert (NaN, -127 C eines
-    # abgerissenen DS18B20) heisst "keine Aussage moeglich" - dann darf
-    # weder geheizt noch ein laufender Zyklus fortgesetzt werden.
-    if not await pcl.check_for_sensor_errors(session, state, t_oben, t_unten, t_mittig):
+    # Schritt 1: Sensorpruefung + Sensor-Notbetrieb.
+    # - 0 defekte Fuehler: normal weiter.
+    # - Genau 1 defekter Fuehler: Notbetrieb (siehe notbetrieb.py) - es
+    #   heizt nur noch der Notfallschutz mit gekappter Schwelle. Eintritt,
+    #   taegliche Erinnerung und Entwarnung gehen an Telegram.
+    # - >= 2 defekte Fuehler: wie bisher alles aus (keine Aussage moeglich).
+    _nb_fuehler = await pcl.notbetrieb.pruefe_sensor_notbetrieb(
+        session, state, t_oben, t_unten, t_mittig
+    )
+    if _nb_fuehler is None and not await pcl.check_for_sensor_errors(
+            session, state, t_oben, t_unten, t_mittig):
         state.control.ausschluss_grund = "Sensorfehler"
         state.control.blocking_reason = "Sensor-Fehler"
         if state.control.kompressor_ein:
@@ -102,6 +109,8 @@ async def check_safety_limits(
                 state, False, force=True, end_grund="sensorfehler"
             )
         return False
+    if _nb_fuehler is not None:
+        ueberhitz = pcl.notbetrieb.effektive_ueberhitz_schwelle(state, ueberhitz)
 
     # Schritt 2: Ueberhitzungsschutz (Ausschalten). Waehrend einer
     # Legionellenfahrt dynamisch auf legionellen_max_temp_c angehoben,
@@ -143,13 +152,15 @@ async def check_safety_limits(
         max_temp_warn = 65.0  # Während Legionellenbetrieb
     else:
         # Nach Legionellenbetrieb: Warnung erst wieder bei normaler Temp wenn vorher Legionellen
+        # None-Guard: im Sensor-Notbetrieb kann t_oben fehlen (defekter
+        # Fuehler) - der Vergleich darf dann nicht crashen.
         last_was_legionellen = getattr(state, '_last_was_legionellen', False)
-        if last_was_legionellen and t_oben >= normal_max_temp_warn:
+        if last_was_legionellen and t_oben is not None and t_oben >= normal_max_temp_warn:
             max_temp_warn = 65.0  # Noch erhöht bis Temp unter normal - 1°C fällt
         else:
             max_temp_warn = normal_max_temp_warn
         # Reset wenn unter normal - 1°C gefallen
-        if t_oben < normal_max_temp_warn - 1.0:
+        if t_oben is not None and t_oben < normal_max_temp_warn - 1.0:
             state._last_was_legionellen = False
 
     if t_oben is not None and t_oben >= max_temp_warn:

@@ -32,6 +32,7 @@ from safety_logic import (
     check_verdampfer_schutz,  # noqa: F401  (von pcl_steuerung ueber pcl. genutzt)
     handle_critical_compressor_error,
 )
+import notbetrieb  # noqa: F401  (von pcl_steuerung ueber pcl.notbetrieb genutzt)
 from priority_control import (
     bewerte_alle_regeln,
     calcstart_nachtsperre_konflikt,
@@ -693,25 +694,43 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     # === 3. Gelernte Werte (Raten, Zapfung, Prognose-Kalibrierung) ===
     # Learning Engine aktualisieren (Heizzyklen + Zapfprofil + Solar-Tracking)
     # Die Abfrage ist in `_hole_gelernte_werte` ausgelagert.
-    (
-        gelernte_rate_unten,
-        gelernte_rate_gesamt,
-        gelernte_zielzeit,
-        gelerntes_abendfenster,
-        gelernte_zapfmenge_l,
-        zapf_vorhaltung_k,
-        fc_ratio,
-        surplus_profil,
-        recent_usage_events,
-        start_korrektur_mittag,
-        start_korrektur_abend,
-        speicher_leistung_faktor,
-        boiler_max_fuehler,
-    ) = _hole_gelernte_werte(
-        state, learning_engine, temp_dict, effektive_config, pv_leistung,
-        forecast_today_wh, hourly_forecast_watt, pv_flaeche, now_local,
-        planned_date,
-    )
+    #
+    # Sensor-Notbetrieb (siehe notbetrieb.py): Im Notbetrieb wird die
+    # Lernengine NICHT mit unvollstaendigen Daten gefuettert (kein falsches
+    # Lernen aus einem defekten Fuehler) - die gelernten Werte bleiben
+    # eingefroren, bis alle Fuehler wieder gueltig sind.
+    _sensor_notbetrieb = notbetrieb.sensor_notbetrieb_aktiv(state)
+    if _sensor_notbetrieb:
+        gelernte_rate_unten = gelernte_rate_gesamt = None
+        gelernte_zielzeit = gelerntes_abendfenster = None
+        gelernte_zapfmenge_l = 0.0
+        zapf_vorhaltung_k = 0.0
+        fc_ratio = 1.0
+        surplus_profil = None
+        recent_usage_events = []
+        start_korrektur_mittag = start_korrektur_abend = 0.0
+        speicher_leistung_faktor = 1.0
+        boiler_max_fuehler = "unten"
+    else:
+        (
+            gelernte_rate_unten,
+            gelernte_rate_gesamt,
+            gelernte_zielzeit,
+            gelerntes_abendfenster,
+            gelernte_zapfmenge_l,
+            zapf_vorhaltung_k,
+            fc_ratio,
+            surplus_profil,
+            recent_usage_events,
+            start_korrektur_mittag,
+            start_korrektur_abend,
+            speicher_leistung_faktor,
+            boiler_max_fuehler,
+        ) = _hole_gelernte_werte(
+            state, learning_engine, temp_dict, effektive_config, pv_leistung,
+            forecast_today_wh, hourly_forecast_watt, pv_flaeche, now_local,
+            planned_date,
+        )
     # ENDE LERNWERTE-AUSLAGERUNG
 
 
@@ -801,6 +820,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         ),
         legionellen_planned_date=planned_date,
         notfall_aktiv=bool(getattr(state.control, "notfall_aktiv", False)),
+        sensor_notbetrieb=_sensor_notbetrieb,
     )
 
     # === 7. Bewertung loggen (kompakt, nur bei Aenderung) ===

@@ -88,6 +88,11 @@ class ControlState:
         # gestartet haben (sonst wuerde der Schutzleiter bei warmem `oben`
         # jeden Heizlauf mit Prio 110 abwuergen).
         self.notfall_aktiv: bool = False
+        # Sensor-Notbetrieb (siehe notbetrieb.py): genau EIN defekter
+        # Boiler-Fuehler -> nur der Notfallschutz heizt noch, mit
+        # gekappter Ueberhitzungs-Schwelle; Lernen + Manual-Force pausieren.
+        self.sensor_notbetrieb: bool = False
+        self.sensor_notbetrieb_fuehler: Optional[str] = None
         self._soll_einschalten: bool = False
         self._soll_einschalten_bestaetigt: bool = False
         self._lauf_start_regel: Optional[str] = None

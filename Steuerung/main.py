@@ -1778,6 +1778,24 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
     # Ubertemperaturpruefung am unteren Fuehler tot waren. Die Delegation
     # existiert jetzt wieder (in check_safety_limits).
     if await pcl.check_safety_limits(session, state, state.sensors.t_oben, state.sensors.t_unten, state.sensors.t_mittig, state.sensors.t_verd, set_kompressor_status):
+        if manual_force_on and pcl.notbetrieb.sensor_notbetrieb_aktiv(state):
+            # Sensor-Notbetrieb (siehe notbetrieb.py): Ein manueller
+            # force_on darf die reduzierte Ueberwachung NICHT umgehen -
+            # es heizt nur der Notfallschutz. Der Wunsch wird verworfen.
+            state.control.manual_force_on_pending = False
+            _nb_fuehler = pcl.notbetrieb.sensor_notbetrieb_fuehler(state) or "?"
+            state.control.blocking_reason = (
+                f"Manuelles Einschalten im Sensor-Notbetrieb blockiert "
+                f"(Fuehler '{_nb_fuehler}' defekt, nur Notfallschutz aktiv)"
+            )
+            logging.warning(state.control.blocking_reason)
+            # Alarm ist Diagnose, nie Teil des Schutzpfads: ein Fehler
+            # darin darf den Notbetrieb-Abbruch niemals brechen.
+            try:
+                await check_and_send_alerts(session, state)
+            except Exception:
+                logging.exception("Alarm nach Manual-Force-Sperre fehlgeschlagen")
+            return False
         if manual_force_on:
             state.control.requested_rule_name = "API force_on"
             state.control.effective_rule_name = "API force_on"

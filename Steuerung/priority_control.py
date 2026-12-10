@@ -159,6 +159,7 @@ class RuleContext:
     start_korrektur_abend: float = 0.0
     speicher_leistung_faktor: float = 1.0
     boiler_max_fuehler: str = "unten"
+    sensor_notbetrieb: bool = False
 
 
 #: Feldreihenfolge fuer den positionalen Rueckwaerts-Wrapper.
@@ -174,8 +175,9 @@ _CTX_FIELD_ORDER = (
     "legionellen_planned_date", "notfall_aktiv", "pv_erzeugung_watt",
     "pv_fenster_stunde", "pv_fenster_aktiv", "pv_quelle_erlaubt",
     "pv_fenster_reserve_h", "forecast_hourly_wh", "zapf_vorhaltung_k",
-    "zapfmenge_l", "lauf_start_regel", "start_korrektur_mittag",
+        "zapfmenge_l", "lauf_start_regel", "start_korrektur_mittag",
     "start_korrektur_abend", "speicher_leistung_faktor", "boiler_max_fuehler",
+    "sensor_notbetrieb",
 )
 
 
@@ -263,6 +265,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     start_korrektur_mittag = ctx.start_korrektur_mittag
     start_korrektur_abend = ctx.start_korrektur_abend
     speicher_leistung_faktor = ctx.speicher_leistung_faktor
+    sensor_notbetrieb = ctx.sensor_notbetrieb
     boiler_max_fuehler = ctx.boiler_max_fuehler
     if now is None:
         now = datetime.now()
@@ -658,6 +661,18 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     else:
         # Nach Rueckkehr frischer Daten darf ein neues Stale-Ereignis sofort loggen.
         _last_stale_warning = None
+
+    # Sensor-Notbetrieb: nur der Notfallschutz (Prio 110) darf heizen.
+    # Alle anderen Ergebnisse werden pausiert, damit kein Legionellen-/PV-/
+    # CalcStart-Start mit unvollstaendigen Daten laeuft. Die Ergebnisse
+    # bleiben sichtbar (API/WebApp). Muss VOR der Gewinner-Wahl stehen.
+    if sensor_notbetrieb:
+        for e in ergebnisse:
+            if e.name != "Notfallschutz" and (e.aktiv or e.einschalten is not None):
+                e.aktiv = False
+                e.einschalten = None
+                e.set_reason_code("sensor_notbetrieb")
+                e.grund = "Sensor-Notbetrieb: nur Notfallschutz aktiv"
 
     # Nach der Stale-Pausierung die Kandidatenliste neu aufbauen. Die zuvor
     # gebaute Liste enthaelt dieselben Objekte, wurde aber vor der Mutation
