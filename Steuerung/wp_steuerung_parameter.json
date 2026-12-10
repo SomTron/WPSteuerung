@@ -177,7 +177,7 @@
     "solltemperatur_erhoehung_c": 3.0
   },
   "mindest_temp": {
-    "aktiv": true,
+    "aktiv": false,
     "prioritaet": 65,
     "eintraege": []
   },

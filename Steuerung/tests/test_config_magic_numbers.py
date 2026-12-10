@@ -393,11 +393,20 @@ def test_mittag_ist_eine_berechnete_etappe():
 
 
 def test_deployment_komfort_abgeschaltet():
-    """Komfort ist aus - CalcStart und MinTemp uebernehmen die Aufgabe."""
+    """Komfort und MinTemp sind aus - CalcStart traegt die Zeitgarantien allein.
+
+    Frueher: Komfort aus, MinTemp-Frueh/Mittag/Abend-Garantien aktiv.
+    Seit 05.11.2026 sind Mittag und Abend berechnete CalcStart-Etappen
+    (siehe test_mittag_ist_eine_berechnete_etappe /
+    test_projektkonfiguration_entscheidet_abendkomfort_vor). Die
+    MinTemp-Eintraege sind deshalb bewusst leer - 'aktiv': true daneben
+    war unehrlich (Regel existiert, feuert aber nie). Jetzt ehrlich
+    abgeschaltet; Logik + Defaults bleiben als getestete Reserve im Code.
+    """
     cfg = _deployment_cfg()
     assert cfg["komfort"]["aktiv"] is False
-    # Die zeitbezogenen Regeln bleiben aktiv.
-    assert cfg["mindest_temp"]["aktiv"] is True
+    assert cfg["mindest_temp"]["aktiv"] is False
+    assert cfg["mindest_temp"]["eintraege"] == []
     assert cfg["calculated_start"]["aktiv"] is True
 
 
