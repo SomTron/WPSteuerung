@@ -68,7 +68,10 @@ def _last_csv_row(path: str, delimiter: str) -> Tuple[List[str], Dict[str, str]]
     row = next(csv.reader([_tail_text(path)], delimiter=delimiter), [])
     if not row or (header and len(row) == 1 and not row[0].strip()):
         return header, {}
-    return header, dict(zip(header, row))
+    # strict=False: bisheriges defensives Verhalten - eine kaputte CSV-Zeile
+    # (mehr/weniger Spalten als der Header) darf den Manager-Status nicht
+    # zum Absturz bringen, sondern wird still auf die kürzere Länge gepaart.
+    return header, dict(zip(header, row, strict=False))
 
 
 def _count_data_rows(path: str) -> Optional[int]:
