@@ -69,8 +69,11 @@ jobs:
           echo "mypy OK"
 
       - name: Node einrichten (fuer ESLint)
-        # v4 richtet Node ein; die WebApp-Installation braucht npm.
-        uses: actions/setup-node@v4
+        # v5 richtet Node ein; die WebApp-Installation braucht npm.
+        # v4 lief noch auf Node 20 (von GitHub am 23.09.2026 entfernt und
+        # mit einer Warnung im Lauf quittiert) - v5 ist der Node-24-Stand.
+        # Der Vertragstest test_ci_workflow.py haelt den Mindeststand fest.
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 

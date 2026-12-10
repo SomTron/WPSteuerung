@@ -29,7 +29,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 WORKFLOW = os.path.join(ROOT, '.github', 'workflows', 'ci.yml')
 
 #: Actions-Major, die noch auf Node 20 laufen.
-NODE20_ALT = ("actions/checkout@v4", "actions/setup-python@v5")
+NODE20_ALT = ("actions/checkout@v4", "actions/setup-python@v5",
+              "actions/setup-node@v4")
 
 #: Mindestversionen, die Node 24 verwenden. Bewusst nicht die neuesten,
 #: sondern die ersten Node-24-Staende - kleinster Sprung, klarste
@@ -37,6 +38,10 @@ NODE20_ALT = ("actions/checkout@v4", "actions/setup-python@v5")
 MINIMUM = {
     "actions/checkout": 5,
     "actions/setup-python": 6,
+    # setup-node kam erst mit dem Lauf 48493658655 (23eddfa) in die Warnung:
+    # v4 lief auf Node 20 und wurde von GitHub auf 24 forciert. Der Test
+    # kannte die Action damals gar nicht - jetzt steht sie hier drin.
+    "actions/setup-node": 5,
 }
 
 
