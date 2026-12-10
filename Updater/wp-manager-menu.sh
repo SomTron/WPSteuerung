@@ -454,7 +454,7 @@ upload_fertig() {
     printf "${YELLOW}ACHTUNG: '%s' wird oeffentlich auf catbox.moe hochgeladen.${NC}\n" "$label"
     printf "Die Datei kann Betriebs-, Temperatur- und Entscheidungsdaten enthalten.\n"
     printf "URL ist ohne Login abrufbar. Upload jetzt ausfuehren? (j/N): "
-    read upload_reply
+    read -r upload_reply
     case "$upload_reply" in
         [Jj]*) ;;
         *) printf "Upload abgebrochen.\n"; return 0 ;;
@@ -738,7 +738,7 @@ show_entcheidungs_log() {
         return 1
     fi
     printf "${CYAN}Wie viele Entscheidungen anzeigen? (Default 30):${NC} "
-    read ent_lines
+    read -r ent_lines
     ent_lines="${ent_lines:-30}"
     if ! is_number "$ent_lines" || [ "$ent_lines" -eq 0 ]; then
         printf "${RED}Ungueltige Zeilenzahl - verwende Standardwert 30.${NC}\n"
@@ -888,7 +888,7 @@ show_analysis_quality() {
         printf "\n${YELLOW}Der Bericht stammt von Revision %s, das Repo steht auf %s.${NC}\n" \
             "$bericht_rev" "$repo_rev"
         printf "Die Auswertung ist damit aelter als der Code. Analyse jetzt neu erzeugen? (j/N): "
-        read neu_lauf
+        read -r neu_lauf
         case "$neu_lauf" in
             [Jj]*) run_auto_analysis ;;
         esac
@@ -1024,7 +1024,7 @@ api_key_erzeugen() {
         printf "Ein neuer Schluessel macht WebApp und Android-App sofort\n"
         printf "unbrauchbar, bis dort der neue eingetragen ist.\n"
         printf "Neuen Schluessel erzeugen? [j/N] "
-        read antwort
+        read -r antwort
         case "$antwort" in
             j|J|y|Y) ;;
             *) printf "Abgebrochen.\n"; return 0 ;;
@@ -1073,7 +1073,7 @@ api_key_erzeugen() {
 
     printf "\nNeustart noetig - die Datei wird nur beim Dienststart gelesen.\n"
     printf "Jetzt neu starten? [j/N] "
-    read antwort
+    read -r antwort
     case "$antwort" in
         j|J|y|Y) verify_service_action restart wpsteuerung && header_verwerfen ;;
         *) printf "Dienst nicht neu gestartet. Der Schluessel wirkt erst\n"
@@ -1117,7 +1117,7 @@ api_key_entfernen() {
     printf "WebApp und Android-App koennen danach nichts mehr schreiben,\n"
     printf "Telegram weiterhin schon. Die Heizung laeuft normal.\n"
     printf "Wirklich entfernen? [j/N] "
-    read antwort
+    read -r antwort
     case "$antwort" in
         j|J|y|Y) ;;
         *) printf "Abgebrochen.\n"; return 0 ;;
@@ -1130,7 +1130,7 @@ api_key_entfernen() {
     fi
     printf "Neustart noetig, damit der Dienst den Schluessel vergisst.\n"
     printf "Jetzt neu starten? [j/N] "
-    read antwort
+    read -r antwort
     case "$antwort" in
         j|J|y|Y) verify_service_action restart wpsteuerung && header_verwerfen ;;
         *) printf "Dienst nicht neu gestartet.\n" ;;
@@ -1151,7 +1151,7 @@ api_key_menu() {
         printf "4) Schluessel entfernen (Schreibzugriff wieder sperren)\n"
         printf "0) Zurueck zum Hauptmenue\n"
         printf "Choice: "
-        read api_choice
+        read -r api_choice
         case "$api_choice" in
             1) api_key_status ;;
             2) api_key_erzeugen ;;
@@ -1239,7 +1239,7 @@ stuerung_unit_installieren() {
         diff -u "$UNIT_ZIEL" "$UNIT_QUELLE" 2>/dev/null | head -n 30 || true
         echo ""
         printf "Bestehende Unit als .bak sichern und ersetzen? [j/N] "
-        read antwort
+        read -r antwort
         case "$antwort" in
             j|J|y|Y) ;;
             *) printf "Abgebrochen.\n"; return 0 ;;
@@ -1256,7 +1256,7 @@ stuerung_unit_installieren() {
 
     printf "\nNeustart noetig, damit die neue Unit und api.env wirken.\n"
     printf "Jetzt neu starten? [j/N] "
-    read antwort
+    read -r antwort
     case "$antwort" in
         j|J|y|Y) verify_service_action restart wpsteuerung && header_verwerfen ;;
         *) printf "Nicht neu gestartet - die Aenderung wirkt erst dann.\n"
@@ -1365,7 +1365,7 @@ except Exception:
     printf "Folgende Pakete werden entfernt:%s\n" "$installiert"
     printf "${YELLOW} Laufzeit-Pakete (fastapi, aiohttp, pandas, ...) bleiben.${NC}\n"
     printf "\nWirklich entfernen? [j/N] "
-    read antwort
+    read -r antwort
     case "$antwort" in
         j|J|y|Y) ;;
         *) printf "Abgebrochen.\n"; return 0 ;;
@@ -1401,7 +1401,7 @@ wait_for_key() {
     printf "\n${YELLOW}Drücke Enter, um ins Menü zurückzukehren...${NC}"
     # Strg+C wird auch hier abgefangen und fuehrt zurueck ins Menue
     # (menu_abbruch beendet den Prozess nicht mehr).
-    read dummy
+    read -r dummy
     return 0
 }
 
@@ -1478,7 +1478,7 @@ analysis_menu() {
         printf "5) Journal der Analyse (letzte 80 Zeilen)\n"
     printf "0) Zurueck zum Hauptmenue\n"
         printf "Choice: "
-        read analysis_choice
+        read -r analysis_choice
         case "$analysis_choice" in
             1) analysis_status ;;
             2) run_auto_analysis ;;
@@ -1840,7 +1840,7 @@ WPMODI
     echo ""
     printf "Choice: "
     CTRL_C_GEDRUECKT=0
-    read choice
+    read -r choice
     # Strg+C an der Prompt-Zeile: nicht als "Ungueltige Auswahl" melden,
     # sondern einfach das Menue neu zeichnen.
     if [ "$CTRL_C_GEDRUECKT" = "1" ]; then
@@ -1914,7 +1914,7 @@ WPMODI
         6)
             printf "${YELLOW}Der Dienst steuert Heizung, Solar und Legionellenprophylaxe.${NC}\n"
             printf "Trotzdem jetzt stoppen? (j/N): "
-            read stop_reply
+            read -r stop_reply
             case "$stop_reply" in
                 [Jj]*) ;;
                 *) printf "Abbruch - Dienst laeuft weiter.\n"; wait_for_key; continue ;;
@@ -1952,7 +1952,7 @@ WPMODI
             printf "${CYAN}Bis zu welchem Datum/Uhrzeit zurueck?${NC}\n"
             printf "Format: ${YELLOW}YYYY-MM-DD HH:MM:SS${NC} (z.B. ${GREEN}2026-08-08 16:00:00${NC})\n"
             printf "Eingabe: "
-            read log_target
+            read -r log_target
             if [ -z "$log_target" ]; then
                 printf "${RED}Keine Eingabe, Abbruch.${NC}\n"
                 wait_for_key
@@ -1992,13 +1992,13 @@ WPMODI
             ZYKLEN_CSV=$(finde_zyklen_csv)
             if [ -z "$ZYKLEN_CSV" ]; then
                 printf "${RED}Keine zyklen.csv gefunden. Der erste Eintrag entsteht nach"
-                printf " einem abgeschlossenen Kompressorzyklus;${NC}\\n"
-                printf "                alternativ Option 20 (Auto-Analyse) ausfuehren.\\n"
+                printf " einem abgeschlossenen Kompressorzyklus;${NC}\n"
+                printf "                alternativ Option 20 (Auto-Analyse) ausfuehren.\n"
                 wait_for_key
             else
                 frage_zeilen "${CYAN}Wie viele Zyklen anzeigen? (Enter = 20):${NC} " 20
                 zyk_n="$ZEILEN_ANTWORT"
-                printf "${CYAN}Zyklus-Historie: %s${NC}\\n" "$ZYKLEN_CSV"
+                printf "${CYAN}Zyklus-Historie: %s${NC}\n" "$ZYKLEN_CSV"
                 # BOM (UTF-8-Signatur) bleibt als Spalte 1 sichtbar
                 if command -v column >/dev/null 2>&1; then
                     {
@@ -2044,7 +2044,7 @@ WPMODI
                 # Analyse-Laeufen unter logs/analyse_*/.
                 upload_bestand zyklen "$ZYKLEN_CSV" "zyklen" "$REPO_ROOT/logs"
             else
-                printf "${RED}Fehler: keine zyklen.csv gefunden.${NC}\\n"
+                printf "${RED}Fehler: keine zyklen.csv gefunden.${NC}\n"
             fi
             wait_for_key
             ;;
@@ -2056,14 +2056,14 @@ WPMODI
             ;;
         19)
             LAUF_JSON="$TARGET_DIR/letzter_lauf.json"
-            printf "${CYAN}=== Lauf-Status / letzte Abstuerze ===${NC}\\n"
+            printf "${CYAN}=== Lauf-Status / letzte Abstuerze ===${NC}\n"
             if [ -f "$LAUF_JSON" ]; then
-                printf "${DIM}Datei: %s${NC}\\n" "$LAUF_JSON"
+                printf "${DIM}Datei: %s${NC}\n" "$LAUF_JSON"
                 cat "$LAUF_JSON"
-                printf "\\n\\n"
+                printf "\n\n"
             else
-                printf "${YELLOW}letzter_lauf.json existiert noch nicht.${NC}\\n"
-                printf "${DIM}(wird beim naechsten Start der Steuerung angelegt)${NC}\\n\\n"
+                printf "${YELLOW}letzter_lauf.json existiert noch nicht.${NC}\n"
+                printf "${DIM}(wird beim naechsten Start der Steuerung angelegt)${NC}\n\n"
             fi
 
             printf "${CYAN}--- Bewertung (startup_diagnose) ---${NC}\n"
@@ -2093,7 +2093,7 @@ WPMODI
                 printf "\n${DIM}Meldung an Healthcheck (/fail) und Telegram erfolgt je Fehler hoechstens alle 30 min.${NC}\n"
                 printf "${DIM}Journal: journalctl -u wpsteuerung -n 80 --no-pager${NC}\n"
                 printf "\n${YELLOW}Datei loeschen (Anzeige im Header zuruecksetzen)? [j/N]: ${NC}"
-                read sf_antwort
+                read -r sf_antwort
                 case "$sf_antwort" in
                     j|J|ja|Ja)
                         rm -f "$SF_DATEI" "$TARGET_DIR/startfehler_meldung.json"

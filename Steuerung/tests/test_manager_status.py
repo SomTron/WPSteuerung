@@ -175,7 +175,16 @@ def test_updater_resetet_nur_bei_identischem_dateistand():
     # Der Fallback existiert und vergleicht die Tree-Hashes
     assert "reset_bei_identischem_dateistand" in deploy
     assert "HEAD^{tree}" in deploy
-    assert "origin/$branch^{tree}" in deploy
+    # $_branch: das Skript hat keine POSIX-`local`-Variablen mehr (siehe
+    # unten) - die Funktionslokalen heissen jetzt _branch/_lokal_tree/...
+    assert "origin/$_branch^{tree}" in deploy
+
+    # POSIX-sh: `local` ist kein POSIX-Kommando (dash auf manchen Systemen
+    # kennt es nicht). Der Header von rpi-deploy.sh verspricht POSIX-
+    # Kompatibilitaet - die Funktionsvariablen laufen deshalb als globale
+    # Namen mit _-Praefix. Kein neuer `local`-Einsatz, sonst bricht das
+    # Skript unter einem strikten /bin/sh.
+    assert "    local " not in deploy
 
     # Und er nutzt bewusst NICHT --hard (das wuerde lokale Arbeit
     # vernichten - siehe test_updater_verwirft_lokale_aenderungen_nicht)

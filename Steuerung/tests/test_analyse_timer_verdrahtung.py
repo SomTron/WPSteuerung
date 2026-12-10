@@ -64,9 +64,10 @@ def test_deploy_installiert_und_aktiviert_den_timer():
     text = _deploy_text()
     # Beide Units muessen konkret INSTALLIERT werden - blosses Erwaehnen
     # des Namens reicht nicht.
-    assert re.search(r'install[^\n]*"\$timer_quelle"[^\n]*"\$timer_ziel"',
+    # $_...: ohne POSIX-`local` (siehe test_manager_status zur Regel)
+    assert re.search(r'install[^\n]*"\$_timer_quelle"[^\n]*"\$_timer_ziel"',
                      text), "Die Timer-Unit wird nicht installiert"
-    assert re.search(r'install[^\n]*"\$service_quelle"[^\n]*"\$service_ziel"',
+    assert re.search(r'install[^\n]*"\$_service_quelle"[^\n]*"\$_service_ziel"',
                      text), "Die Service-Unit wird nicht installiert"
     # Spezifisch: der Timer muss per `enable` aktiviert werden.
     # Ein blosses `start` laeuft nur einmal - der Timer waere dann

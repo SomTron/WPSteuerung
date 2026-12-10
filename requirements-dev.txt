@@ -24,6 +24,15 @@ pytest==9.2.0
 # pytest.ini nutzt asyncio_mode = auto; ohne dieses Paket laufen die
 # async-Tests nicht (bzw. werden still uebersprungen).
 pytest-asyncio==1.4.1.post1
+# httpx wird von starlette.testclient (TestClient, z.B. in
+# test_api_routen.py / test_webapp_contract.py) benoetigt. Starlette 1.10
+# versucht zuerst "httpx2" und faellt ohne dieses Paket auf "httpx"
+# zurueck. Fehlen beide, schlagen genau die TestClient-Tests mit
+# RuntimeError fehl (CI 10.12.2026: 2 failed / 2287 passed). Lokal war
+# httpx zufaellig vorhanden, in der CI nicht, weil es in keiner
+# requirements-Datei stand. httpx2 waere der Vorzugsweg von starlette,
+# ist hier aber nicht der verifizierte Stand - httpx 0.28.1 ist es.
+httpx==0.28.1
 
 # --- Statische Pruefung (auch in der CI) ---
 ruff==0.17.3           # Linter, Regelwerk in ruff.toml

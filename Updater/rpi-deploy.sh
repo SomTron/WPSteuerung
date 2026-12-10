@@ -70,30 +70,31 @@ backup_local_changes() {
 #
 #   Gibt 0 zurueck, wenn der Branch jetzt auf origin/<branch> steht.
 reset_bei_identischem_dateistand() {
-    local branch="$1"
-    local lokal_tree remote_tree
+    _branch="$1"   # ohne POSIX-`local`: Globale mit _-Praefix
+    _lokal_tree=""
+    _remote_tree=""
 
-    if ! git rev-parse --verify --quiet "origin/$branch" >/dev/null 2>&1; then
+    if ! git rev-parse --verify --quiet "origin/$_branch" >/dev/null 2>&1; then
         return 1
     fi
 
-    lokal_tree=$(git rev-parse "HEAD^{tree}" 2>/dev/null || echo "")
-    remote_tree=$(git rev-parse "origin/$branch^{tree}" 2>/dev/null || echo "")
+    _lokal_tree=$(git rev-parse "HEAD^{tree}" 2>/dev/null || echo "")
+    _remote_tree=$(git rev-parse "origin/$_branch^{tree}" 2>/dev/null || echo "")
 
-    if [ -z "$lokal_tree" ] || [ -z "$remote_tree" ]; then
+    if [ -z "$_lokal_tree" ] || [ -z "$_remote_tree" ]; then
         return 1
     fi
 
-    if [ "$lokal_tree" != "$remote_tree" ]; then
+    if [ "$_lokal_tree" != "$_remote_tree" ]; then
         # Echter inhaltlicher Unterschied - kein Reset. Der Betreiber
         # entscheidet (Merge, Cherry-Pick, manueller Reset).
-        color_print "$RED" "Dateistand weicht ab (lokal $lokal_tree / remote $remote_tree)."
+        color_print "$RED" "Dateistand weicht ab (lokal $_lokal_tree / remote $_remote_tree)."
         color_print "$YELLOW" "Kein automatisches Zuruecksetzen - bitte manuell zusammenfuehren."
         return 1
     fi
 
     color_print "$YELLOW" "Historie auf dem Pi weicht ab, Dateistand ist aber IDENTISCH."
-    color_print "$YELLOW" "Setze den Branch auf origin/$branch zurueck (aendert keinen Code)."
+    color_print "$YELLOW" "Setze den Branch auf origin/$_branch zurueck (aendert keinen Code)."
     #
     # BUGFIX (22.10.2026): bewusst 'git reset --soft', NICHT '--hard'.
     # '--hard' wuerde uncommittete Aenderungen an getrackten Dateien
@@ -103,8 +104,8 @@ reset_bei_identischem_dateistand() {
     # Branch-Zeiger und laesst Index und Arbeitsverzeichnis unberuehrt
     # - bei identischem Dateistand ist das exakt dasselbe Ergebnis,
     # ohne irgendeine Datei anzufassen.
-    if git reset --soft "origin/$branch" >/dev/null 2>&1; then
-        color_print "$GREEN" "Branch auf origin/$branch zurueckgesetzt.${NC}"
+    if git reset --soft "origin/$_branch" >/dev/null 2>&1; then
+        color_print "$GREEN" "Branch auf origin/$_branch zurueckgesetzt.${NC}"
         return 0
     fi
     color_print "$RED" "FEHLER: 'git reset --soft' fehlgeschlagen."
@@ -171,33 +172,33 @@ sync_service_unit() {
 # Der Timer ist additiv: fehlt die Unit im Repo, wird nur ein Hinweis
 # ausgegeben (kein Deploy-Abbruch).
 sync_analyse_timer() {
-    local timer_quelle="$REPO_DIR/Steuerung/wp-analyse.timer"
-    local service_quelle="$REPO_DIR/Steuerung/wp-analyse.service"
-    local timer_ziel="/etc/systemd/system/wp-analyse.timer"
-    local service_ziel="/etc/systemd/system/wp-analyse.service"
+    _timer_quelle="$REPO_DIR/Steuerung/wp-analyse.timer"
+    _service_quelle="$REPO_DIR/Steuerung/wp-analyse.service"
+    _timer_ziel="/etc/systemd/system/wp-analyse.timer"
+    _service_ziel="/etc/systemd/system/wp-analyse.service"
 
-    if [ ! -f "$timer_quelle" ] || [ ! -f "$service_quelle" ]; then
+    if [ ! -f "$_timer_quelle" ] || [ ! -f "$_service_quelle" ]; then
         color_print "$YELLOW" "  Hinweis: Analyse-Unit fehlt im Repo - Timer nicht synchronisiert."
         return 0
     fi
 
-    local geaendert=0
-    if [ ! -f "$timer_ziel" ] || ! cmp -s "$timer_quelle" "$timer_ziel"; then
-        if ! sudo install -m 0644 "$timer_quelle" "$timer_ziel"; then
+    _geaendert=0
+    if [ ! -f "$_timer_ziel" ] || ! cmp -s "$_timer_quelle" "$_timer_ziel"; then
+        if ! sudo install -m 0644 "$_timer_quelle" "$_timer_ziel"; then
             color_print "$YELLOW" "  Warnung: Analyse-Timer nicht kopierbar"
             return 0
         fi
-        geaendert=1
+        _geaendert=1
     fi
-    if [ ! -f "$service_ziel" ] || ! cmp -s "$service_quelle" "$service_ziel"; then
-        if ! sudo install -m 0644 "$service_quelle" "$service_ziel"; then
+    if [ ! -f "$_service_ziel" ] || ! cmp -s "$_service_quelle" "$_service_ziel"; then
+        if ! sudo install -m 0644 "$_service_quelle" "$_service_ziel"; then
             color_print "$YELLOW" "  Warnung: Analyse-Service nicht kopierbar"
             return 0
         fi
-        geaendert=1
+        _geaendert=1
     fi
 
-    if [ "$geaendert" = "1" ]; then
+    if [ "$_geaendert" = "1" ]; then
         sudo systemctl daemon-reload || true
         printf "  Analyse-Unit aktualisiert.\n"
     fi
@@ -446,7 +447,7 @@ printf "6. WireGuard installieren/prüfen\n"
 printf "0. Abbrechen\n"
 
 printf "Waehle (0-6): "
-read choice
+read -r choice
 
 case "$choice" in
     1)
@@ -489,7 +490,7 @@ case "$choice" in
         printf "  Info:   %s\n" "$REM_MSG"
 
                                                 printf "\nUpdate durchfuehren? (j/n): "
-        read confirm
+        read -r confirm
         if [ "$confirm" = "j" ] || [ "$confirm" = "J" ]; then
             printf "\n${CYAN}Aktualisiere Branch '%s' (nur Fast-Forward)...${NC}\n" "$CURRENT_BRANCH"
             if git pull --ff-only origin "$CURRENT_BRANCH"; then
@@ -542,7 +543,7 @@ case "$choice" in
         printf "\n${CYAN}Verfuegbare Branches:${NC}\n"
         git branch -a | grep -v HEAD
         printf "Zu welchem Branch wechseln? (z.B. master/refactoring-wip): "
-        read raw_branch
+        read -r raw_branch
 
         # Bereinige Branch-Namen und validiere sie als echte Git-Referenz.
         target_branch=$(printf '%s\n' "$raw_branch" | sed -e 's|^remotes/origin/||' -e 's|^origin/||')
@@ -571,7 +572,7 @@ case "$choice" in
 
         printf "${GREEN}Zu Branch '%s' gewechselt!${NC}\n" "$target_branch"
         printf "Service neu starten? (j/n): "
-        read reply
+        read -r reply
         case "$reply" in
             [Jj]*)
                 verify_service_restart "$SERVICE_NAME"
@@ -591,7 +592,7 @@ case "$choice" in
         printf "\n${CYAN}Verfuegbare Branches:${NC}\n"
         git branch -a | grep -v HEAD
         printf "Zu welchem Branch wechseln? (z.B. master/refactoring-wip): "
-        read raw_branch
+        read -r raw_branch
 
         # Bereinige Branch-Namen und validiere sie als echte Git-Referenz.
         target_branch=$(printf '%s\n' "$raw_branch" | sed -e 's|^remotes/origin/||' -e 's|^origin/||')
@@ -634,7 +635,7 @@ case "$choice" in
         printf "  Info:   %s\n" "$REM_MSG"
 
         printf "\nWechsel und Update durchfuehren? (j/n): "
-        read confirm
+        read -r confirm
         if [ "$confirm" = "j" ] || [ "$confirm" = "J" ]; then
             printf "${CYAN}Wechsle zu Branch '%s'...${NC}\n" "$target_branch"
 
@@ -649,8 +650,11 @@ case "$choice" in
                 printf "${GREEN}Branch gewechselt und aktualisiert!${NC}\n"
             elif reset_bei_identischem_dateistand "$target_branch"; then
                 # Historie umgeschrieben, Dateistand aber identisch.
-                printf "${GREEN}Branch ist aktuell.${NC}\n"
-                # Klar benennen statt unter `set -e` still zu beenden.
+                # Wie Option 1: kein Fehler - der Dateistand stimmt, der
+                # Service wird unten neu gestartet.
+                printf "${GREEN}Branch ist aktuell (Dateistand identisch).${NC}\n"
+            else
+                # Unter `set -e` wuerde das Skript hier still beenden.
                 color_print "$RED" "FEHLER: 'git pull --ff-only' fehlgeschlagen - Branch nicht aktualisiert."
                 color_print "$YELLOW" "Der Service wurde NICHT neu gestartet."
                 exit 1
@@ -734,7 +738,7 @@ case "$choice" in
         else
             printf "${GREEN}Konfiguration gefunden.${NC}\n"
             printf "WireGuard Service (re)starten? (j/n): "
-            read reply
+            read -r reply
             case "$reply" in
                 [Jj]*)
                     sudo systemctl enable wg-quick@wg0
