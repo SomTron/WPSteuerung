@@ -285,6 +285,77 @@ async def test_manual_force_im_notbetrieb_blockiert():
 
 # ── 8) Getter: defensiv gegen Mocks/Alt-States ───────────────────────────
 
+
+# ── 9) Live-Config: Notfallschutz darf nicht blind werden ────────────────
+
+def test_live_config_notfallschutz_fuehler_auto():
+    """Guard: In der produktiven JSON muss der Notfallschutz-Fuehler
+    "auto" sein. Mit fixem "oben" waere er bei defektem oberen Fuehler
+    blind - und der Sensor-Notbetrieb (der nur den Notfallschutz heizen
+    laesst) wuerde ins Leere laufen: nichts heizt mehr."""
+    import json as _json
+    pfad = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "wp_steuerung_parameter.json",
+    )
+    with open(pfad, encoding="utf-8") as f:
+        daten = _json.load(f)
+    assert daten["notfallschutz"]["temperaturfuehler"] == "auto", (
+        "Notfallschutz-Fuehler in Live-Config muss 'auto' sein "
+        "(oben->mittig->unten), sonst ist er bei defektem 'oben' blind"
+    )
+
+
+@pytest.mark.asyncio
+async def test_notbetrieb_notfallschutz_feuert_ueber_mittig():
+    """oben defekt + Notbetrieb: der Notfallschutz (auto) faellt auf
+    mittig zurueck und startet bei Kaelte - sonst waere der Notbetrieb
+    wirkungslos."""
+    state = _state(t_unten=30.0)
+    state.control.sensor_notbetrieb = True
+    state.control.sensor_notbetrieb_fuehler = "oben"
+    state.sensors.t_oben = None
+    from json_config import WPSteuerungConfig
+    cfg = WPSteuerungConfig()
+    assert cfg.notfallschutz.temperaturfuehler == "auto"
+    cfg.notfallschutz.einschalten_bei_c = 36.0
+    cfg.notfallschutz.ausschalten_bei_c = 38.0
+    cfg.notfallschutz.aktiv = True
+    state.priority_config = cfg
+    state.priority_config.sicherheit.nachtsperre_start = 19
+    state.priority_config.sicherheit.nachtsperre_ende = 8
+    state.solar = SimpleNamespace(feedinpower=0.0, acpower=0.0,
+                                  pv_erzeugung=None, soc=None, batpower=None,
+                                  last_api_call=None, forecast_today=None,
+                                  forecast_tomorrow=None, forecast_day2=None,
+                                  forecast_hourly_wm2=None,
+                                  forecast_tage_wh_m2=None,
+                                  energy_source="Netz")
+    state.bademodus_aktiv = False
+    state.urlaubsmodus_aktiv = False
+    state.sommer_modus_aktiv = False
+    state.legionellen_last_done = None
+    state.legionellen_started_at = None
+    state.legionellen_unvollstaendig = False
+    state.legionellen_target_reached_at = None
+    state.legionellen_planned_date = None
+    state.legionellen_planned_tag = None
+    state.last_forecast_update = None
+    state.forecast_stale = False
+    state.forecast_age_s = None
+    state.stats = SimpleNamespace(last_compressor_on_time=None)
+    state.control.previous_modus = "Notfallschutz"
+    state.control._gewinner_bestaetigt_seit = None
+
+    erg = await pcl.determine_mode_and_setpoints(
+        state, 30.0, 32.0, learning_engine=None,
+    )
+    assert erg["gewinner_ergebnis"] is not None
+    assert erg["gewinner_ergebnis"].name == "Notfallschutz"
+    assert erg["gewinner_ergebnis"].einschalten is True
+    assert "mittig" in erg["gewinner_ergebnis"].grund, erg["gewinner_ergebnis"].grund
+
+
 def test_getter_mock_sicher():
     from unittest.mock import MagicMock
 

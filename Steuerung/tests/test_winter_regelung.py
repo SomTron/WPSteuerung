@@ -260,9 +260,16 @@ class TestProjektkonfiguration:
         return mgr.config
 
     def test_notfallschutzt_nur_den_oberen_fuehler(self):
-        """Nutzerwunsch: Der Notfallschutz ist ein reiner Schutzleiter fuer den
-        oberen Fühler - er darf die Komforttemperatur nicht mitsteuern."""
-        assert self._cfg().notfallschutz.temperaturfuehler == "oben"
+        """Sensor-Notbetrieb (12/2026): 'auto' statt fix 'oben'.
+
+        Frueher fix auf 'oben' (Nutzerwunsch: reiner Schutzleiter fuer den
+        oberen Fuehler). Mit dem Sensor-Notbetrieb waere das eine Falle:
+        faellt 'oben' aus, ist der Notfallschutz blind - und der Notbetrieb
+        (der nur den Notfallschutz heizen laesst) wuerde ins Leere laufen.
+        'auto' bevorzugt weiterhin 'oben' (oben->mittig->unten, erster
+        gueltiger entscheidet), faellt aber auf 'mittig'/'unten' zurueck.
+        Die Schutzleiter-Eigenschaft bleibt: 36/38 C (siehe Nachbartest)."""
+        assert self._cfg().notfallschutz.temperaturfuehler == "auto"
 
     def test_notfallschutz_schaltet_bei_38c_ab(self):
         """Der Notfallschutz endet bei 38 C und bleibt damit ein Schutzleiter."""

@@ -37,7 +37,7 @@
     "prioritaet": 110,
     "einschalten_bei_c": 36.0,
     "ausschalten_bei_c": 38.0,
-    "temperaturfuehler": "oben",
+    "temperaturfuehler": "auto",
     "bis_uhr": 22,
     "mindestlaufzeit_min": 10
   },
