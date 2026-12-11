@@ -120,6 +120,9 @@ from constants import (
     MEMORY_LOG_INTERVAL_SEC,  # noqa: F401  (von main_diagnose ueber main. genutzt)
     RAM_KRITISCH_VERFUEGBAR_KB,  # noqa: F401  (von main_diagnose ueber main. genutzt)
     AUSWERTUNG_CACHE_REFRESH_SEC,
+    LCD_WRITE_TIMEOUT_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
+    LCD_PAUSE_NACH_FEHLERN_SEC,  # noqa: F401
+    LCD_FEHLER_BIS_PAUSE,  # noqa: F401
 )
 
 # Global objects
@@ -1858,6 +1861,92 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
 # LAST_STATE_FILE) liegen in `main_state_io.py`. Re-Export vor dem __main__-Block.
 
 
+# LCD-Schutz (Befund 07.12.2026, 121 min Log-/CSV-Luecke ohne Neustart):
+# Der I2C-Write ist synchron und kann ohne Exception haengen. Er laeuft
+# deshalb in einem Thread mit harter Deadline; ein Lock verhindert
+# parallele Writes (ein abgebrochener Thread kann nativ weiterlaufen),
+# und nach LCD_FEHLER_BIS_PAUSE Fehlern wird das Display fuer
+# LCD_PAUSE_NACH_FEHLERN_SEC ausgesetzt statt die Schleife zu belasten.
+_lcd_schreib_lock = threading.Lock()
+_lcd_fehler_zaehler = 0
+_lcd_pause_bis_mono: float | None = None
+
+
+def _lcd_fehler_vermerken(state) -> None:
+    """Fehler/Timeout zaehlen; ab der Schwelle das LCD zeitweise pausieren."""
+    global _lcd_fehler_zaehler, _lcd_pause_bis_mono
+    _lcd_fehler_zaehler += 1
+    if _lcd_fehler_zaehler >= LCD_FEHLER_BIS_PAUSE:
+        _lcd_pause_bis_mono = _state_monotonic(state) + LCD_PAUSE_NACH_FEHLERN_SEC
+        logging.warning(
+            "LCD nach %d Fehlversuchen fuer %ds pausiert - Anzeige aus, "
+            "Regelung/Logging laufen weiter",
+            _lcd_fehler_zaehler, LCD_PAUSE_NACH_FEHLERN_SEC,
+        )
+        _lcd_fehler_zaehler = 0
+
+
+async def _schreibe_lcd_sicher(state, zeilen) -> None:
+    """LCD-Write entkoppelt ausfuehren; Fehler/Timeout nie weiterreichen.
+
+    Der synchrone I2C-Zugriff laeuft via asyncio.to_thread mit Deadline.
+    ``asyncio.wait_for`` kann einen haengenden nativen Thread nicht
+    abbrechen - deshalb Lock (kein paralleler Write) plus Pause nach
+    mehreren Fehlern. Ein LCD-Fehler darf CSV/Regelung niemals stoppen.
+    """
+    global _lcd_fehler_zaehler, _lcd_pause_bis_mono
+    if _lcd_pause_bis_mono is not None:
+        if _state_monotonic(state) < _lcd_pause_bis_mono:
+            return
+        _lcd_pause_bis_mono = None
+        logging.info("LCD-Pause abgelaufen - Anzeige wird wieder versucht")
+    manager = hardware_manager
+    if manager is None or _lcd_schreib_lock.locked():
+        return
+    _lcd_schreib_lock.acquire()
+    ausgang: dict[str, object] = {}
+
+    def _runner() -> None:
+        # Der Lock gehoert zum Worker: Bei einem Timeout haelt er ihn so
+        # lange, bis der native I2C-Aufruf wirklich zurueckkehrt. Dadurch
+        # kann kein zweiter Write parallel auf dem Bus landen.
+        try:
+            ausgang["ergebnis"] = manager.write_lcd(*zeilen)  # type: ignore[union-attr]
+        except Exception as exc:  # noqa: BLE001 - wird unten nur geloggt/gezaehlt
+            ausgang["fehler"] = exc
+        finally:
+            _lcd_schreib_lock.release()
+
+    thread = threading.Thread(target=_runner, daemon=True, name="lcd-write")
+    try:
+        thread.start()
+    except Exception:
+        logging.exception("LCD-Worker konnte nicht gestartet werden")
+        _lcd_schreib_lock.release()
+        _lcd_fehler_vermerken(state)
+        return
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(thread.join),
+            timeout=LCD_WRITE_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        logging.warning(
+            "LCD-Write nach %.1fs nicht fertig (I2C haengt?) - "
+            "Anzeige uebersprungen, CSV/Regelung laufen weiter",
+            LCD_WRITE_TIMEOUT_SEC,
+        )
+        _lcd_fehler_vermerken(state)
+        return
+    if "fehler" in ausgang:
+        logging.error("LCD-Write fehlgeschlagen: %s", ausgang["fehler"])
+        _lcd_fehler_vermerken(state)
+    elif ausgang.get("ergebnis") is False:
+        _lcd_fehler_vermerken(state)
+    else:
+        _lcd_fehler_zaehler = 0
+
+
 async def log_system_state(state):
     """Schreibt CSV-Log, aktualisiert LCD und loggt Temperaturen + Entscheidungen."""
     # Stunde einmalig pruefen, damit auch ein dauerhaft laufender Pi
@@ -1962,12 +2051,12 @@ async def log_system_state(state):
     rule_name = getattr(state.control, 'active_rule_name', '') or ''
     if rule_name and len(rule_name) > 12:
         rule_name = rule_name[:12]
-    hardware_manager.write_lcd(
+    await _schreibe_lcd_sicher(state, [
         f"E:{state.sensors.t_oben if state.sensors.t_oben else 0:.1f} U:{state.sensors.t_unten if state.sensors.t_unten else 0:.1f}",
         f"M:{state.sensors.t_mittig if state.sensors.t_mittig else 0:.1f} V:{state.sensors.t_verd if state.sensors.t_verd else 0:.0f}",
         f"{'ON' if state.control.kompressor_ein else 'OFF'} PV:{pv_w:.0f}W {rule_name[:7]}",
-        f"{state.solar.soc if state.solar.soc else 0}% {state.control.previous_modus[:7] if state.control.previous_modus else ''}"
-    )
+        f"{state.solar.soc if state.solar.soc else 0}% {state.control.previous_modus[:7] if state.control.previous_modus else ''}",
+    ])
 
     # 4. CSV Logging
     try:

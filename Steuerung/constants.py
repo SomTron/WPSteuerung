@@ -200,6 +200,15 @@ STALE_ALARM_MINUTEN: float = 90.0
 # --- GPIO / Hardware ---
 RELAY_ON_STATE: int = 1
 RELAY_OFF_STATE: int = 0
+# LCD: Der synchrone I2C-Write laeuft in main.log_system_state() in einem
+# Thread mit harter Deadline. Nach 3 Fehl-/Timeout-Versuchen bleibt das
+# Display fuer LCD_PAUSE_NACH_FEHLERN_SEC aus, statt die Hauptschleife
+# weiter zu belasten. Befund 07.12.2026: 121 min ohne Log-/CSV-Zeile nach
+# der ersten Statuszeile - ein haengender Display-Write ist im synchronen
+# Pfad die einzige Stelle, die genau dieses Bild ohne Neustart erzeugt.
+LCD_WRITE_TIMEOUT_SEC: float = 2.0
+LCD_PAUSE_NACH_FEHLERN_SEC: int = 300
+LCD_FEHLER_BIS_PAUSE: int = 3
 
 # --- Network / API ---
 # ACHTUNG: Das sind die DEFAULT-Werte. Tatsaechlich verwendet wird

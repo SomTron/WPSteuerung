@@ -52,8 +52,8 @@ class MockHardwareManager(HardwareInterface):
             return self.pressure_sensor_value
         return True  # Default: OK
     
-    def write_lcd(self, line1: str = "", line2: str = "", line3: str = "", line4: str = "") -> None:
-        """Mock LCD write with content tracking."""
+    def write_lcd(self, line1: str = "", line2: str = "", line3: str = "", line4: str = "") -> bool:
+        """Mock LCD write with content tracking (True wie Interface-Vertrag)."""
         if self.lcd_initialized:
             self.lcd_content = [
                 line1.ljust(20)[:20],
@@ -63,6 +63,7 @@ class MockHardwareManager(HardwareInterface):
             ]
             self.lcd_history.append(self.lcd_content.copy())
             logging.debug(f"Mock LCD: {self.lcd_content}")
+        return True
     
     def cleanup(self) -> None:
         """Mock cleanup."""

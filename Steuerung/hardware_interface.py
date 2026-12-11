@@ -30,9 +30,10 @@ class HardwareInterface(ABC):
         pass
     
     @abstractmethod
-    def write_lcd(self, line1: str = "", line2: str = "", line3: str = "", line4: str = "") -> None:
+    def write_lcd(self, line1: str = "", line2: str = "", line3: str = "", line4: str = "") -> bool:
         """
-        Write text to LCD display.
+        Write text to LCD display. True = geschrieben (oder bewusst
+        uebersprungen, z. B. Mock ohne Anzeige), False = Schreibfehler.
         
         Args:
             line1-4: Text for each line (max 20 chars)
