@@ -21,6 +21,97 @@ nächsten Schritte – **nicht** eine Beschreibung des Soll-Zustands.
 | B6 | mittel | `webapp/index.html`, `service-worker.js` | WebApp-Timeout `STATUS_TIMEOUT_MS` war 8 s und lag damit unter der realen `/status`-Dauer auf dem Pi. | **erledigt** (`2019248`: 12 s; hier Version `1.10.27` + Shell-Cache `v7`, damit die neue Hülle geladen wird) |
 | B7 | niedrig | Repo-Hygiene | Der unfertige Commit enthielt 28 Backup-CSVs (`backup/`), `csv log/heizungsdaten.csv`, `Updater/wp-manager.sh.bak`, `Steuerung/test_config.ini` und das Wegwerf-Skript `test_header_fix.py` (nur `print`, keine Assertions, legte `backup/` im Root an). | **erledigt** (entfernt, `.gitignore` ergänzt, echter Test `tests/test_csv_header_fix.py`) |
 | B8 | mittel | `safety_logic.py`, `main.py` (Alarmweg) | **Failsafe-Audit 12/2026:** Der Verdampfer-Schutz (`check_verdampfer_schutz`) war der einzige Schutzpfad ohne Meldung auf WARNING-Ebene. Sensorfehler (ERROR) und Übertemperatur (CRITICAL) erreichen den Betreiber über den TelegramHandler (ab WARNING am Root). Der Verdampfer-Block setzte nur `blocking_reason` und schwieg – und der dedizierte Alarmweg (`check_and_send_alerts`, Schritt 6) läuft nur im True-Zweig von `check_safety_limits`, wurde im False-Zweig also nie erreicht. Ein vereister Verdampfer, der jeden Start verhindert, blieb dadurch unsichtbar. | **erledigt** – gedrosselte WARNING im Verdampfer-Schutz (ungueltig + zu kalt), Regressionstest `test_verdampfer_block_gibt_eine_warnung_aus` |
+| B9 | mittel | `regel_notfallschutz.py` (Tages-Cutoff), `wp_steuerung_parameter.json` | **Log-Audit 12/2026 (Nacht 01./02.12.):** 19 Notfallschutz-Zyklen à exakt 10,2 min im Netzbetrieb. Ursache ist eine Wechselwirkung, kein einzelner Fehler: Der Tages-Cutoff (`bis_uhr=22`) beendet jeden Notfall-Lauf nach der eigenen Mindestlaufzeit (10 min), obwohl `oben` bei 36 °C steht und `unten` erst bei ~21 °C ist. Danach schaltet die Untertemperatur-Ausnahme wegen `oben <= 36` sofort wieder ein (Mindestpause 15 min). Ergebnis: 10 min an / 15 min aus die ganze Nacht, Speicher wird nie zur Ruhe geladen. | **erledigt (Fix A)** – Cutoff erst nach `nacht_mindestdauer_min` (30 min) Laufzeit im Nachtfenster scharf; s. Detailabschnitt B9 unten. Regressionstests `TestNotfallschutzNachtMindestdauer` |
+
+### B9 im Detail: Notfallschutz-Nachtzyklen 01./02.12.2026 (Log-Audit)
+
+**Beleg (heizungsdaten.csv, 10-s-Rohwerte + Entscheidungslog, 01.12. 23:15):**
+
+| Zeitpunkt | oben | mittig | unten | Zustand |
+|---|---|---|---|---|
+| 23:15:01 (EIN) | 36,0 | 24,1 | 17,6 | Notfallschutz startet (oben <= 36) |
+| 23:25:03 (letzte EIN-Zeile) | 35,9 | 24,1 | 21,3 | immer noch EIN |
+| 23:25:13 (AUS) | 36,0 | 24,1 | 21,4 | Cutoff AUS, EP/AP 38/38 |
+
+Danach 18 weitere, identische Zyklen à 10,2 min bis 06:59 Uhr
+(Abstand = 10 min Lauf + 15 min Pause + 1 Messung). `oben` erreicht die
+38-°C-Hysterese **nie** (max. 36,1), `unten` steigt langsam
+(17,6 → ~34,8 °C um 06:00). Der Entscheidungslog-Grund am AUS-Punkt
+lautet wortgleich: *„Notfallschutz: Tages-Cutoff 22:00 erreicht
+(oben 36,0C) -> AUS"*, danach sofort wieder
+*„NOTFALLSCHUTZ: oben 36,0C <= 36,0C -> EIN (nach Tages-Cutoff 22:00,
+aber Untertemperatur hat Vorrang)"* — beides in
+`regel_notfallschutz.py` (Cutoff-Zweig Z. 100–133).
+
+**Kausalkette (zwei gewollte Regeln, die sich gegenseitig aushebeln):**
+
+1. *Tages-Cutoff* (`bis_uhr=22`, Nutzerwunsch 28.09.2026): `notfall_aktiv
+   and kompressor_ein` → hartes AUS im Nachtfenster. Sinn: der Notfall
+   soll nicht die ganze Nacht laufen.
+2. *Untertemperatur-Vorrang* (Befund 04.10.2026): Ist `temp <= 36`,
+   startet der Notfallschutz trotzdem — sonst gewann die
+   Wochenende-Sperre bei 18 °C Speichertemperatur.
+3. Dazu: eigene kurze `mindestlaufzeit_min=10` (Befund 09.11.2026:
+   Gegen die 60-min-Netzlaufzeit waere jede Fahrt ein Laufzeit-Bruch)
+   und `mindestpausenzeit_minuten=15`.
+
+Am 01.12. war der Speicher abends leer (`oben` 36,2 °C um 22:00; an den
+uebrigen Dezember-Abenden 41–59 °C). Darauf folgt die Schleife:
+EIN (wegen <=36) → nach 10 min Cutoff-AUS (weil die Zeit 23:xx ist) →
+Pause 15 min → EIN (weil immer noch <=36) → …
+
+**Einordnung:** Kein Sicherheitsproblem (keine Ueberhitzung, keine
+Sensorfehler), aber ineffizientes Takten aus dem Netz und mechanisch
+unguenstig. Der Schutzleiter erfuellt seinen Zweck (Speicher bleibt
+warm), nur eben in 10-Minuten-Haeppchen statt in einem ruhigen Lauf.
+
+**Fix-Optionen (noch NICHT umgesetzt — erst nach Pruefung der Rohdaten
+eines Zyklus UND des Abendverlaufs 01.12. waehlen):**
+
+- **A) Cutoff erst nach 1–2 Zyklen / Mindestdauer scharf schalten:**
+  den harten AUS-Zweig nur greifen lassen, wenn der Lauf schon eine
+  konfigurierte Mindestdauer im Nachtfenster hat (z. B. 30 min) oder
+  `oben` ueber der Einschalt-Schwelle ist. Haelt die Absicht
+  (kein Dauerlauf nachts), beseitigt aber das 10-min-Takten.
+- **B) Cutoff-AUS nur wenn `oben > einschalten_bei_c`:** Sobald
+  Untertemperatur vorliegt, gar kein Cutoff-AUS (der Lauf endet dann
+  an der 38-°C-Hysterese). Aendert die Nutzerwunsch-Semantik
+  („laeuft spaetestens bis 22:00") — bewusste Entscheidung noetig.
+- **C) Notfallschutz-Mindestlaufzeit nachts anheben** (z. B. 30 min):
+  weniger Starts, aber der Cutoff beendet den Lauf weiterhin — bei
+  30 min waere das Takten halbiert, nicht beseitigt.
+- **D) Abendstand:** Pruefen, warum `oben` am 01.12. um 22:00 nur bei
+  36 °C lag (Zapfung abends? CalcStart-Abend zu spaet/Netz-Fallback?).
+  Wenn der Abend-Lauf den Speicher ordentlich fuellt, tritt der
+  Nachtfall gar nicht erst auf.
+
+**Empfehlung:** Erst D diagnostizieren (Abendverlauf), dann A
+(kleinste Semantik-Aenderung, erhaelt Nutzerwunsch). B nur, wenn der
+Cutoff als Laufzeit-Wunsch ohnehin aufgeweicht werden soll.
+
+**Diagnose D (Abendverlauf 01.12., aus heizungsdaten.csv):** Kein Zapfungs-
+Einbruch am Abend (groesster unten-Abfall in 10 min: -0,4 K). Der Speicher
+war den ganzen Nachmittag ueber leer: 15:00 `oben` 37,8 / `mitte` 33,1 /
+`unten` 23,4. CalcStart-Abend + MinTemp-Abend-Mitte liefen 15:57–19:00
+durchgehend (183 min), konnten `oben` aber nie ueber ~37–38 °C heben
+(Schichtung: `mitte`/`unten` blieben kalt, Abend-Zapfung 17–19 Uhr).
+Um 19:00 endete der Lauf (Idle), danach kuehlte `oben` von 37,0 auf
+36,0 °C (22:00) — der Notfallschutz sprang um 23:15 an. Ursache des
+leeren Abends ist also kein Regelversagen, sondern ein schwacher
+PV-Tag + Abendzapfung; B9 selbst ist die Cutoff-Wechselwirkung oben.
+
+**Fix A umgesetzt (12/2026):** Neuer Config-Wert
+`notfallschutz.nacht_mindestdauer_min` (Default 30, Live 30). Der
+Tages-Cutoff beendet einen EIGENEN Notfall-Lauf erst, wenn er diese
+Dauer im Nachtfenster gelaufen ist; davor bleibt er an (38-°C-Hysterese
+und alle Schutzabschaltungen unveraendert). Verdrahtung:
+`lauf_seit_min` wird in `priority_control.py` aus
+`state.stats.last_compressor_on_time` berechnet und an
+`evaluate_notfallschutz` durchgereicht (neues RuleContext-Feld
+`lauf_startzeit`). Ohne Laufzeit-Info (Altaufrufe) gilt das alte harte
+Verhalten — die bestehenden Cutoff-Tests bleiben unveraendert gruen.
+Regressionstests: `TestNotfallschutzNachtMindestdauer` (6 Tests).
+
 
 ### Failsafe-Audit (12/2026) – geprüft und in Ordnung
 

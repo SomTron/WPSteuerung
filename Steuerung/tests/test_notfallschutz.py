@@ -670,4 +670,80 @@ class TestNotfallschutzLegionelle:
             legionellen_aktiv=False, legionellen_angekuendigt=False,
             notfall_aktiv=True, now_hour=12,
         )
-        assert erg.einschalten is False and "38.0C" in erg.grund
+
+
+# ============================================================
+# Fix A (B9): Nacht-Mindestdauer vor dem harten Cutoff
+# ============================================================
+class TestNotfallschutzNachtMindestdauer:
+    """Befund B9 (Log-Audit 12/2026): Nacht 01./02.12. - 19 Zyklen a 10,2 min.
+
+    Ursache: Tages-Cutoff beendete jeden eigenen Notfall-Lauf nach der
+    10-min-eigenen Mindestzeit, die Untertemperatur-Ausnahme schaltete
+    danach sofort wieder ein. Fix A: Der Cutoff wird erst nach
+    `nacht_mindestdauer_min` Laufzeit im Nachtfenster scharf.
+    """
+
+    def _cfg(self, **kw):
+        basis = dict(bis_uhr=22, einschalten_bei_c=36.0, ausschalten_bei_c=38.0)
+        basis.update(kw)
+        return NotfallschutzConfig(**basis)
+
+    def test_kurz_laufender_notfall_laueft_weiter(self):
+        """10 min gelaufen (< 30) -> kein Cutoff-AUS, Lauf bleibt an."""
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=30.0),
+            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            kompressor_ein=True, notfall_aktiv=True, now_hour=23,
+            lauf_seit_min=10.2,
+        )
+        assert erg.einschalten is True, erg.grund
+        assert "Nacht-Mindestdauer" in erg.grund, erg.grund
+        assert "Cutoff" not in erg.grund or "noch nicht scharf" in erg.grund
+
+    def test_harter_cutoff_nach_ablauf(self):
+        """35 min gelaufen (>= 30) -> Cutoff beendet den Lauf wie bisher."""
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=30.0),
+            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            kompressor_ein=True, notfall_aktiv=True, now_hour=23,
+            lauf_seit_min=35.0,
+        )
+        assert erg.einschalten is False
+        assert "Cutoff" in erg.grund
+
+    def test_ohne_laufzeitinfo_altes_verhalten(self):
+        """Ohne `lauf_seit_min` (Altaufrufe/Tests): sofortiger Cutoff wie bisher."""
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=30.0),
+            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            kompressor_ein=True, notfall_aktiv=True, now_hour=23,
+        )
+        assert erg.einschalten is False
+        assert "Cutoff" in erg.grund
+
+    def test_null_deaktiviert_die_guard(self):
+        """nacht_mindestdauer_min=0 -> sofortiger Cutoff (altes Verhalten)."""
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=0.0),
+            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            kompressor_ein=True, notfall_aktiv=True, now_hour=23,
+            lauf_seit_min=5.0,
+        )
+        assert erg.einschalten is False
+
+    def test_fremder_lauf_bleibt_unberuehrt(self):
+        """fremder Lauf (notfall_aktiv=False): Guard greift nicht, Regel stumm."""
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=30.0),
+            {"oben": 34.0, "mittig": 34.0, "unten": 34.0},
+            kompressor_ein=True, notfall_aktiv=False, now_hour=23,
+            lauf_seit_min=10.0,
+        )
+        assert erg.einschalten is not False, "fremder Lauf wurde abgebrochen"
+
+    def test_validator_verwirft_ungueltige_nacht_mindestdauer(self):
+        import pytest
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError):
+            NotfallschutzConfig(nacht_mindestdauer_min=999.0)

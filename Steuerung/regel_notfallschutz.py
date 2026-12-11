@@ -15,6 +15,7 @@ def evaluate_notfallschutz(
     notfall_aktiv: bool = False,
     now_hour: Optional[int] = None,
     nacht_ende: int = 8,
+    lauf_seit_min: Optional[float] = None,
 ) -> RegelErgebnis:
     """Notfallschutz (Prio 110): Reiner Schutzleiter fuer die
     Brauchwasser-Mindesttemperatur.
@@ -99,6 +100,38 @@ def evaluate_notfallschutz(
             _gesperrt = _nacht_ende <= int(now_hour) < _cut
         if _gesperrt and not legionellen_aktiv:
             if notfall_aktiv and kompressor_ein:
+                # Fix A (B9, Nacht 01./02.12.2026): Der Cutoff beendet einen
+                # EIGENEN Notfall-Lauf erst, wenn er die konfigurierte
+                # Nacht-Mindestdauer im Fenster gelaufen ist.
+                # Vorher (sofortiges AUS nach der 10-min-eigenen Mindestzeit)
+                # taktet die Anlage bei leerem Speicher die ganze Nacht:
+                # 10 min an -> Cutoff AUS -> Pause -> Untertemperatur-EIN ...
+                # (19x 10,2 min). Laeuft der Lauf noch keine
+                # `nacht_mindestdauer_min`, bleibt er an (unten) - die
+                # 38-C-Hysterese und alle Schutzabschaltungen bleiben
+                # unveraendert scharf. Ohne Laufzeit-Info (Altaufrufe/Tests
+                # ohne `lauf_seit_min`) gilt das alte harte Verhalten.
+                _nacht_min_soll = float(
+                    getattr(nf_cfg, "nacht_mindestdauer_min", 30.0) or 0.0)
+                _lauf_min: Optional[float] = None
+                if lauf_seit_min is not None:
+                    try:
+                        _lauf_min = float(lauf_seit_min)
+                    except (TypeError, ValueError):
+                        _lauf_min = None
+                if (
+                    _lauf_min is not None
+                    and _nacht_min_soll > 0
+                    and _lauf_min < _nacht_min_soll
+                ):
+                    result.einschalten = True
+                    result.grund = (
+                        f"Notfallschutz laeuft weiter (Nacht-Mindestdauer "
+                        f"{_lauf_min:.0f}/{_nacht_min_soll:.0f} min, "
+                        f"Cutoff {int(cutoff):02d}:00 noch nicht scharf; "
+                        f"{sensor} {temp:.1f}C)"
+                    )
+                    return result
                 result.einschalten = False
                 result.grund = (
                     f"Notfallschutz: Tages-Cutoff {int(cutoff):02d}:00 erreicht "

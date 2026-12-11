@@ -39,7 +39,8 @@
     "ausschalten_bei_c": 38.0,
     "temperaturfuehler": "auto",
     "bis_uhr": 22,
-    "mindestlaufzeit_min": 10
+    "mindestlaufzeit_min": 10,
+    "nacht_mindestdauer_min": 30
   },
   "wochenende": {
     "aktiv": true,

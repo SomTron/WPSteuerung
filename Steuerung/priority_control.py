@@ -159,6 +159,7 @@ class RuleContext:
     start_korrektur_abend: float = 0.0
     speicher_leistung_faktor: float = 1.0
     boiler_max_fuehler: str = "unten"
+    lauf_startzeit: object = None
     sensor_notbetrieb: bool = False
 
 
@@ -177,7 +178,7 @@ _CTX_FIELD_ORDER = (
     "pv_fenster_reserve_h", "forecast_hourly_wh", "zapf_vorhaltung_k",
         "zapfmenge_l", "lauf_start_regel", "start_korrektur_mittag",
     "start_korrektur_abend", "speicher_leistung_faktor", "boiler_max_fuehler",
-    "sensor_notbetrieb",
+    "sensor_notbetrieb", "lauf_startzeit",
 )
 
 
@@ -265,6 +266,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     start_korrektur_mittag = ctx.start_korrektur_mittag
     start_korrektur_abend = ctx.start_korrektur_abend
     speicher_leistung_faktor = ctx.speicher_leistung_faktor
+    lauf_startzeit = ctx.lauf_startzeit
     sensor_notbetrieb = ctx.sensor_notbetrieb
     boiler_max_fuehler = ctx.boiler_max_fuehler
     if now is None:
@@ -293,6 +295,17 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             _leg_angekuendigt = (now.date() == legionellen_planned_date)
         except (AttributeError, TypeError):
             _leg_angekuendigt = False
+    # Laufzeit des laufenden Kompressor-Zyklus (fuer Fix A / B9 in
+    # regel_notfallschutz): nur wenn der Kompressor laeuft und ein
+    # Startzeitpunkt bekannt ist. Sonst None -> altes Cutoff-Verhalten.
+    _lauf_seit_min = None
+    if kompressor_ein and lauf_startzeit is not None:
+        try:
+            _lauf_seit_min = (now - lauf_startzeit).total_seconds() / 60.0
+            if _lauf_seit_min < 0:
+                _lauf_seit_min = None
+        except (TypeError, ValueError, AttributeError):
+            _lauf_seit_min = None
     ergebnis = evaluate_notfallschutz(
         config.notfallschutz,
         temp_dict,
@@ -306,6 +319,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         notfall_aktiv=notfall_aktiv,
         now_hour=now_hour,
         nacht_ende=nachtsperre_ende,
+        lauf_seit_min=_lauf_seit_min,
     )
     ergebnisse.append(ergebnis)
 

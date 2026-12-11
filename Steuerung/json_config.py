@@ -232,11 +232,28 @@ class NotfallschutzConfig(BaseModel):
             "0 = normale Mindestlaufzeit verwenden."
         ),
     )
+    nacht_mindestdauer_min: float = Field(
+        default=30.0,
+        description=(
+            "Mindestdauer (min), die ein EIGENER Notfall-Lauf im "
+            "Tages-Cutoff-Fenster (bis_uhr..Nachtende) laufen darf, bevor "
+            "der Cutoff ihn hart beendet. BEFUND B9 (Nacht 01./02.12.2026): "
+            "Mit sofortigem Cutoff nach der 10-min-eigenen Mindestzeit "
+            "taktete die Anlage bei leerem Speicher die ganze Nacht "
+            "(19x 10,2 min an / 15 min aus), weil die Untertemperatur-"
+            "Ausnahme (<= einschalten_bei_c) sofort wieder einschaltete. "
+            "Erst nach Ablauf dieser Dauer greift der Cutoff hart; die "
+            "38-C-Hysterese bleibt unveraendert. 0 = sofortiger Cutoff "
+            "(altes Verhalten)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _pruefe_notfallschutz(self):
         if self.einschalten_bei_c >= self.ausschalten_bei_c:
             raise ValueError("einschalten_bei_c muss kleiner als ausschalten_bei_c sein")
+        if not 0.0 <= float(self.nacht_mindestdauer_min) <= 120.0:
+            raise ValueError("nacht_mindestdauer_min muss zwischen 0 und 120 liegen")
         if not 0.0 <= float(self.mindestlaufzeit_min) <= 120.0:
             raise ValueError("mindestlaufzeit_min muss zwischen 0 und 120 liegen")
         if not (-20.0 <= self.einschalten_bei_c < self.ausschalten_bei_c <= 80.0):

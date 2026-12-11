@@ -821,6 +821,11 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         legionellen_planned_date=planned_date,
         notfall_aktiv=bool(getattr(state.control, "notfall_aktiv", False)),
         sensor_notbetrieb=_sensor_notbetrieb,
+        # Fix A (B9): Startzeitpunkt des laufenden Zyklus fuer die
+        # Nacht-Mindestdauer des Notfallschutz-Cutoffs. Defensiv:
+        # Minimal-States (Tests) haben kein `stats`.
+        lauf_startzeit=getattr(getattr(state, "stats", None),
+                               "last_compressor_on_time", None),
     )
 
     # === 7. Bewertung loggen (kompakt, nur bei Aenderung) ===
