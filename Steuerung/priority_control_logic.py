@@ -36,6 +36,7 @@ import notbetrieb  # noqa: F401  (von pcl_steuerung ueber pcl.notbetrieb genutzt
 from priority_control import (
     bewerte_alle_regeln,
     calcstart_nachtsperre_konflikt,
+    calcstart_wirksame_zielzeit,
     formatiere_ergebnisse,
 )
 
@@ -343,7 +344,18 @@ def _pruefe_calcstart_nachtsperre(state, gelernte_zielzeit):
             state.priority_config.sicherheit.nachtsperre_start,
             state.priority_config.sicherheit.nachtsperre_ende,
         )
-        signatur = (calc_tot, round(float(ziel_pruefung), 2))
+        # Stabile Signatur: Die gelernte Zielzeit ist ein EWMA und
+        # driftet staendig (Live 19,08 -> 21,53 Uhr). Mit der rohen
+        # Zielzeit als Signatur warnte der Guard bei JEDER Drift neu
+        # (19 Meldungen in 5 Tagen). Signatur = Konfliktart +
+        # gekappte Zielzeit (der Sperrenbeginn bzw. die Zielzeit,
+        # wenn sie gesund ist) - dieselbe Lage warnt nur einmal.
+        _wirksame_ziel = calcstart_wirksame_zielzeit(
+            float(ziel_pruefung),
+            state.priority_config.sicherheit.nachtsperre_start,
+            state.priority_config.sicherheit.nachtsperre_ende,
+        )
+        signatur = (calc_tot, round(float(_wirksame_ziel), 2))
         if (calc_tot or calc_hinweis) and getattr(
             state, "_calcstart_warn_signatur", None
         ) != signatur:

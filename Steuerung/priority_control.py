@@ -40,6 +40,7 @@ from regel_helpers import (  # noqa: E402, F401
     _is_weekend,
     _is_zeitfenster_active,
     calcstart_nachtsperre_konflikt,
+    calcstart_wirksame_zielzeit,
     _forecast_effektiv_wh_qm,
     _energiequelle_ok,
     _energiequelle_mit_grund,

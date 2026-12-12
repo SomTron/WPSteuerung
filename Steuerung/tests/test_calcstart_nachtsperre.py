@@ -145,7 +145,14 @@ async def test_pcl_keine_warnung_bei_gesunder_config(caplog):
 
 @pytest.mark.asyncio
 async def test_pcl_gelernte_zielzeit_loest_neue_warnung_aus(caplog):
-    """Lern-Engine schiebt Ziel in die Sperre -> Warnung; stabil -> keine Wiederholung."""
+    """Lern-Engine schiebt Ziel in die Sperre -> Warnung; Drift -> keine Wiederholung.
+
+    Befund 11.12.2026: Die Signatur enthielt die ROHE EWMA-Zielzeit.
+    Sie driftete staendig (19,08 -> 21,53 Uhr), also warnte der Guard
+    bei jeder Drift neu (19 Meldungen in 5 Tagen). Jetzt zaehlt die
+    gekappte (wirksame) Zielzeit - 21,0 und 22,5 Uhr sind dieselbe
+    Lage (Sperrenbeginn 19) und loesen keine neue Warnung aus.
+    """
     state = baue_pcl_state()
     FakeLearningEngine.ziel = 21.0  # hinter Nachtsperren-Beginn (19)
 
@@ -158,7 +165,61 @@ async def test_pcl_gelernte_zielzeit_loest_neue_warnung_aus(caplog):
         zweite = sum(1 for r in caplog.records if "CalcStart" in r.message)
         assert zweite == erste  # gleiche Signatur -> gedrosselt
 
-        FakeLearningEngine.ziel = 22.5  # Lernwert aendert sich -> neu warnen
+        FakeLearningEngine.ziel = 22.5  # EWMA-Drift, aber gleiche gekappte Lage
         await determine_mode_and_setpoints(state, 40.0, 42.0, learning_engine=FakeLearningEngine())
         dritte = sum(1 for r in caplog.records if "CalcStart" in r.message)
-        assert dritte > zweite
+        assert dritte == zweite  # stabile Signatur -> keine Wiederholung
+
+
+# ── Wirksame Zielzeit: Kappung an der Nachtsperre ────────────────────────
+
+from regel_helpers import calcstart_wirksame_zielzeit  # noqa: E402
+
+
+def test_wirksame_zielzeit_kappt_abend_ziel_hinter_sperre():
+    """Live-Befund: gelernte Zielzeit 21,53 bei Sperre ab 19 -> 19."""
+    assert calcstart_wirksame_zielzeit(21.53, 19, 8) == 19.0
+    assert calcstart_wirksame_zielzeit(19.08, 19, 8) == 19.0
+    assert calcstart_wirksame_zielzeit(19.0, 19, 8) == 19.0
+
+
+def test_wirksame_zielzeit_gesunde_ziele_unberuehrt():
+    """Ziele vor der Sperre und Morgen-Ziele (in der Sperre) bleiben."""
+    assert calcstart_wirksame_zielzeit(17.0, 19, 8) == 17.0
+    assert calcstart_wirksame_zielzeit(18.99, 19, 8) == 18.99
+    # Morgen-Ziel 7:00 liegt IN der Sperre, ist aber eine Zielzeit
+    # fuer den naechsten Morgen - darf NICHT auf 19:00 gekappt werden.
+    assert calcstart_wirksame_zielzeit(7.0, 19, 8) == 7.0
+    assert calcstart_wirksame_zielzeit(2.0, 19, 8) == 2.0
+
+
+def test_wirksame_zielzeit_nicht_ueber_mitternacht_sperre():
+    """Nicht-ueber-Mitternacht-Sperre 8-14: kein Kappen (Tages-Sperre)."""
+    # Ziel 10 Uhr liegt IN der Tag-Sperre. Kappen auf deren Beginn
+    # (8:00) waere falsch - die Sperre trifft das Tagesziel selbst;
+    # der Konflikt-Helfer meldet das stattdessen.
+    assert calcstart_wirksame_zielzeit(10.0, 8, 14) == 10.0
+    assert calcstart_wirksame_zielzeit(12.0, 8, 14) == 12.0
+
+
+def test_calcstart_rechnet_abends_gegen_19_statt_21_uhr():
+    """Regression: Mit Ziel 21:00 plant die Regel gegen 19:00 (Sperrenbeginn).
+
+    Vor dem Fix wartete die Regel auf 21:00, die Nachtsperre schnitt
+    um 19:00 ab. Jetzt muss um 18:30 bereits 'ZU SPAET' greifen,
+    weil zur gekappten Zielzeit 19:00 nur noch 0,5 h bleibt.
+    """
+    cfg = CalculatedStartConfig(
+        target_uhr=17, solltemperatur_c=42.0, netz_fallback_erlaubt=True,
+        netz_fallback_ab_uhr=12,
+    )
+    res = evaluate_calculated_start(
+        cfg, {"unten": 20.0, "mitte": 25.0, "oben": 40.0},
+        now_hour=18, now_minute=30,
+        nachtsperre_start=19, nachtsperre_ende=8,
+        learned_target_hour=21.25,
+        feedin_watt=0.0,
+    )
+    assert res.regel_dict is not None
+    assert res.regel_dict["target_hour"] == 19.0
+    assert "gekappt" in res.grund

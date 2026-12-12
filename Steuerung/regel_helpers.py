@@ -219,6 +219,47 @@ def calcstart_nachtsperre_konflikt(
     return False, letzte_stunde, ""
 
 
+def calcstart_wirksame_zielzeit(
+    ziel_uhr: float,
+    nachtsperre_start: int,
+    nachtsperre_ende: int,
+) -> float:
+    """Effektive CalcStart-Zielzeit nach Kappung an der Nachtsperre.
+
+    Befund 11.12.2026: Die gelernte Abend-Zielzeit driftete auf
+    19,08-21,53 Uhr - HINTER den Sperrenbeginn (19 Uhr). Die Regel
+    rechnete mit einer Zielzeit, die sie nie erreichen darf: Das
+    Vorheizen wartete auf einen Zeitpunkt nach der Sperre und wurde
+    um 19:00 Uhr abgeschnitten (19 Warnungen in 5 Tagen, u. a.
+    Legionellen-Abbruch genau um 19:00:03 Uhr).
+
+    Die Kappung gilt nur fuer die ABEND-Seite desselben Tages:
+    Liegt das Ziel in der Sperre oder dahinter und waere es noch
+    heute vor der Sperre erreichbar gewesen, ist die wirksame
+    Zielzeit der Sperrenbeginn. Ziele, die erst NACH der Sperre
+    (morgens) liegen, bleiben unveraendert - sonst wuerde eine
+    Morgen-Zielzeit von 7 Uhr auf 19 Uhr des Vortags gekappt.
+    """
+    try:
+        ziel = float(ziel_uhr)
+    except (TypeError, ValueError):
+        return float(ziel_uhr)
+    if not _is_nachtsperre(int(ziel), nachtsperre_start, nachtsperre_ende):
+        return ziel
+    # Ziel in der Sperre: Nur bei EINER Sperre kappen, die ueber
+    # Mitternacht reicht (start > ende, z. B. 19-8 Uhr). Dann ist
+    # "heute Abend vor der Sperre" eindeutig vom "morgen frueh in
+    # der Sperre" getrennt. Bei einer Sperre INNERHALB des Tages
+    # (8-14 Uhr) waere ein Ziel von 10 Uhr ein Tagesziel, das die
+    # Sperre selbst trifft - Kappen auf 8:00 (Sperrenbeginn) waere
+    # falsch; hier meldet der Konflikt-Helfer stattdessen.
+    if nachtsperre_start <= nachtsperre_ende:
+        return ziel
+    if ziel >= float(nachtsperre_start):
+        return float(nachtsperre_start)
+    return ziel
+
+
 def _forecast_effektiv_wh_qm(forecast_today: Optional[float], fc_ratio: float = 1.0) -> float:
     """Normiert die Tages-Prognose auf Wh/m2 und wendet die Kalibrierung an.
 

@@ -7,7 +7,7 @@ from typing import Optional, Dict, List
 from rule_types import RegelErgebnis
 from constants import DEFAULT_KALTWASSER_C, DEFAULT_SPEICHER_VOLUMEN_L
 from json_config import CalculatedStartConfig
-from regel_helpers import _debug_once, _energiequelle_mit_grund, _etappen_plan, _is_nachtsperre, _mittagstief_stunden, _parse_sensor, _uhr_text, calcstart_nachtsperre_konflikt
+from regel_helpers import _debug_once, _energiequelle_mit_grund, _etappen_plan, _is_nachtsperre, _mittagstief_stunden, _parse_sensor, _uhr_text, calcstart_nachtsperre_konflikt, calcstart_wirksame_zielzeit
 
 def evaluate_calculated_start(
     calc_cfg: CalculatedStartConfig,
@@ -187,6 +187,18 @@ def evaluate_calculated_start(
             else float(calc_cfg.target_uhr)
         )
 
+    # Befund 11.12.2026: Eine (gelernte) Zielzeit hinter dem
+    # Nachtsperren-Beginn macht die Vorheiz-Rechnung falsch - die
+    # Regel wartet auf einen Zeitpunkt, den die Sperre nie freigibt
+    # (Live: gelernte Abend-Zielzeit 21,25 Uhr bei Sperre ab 19 Uhr,
+    # Vorheizen wird um 19:00 Uhr abgeschnitten). Wirksames Ziel =
+    # hoechstens der Sperrenbeginn; die urspruengliche Zielzeit
+    # bleibt fuer die Diagnose im Grundtext erhalten (s. unten).
+    _ziel_uhr_ungekappt = float(ziel_uhr)
+    ziel_uhr = calcstart_wirksame_zielzeit(
+        float(ziel_uhr), nachtsperre_start, nachtsperre_ende
+    )
+
     # Etappenplan (Nutzerentscheidung 05.11.2026): mehrere Bedarfszeitpunkte,
     # Heizzeit je Etappe per Vorwaertssimulation des kalibrierten Speichers.
     # Die DRINGENDSTE Etappe liefert Zielzeit, Sollwert und Heizzeit; der
@@ -219,7 +231,13 @@ def evaluate_calculated_start(
             boiler_max_fuehler=str(boiler_max_fuehler or "unten"),
         )
         if etappen_ziel is not None:
-            ziel_uhr = etappen_ziel
+            # Die Abend-Etappe hat kein eigenes ziel_uhr und erbt den
+            # Default von oben (bereits gekappt). Eine explizit
+            # konfigurierte Etappen-Zielzeit hinter der Sperre wird
+            # hier ebenfalls auf den Sperrenbeginn gekappt.
+            ziel_uhr = calcstart_wirksame_zielzeit(
+                float(etappen_ziel), nachtsperre_start, nachtsperre_ende
+            )
             etappen_hours = etappen_std
             if etappen_soll is not None:
                 calc_cfg = calc_cfg.model_copy(
@@ -337,6 +355,18 @@ def evaluate_calculated_start(
     # 42 C, Kaltwasser 10 C -> der Speicher verliert ca. 5,7 K unten.
     # Mit 5,7 K Vorhaltung heizt die WP auf 47,7 C - nach der Zapfung
     # bleiben 42 C, "unten" ist warm.
+    # Kappungs-Hinweis fuer den Grundtext (nur Diagnose, kein Verhalten):
+    # zeigt dem Betreiber, dass die gelernte/konfigurierte Zielzeit
+    # hinter der Nachtsperre lag und auf deren Beginn gekappt wurde.
+    kappungs_hinweis = ""
+    if _ziel_uhr_ungekappt > float(nachtsperre_start) and ziel_uhr == float(
+        nachtsperre_start
+    ):
+        kappungs_hinweis = (
+            f" [Zielzeit {_uhr_text(_ziel_uhr_ungekappt)} auf "
+            f"{nachtsperre_start}:00 (Nachtsperren-Beginn) gekappt]"
+        )
+
     soll_effektiv_c = float(calc_cfg.solltemperatur_c) + max(
         0.0, float(zapf_vorhaltung_k)
     )
@@ -642,6 +672,7 @@ def evaluate_calculated_start(
                 f"(unten {temp_unten:.1f}C = {std_n:.1f}K, {stunden_n:.1f}h <= "
                 f"{time_left:.1f}h Restzeit bis {_uhr_text(ziel_uhr)}) -> EIN "
                 f"({quelle_grund})"
+                + kappungs_hinweis
             )
             return result
         result.einschalten = None
@@ -694,6 +725,7 @@ def evaluate_calculated_start(
         result.grund = (
             f"CalcStart: ZU SPAET! Zeitablauf ({time_left:.1f}h bis "
             f"{_uhr_text(ziel_uhr)} < {hours_needed:.1f}h) -> EIN (Notfall)"
+            + kappungs_hinweis
         )
         return result
 
@@ -749,6 +781,7 @@ def evaluate_calculated_start(
             f"CalcStart: SPAETEST-START ({buffer_hours:.1f}h Restpuffer, "
             f"brauche {hours_needed:.1f}h bis {_uhr_text(ziel_uhr)}{dip_txt}) -> EIN "
             f"(Zapf-Garantie; Quelle: {quelle_grund})"
+            + kappungs_hinweis
         )
         return result
 
