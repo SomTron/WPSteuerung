@@ -16,7 +16,7 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | **Strom-Priorität: PV direkt > Batterie > Netz** | PV-Regeln + AdaptivePV reagieren auf echte Netzeinspeisung; Batterie-Regel nutzt nur SOC-Überschuss ohne Netzkauf; Netzstrom nur für die expliziten CalcStart-Komfortgarantien nach etappenweiser Freigabestunde |
 | **Boiler als PV-Buffer** | Bei Überschuss heizen bis 48 °C; bei schlechter Prognose morgen → heute vorheizen; bei guter Prognose → heute sparen |
 | **Dauer-Sonne → Buffer nicht voll laden** | Sommermodus senkt nach 3 guten Tagen den Abweichungs-Soll (−3 K) und die PV-Abschaltpunkte (−2 K → 46 °C statt 48 °C) |
-| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Ziel 12:00, Netz ab 10:00) und CalcStart-Abend (Fühler unten, Ziel gelernt ~18:11, Netz ab 16:00) heizen bei Bedarf **auch aus dem Netz** und sind von der Start-Antizipation ausgenommen. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
+| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Ziel 12:00, Netz ab 10:00) und CalcStart-Abend (Fühler unten, Netz ab 16:00) heizen bei Bedarf **auch aus dem Netz** und sind von der Start-Antizipation ausgenommen. Für den Abend gilt bei verlässlicher Lernung: wirksame Zielzeit = gelernte Zapfzeit − `ziel_vorlauf_h` (Standard 1 h); ohne verlässliche Lernung bleibt die konfigurierte Etappen-Zielzeit `18:00` der Rückfall. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
 
 ---
 
@@ -28,7 +28,7 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | 100 | Wochenende | Wochenend-Vorheizen ab `fruehestens_uhr` (9 Uhr). **Blockt auch den Legionellen-Start** vor 9 Uhr – die Fahrt wird ab 9 Uhr nachgeholt (`test_legionellen_mode.py`) | `wochenende` |
 | 90 | Legionellen | Legionellenprophylaxe 1×/Woche (Ziel 60 °C, Limit 65 °C); **temporär hebt Boiler-Limit von 48 auf 65 °C** | `legionellen` |
 | 85 | **Einspeisung** | PV-Shaping am Netzlimit (7500 W) – gratis Strom nutzen | `einspeisung` |
-| 82 | CalcStart | Berechneter Start je Etappe (Mittag 12:00, Abend gelernte Zielzeit; Standard 17:00) | `calculated_start` |
+| 82 | CalcStart | Berechneter Start je Etappe (Mittag 12:00; Abend: verlässliche Zapfzeit − `ziel_vorlauf_h`, sonst Rückfall 18:00) | `calculated_start` |
 | 78 | **AdaptivePV** | Exklusive PV-Schwelle, sobald Forecast vorhanden | `adaptive_pv` |
 | 78 | PV_unten / PV_mitte | PV-Backup bei fehlendem Forecast (500/700 W). **Derzeit praktisch ruhend**: seit AdaptivePV (Sep. 2026) greift es nur noch, wenn keine Prognose vorliegt | `pv_regeln[]` |
 | 75 | **Batterie** | Heizen aus voller Hausbatterie ohne Netzbezug. **Derzeit `aktiv=false`** – den Batterie-Pfad deckt das Quellen-Gate der Abweichungs-Regel ab (SOC ≥ 90 % ohne Netzkauf) | `batterie` |
@@ -74,10 +74,16 @@ ausschalten_bei_c, temperaturfuehler}`
 ### 3.2 CalcStart — Prio 82
 
 Berechnet selbstständig, wann der Kompressor spätestens starten muss, damit zur
-gelernten Zapf-Zeit genug warmes Wasser bereitsteht:
+Abend-Zapfzeit genug warmes Wasser bereitsteht. Die gelernte Zapfzeit ist
+der erwartete Zapfzeitpunkt; damit der Speicher schon vorher warm ist,
+gilt als wirksame Zielzeit **Zapfzeit − `ziel_vorlauf_h`** (Standard 1 h):
 
-- Ziel: `solltemperatur_c` (42 °C) am unteren Fühler zur **gelernten** Zielzeit
-  (default 17:00, siehe Kapitel 5 „Selbstlernen")
+- Ziel: `solltemperatur_c` (42 °C) am unteren Fühler zur wirksamen Zielzeit.
+  Bei verlässlicher Abend-Lernung: gelernte Zapfzeit − `ziel_vorlauf_h`.
+  Ohne verlässliche Lernung bleibt die konfigurierte Etappen-Zielzeit
+  `Abend.ziel_uhr` (Live: 18:00) unverändert der Rückfall (siehe Kapitel 5).
+- `target_uhr` (Live: 18) ist nur der globale Rückfall ohne Etappe/Override;
+  `ziel_vorlauf_h` wird **nicht** auf den Rückfall angewendet.
 - Benötigte Vorlaufzeit = Temperaturdifferenz ÷ saisonal **gelernter Heizrate**
   (+ Sicherheitspuffer); bei sehr sonnigem HEUTE (`forecast_today_wh_qm`) wird der
   Puffer verdoppelt – dann wartet die Regel lieber auf kostenlosen PV-Strom
@@ -740,11 +746,23 @@ Grund (`zu kurz`, `keine Aufwaermung (unten -1,7K)`, `Anstieg 0,3K < 0,5K`).
 
 ### 5.2 Gelernte Zapf-Zeit (Zielzeit)
 
-Erkannte Warmwasser-Zapfungen (Temperaturabfall > 1.5 K am oberen Fühler,
-16–23 Uhr) aktualisieren die durchschnittliche erste Abend-Zapfzeit
-(`learned_target_hour`). Ab 3 Samples übernimmt **CalcStart** diese Zeit als
-Ziel-Uhrzeit – die Steuerung richtet die Vorheizung also automatisch am realen
-Duschverhalten aus.
+Erkannte Warmwasser-Zapfungen aktualisieren die durchschnittliche erste
+Abend-Zapfzeit (`learned_target_hour`, EWMA). `get_learned_target_hour()`
+liefert sie **nur** dann an CalcStart, wenn das Qualitäts-Gate
+(`_abend_zapfqualitaet_ok`) ausreichende, aktuelle und eng gestreute plausible
+Abend-Zapfungen im passenden Tagtyp bestätigt (Standard: ≥6 Ereignisse in
+≤30 Tagen, Stunden-Streuung ≤1,5 h). Sonst liefert der Getter `None`; CalcStart
+fällt dann auf die konfigurierte Etappen-Zielzeit `Abend.ziel_uhr` (Live:
+18:00) zurück. Der rohe EWMA bleibt über `/status`
+(`learned_target_hour_zuverlaessig`, `learned_target_hour_wirksam`) sichtbar,
+änderte die Zielzeit aber nicht.
+
+Die wirksame CalcStart-Zielzeit ist bei verlässlicher Lernung
+**Zapfzeit − `calculated_start.ziel_vorlauf_h`** (Standard/Live 1,0 h).
+Beispiel: Zapfzeit 18:30 → Zielzeit 17:30. Der Vorlauf gibt Reserve für
+Streuung der echten Zapfzeit und Fehler der Heizzeit-Schätzung. `0` stellt
+das alte Verhalten „Zielzeit = Zapfzeit“ wieder her; der Rückfall 18:00 wird
+nie um den Vorlauf verschoben.
 
 **Befund 18.10.2026 (Zapfung wird über ein Fenster verfolgt):** Das Ereignis
 wurde beim ERSTEN Sample über der Schwelle abgeschlossen und mit diesem
@@ -934,8 +952,8 @@ Schlüssel nehmen ihre Defaults an, siehe `json_config.py`):
   "zyklus":       { "mindestlaufzeit_minuten": 60, "mindestpausenzeit_minuten": 30, "pv_min_laufzeit_minuten": 10, "pv_weiterlauf_abschalt_delay_min": 3.0 },
   "batterie":     { "aktiv": false, "min_soc_prozent": 90, "max_netzbezug_watt": -50 },
   "adaptive_pv":  { "base_threshold_watt": 300, "tmax_c": 48, "einschalten_bis_c": 43, "oben_max_start_c": 55, "sparen_hysterese_k": 1.0, "hysterese_forecast_schwelle_wh_qm": 2500 },
-  "calculated_start": { "solltemperatur_c": 42, "target_uhr": 17, "netz_fallback_erlaubt": true, "netz_fallback_ab_uhr": 12,
-    "etappen": [ { "name": "Mittag", "ziel_uhr": 12, "netz_fallback_ab_uhr": 10 }, { "name": "Abend", "netz_fallback_ab_uhr": 16 } ],
+  "calculated_start": { "solltemperatur_c": 42, "target_uhr": 18, "ziel_vorlauf_h": 1.0, "netz_fallback_erlaubt": true, "netz_fallback_ab_uhr": 12,
+    "etappen": [ { "name": "Mittag", "ziel_uhr": 12, "netz_fallback_ab_uhr": 10 }, { "name": "Abend", "ziel_uhr": 18, "netz_fallback_ab_uhr": 16 } ],
     "netz_einschalten_ab_k": 1.0, "notfall_mindestdefizit_k": 1.0 },
   "mindest_temp": { "eintraege": [ /* Fuehler+Fenster+min_temp_c+fenster_aus_lernen+nachtsperre_ueberschreiben */ ] },
   "sommer_modus": { "temperatur_offset_c": -3.0, "pv_ausschalt_offset_c": -2.0 },

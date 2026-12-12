@@ -637,8 +637,12 @@ Konfigurationsschlüsseln.
 ### 5.5 CalcStart (Prio 82) – Berechneter Start zur Zielzeit
 
 - **Zweck:** Berechnet, wann der Kompressor spätestens starten muss, damit zur
-  **gelernten Zapf-Zielzeit** (Standard `target_uhr` **17:00**) genügend warmes
-  Wasser bereitsteht – möglichst mit PV.
+  Abend-Zapfzeit genügend warmes Wasser bereitsteht – möglichst mit PV.
+  Bei verlässlicher Lernung ist die wirksame Zielzeit
+  **gelernte Zapfzeit − `ziel_vorlauf_h`** (Standard/Live 1,0 h). Ohne
+  verlässliche Lernung bleibt die Etappen-Zielzeit `Abend.ziel_uhr`
+  (Live 18:00) der Rückfall; der globale `target_uhr`-Wert (Live 18) gilt
+  nur ohne Etappe/Override.
 - **Eingänge:** `temp_dict`, `now_hour/minute`, `forecast_today_wh_qm`
   (heute-Prognose), gelernte Heizraten/Zielzeit, `feedin_watt`, `soc`,
   `fc_ratio`, `surplus_profile`.
@@ -650,12 +654,18 @@ Konfigurationsschlüsseln.
      entfällt die Speicher-Simulation, die Regel rechnet mit gelernten Raten
      weiter.
   4. `temp_unten >= tmax_c` (48) → `AUS` (Ziel bereits erreicht).
-  5. `current_time >= target_uhr` → inaktiv („Nach Zielzeit") – **Ausnahme
-     Prio 3:** Bei sehr deutlichem Unten-Defizit (≥ 8 K oder unter
-     `notfall_unten_c`) **und** freigegebener Quelle / Netzfallback startet
-     ein begrenzter Fallback ("begrenzter Fallback"). Kleine Restdefizite
-     bleiben ohne Start (keine Dauerstarts bei falsch gelernter Zielzeit;
-     die Abweichungs-Regel ist in der ausgelieferten Config deaktiviert).
+  5. Die wirksame Zielzeit wird einmal bestimmt: verlässliche Zapfzeit
+     minus `ziel_vorlauf_h`, sonst konfigurierte Rückfall-Zielzeit (ohne
+     Abzug). Liegt sie hinter dem Nachtsperren-Beginn, kappt
+     `calcstart_wirksame_zielzeit` sie auf den Sperrenbeginn.
+     `current_time >= wirksame Zielzeit` → inaktiv („Nach Zielzeit”) –
+     **Ausnahme Prio 3:** Bei sehr deutlichem Unten-Defizit (≥ 8 K oder
+     unter `notfall_unten_c`) **und** freigegebener Quelle / Netzfallback
+     startet ein begrenzter Fallback („begrenzter Fallback”). Kleine
+     Restdefizite bleiben ohne Start (keine Dauerstarts bei falsch
+     gelernter Zielzeit; die Abweichungs-Regel ist in der ausgelieferten
+     Config deaktiviert). Im `regel_dict`/Grundtext bleiben
+     `learned_zapf_hour` und `ziel_vorlauf_h` sichtbar.
   6. **Temperatur-Differenz:** `diff = max(0, soll - ist)` für unten/mittig/oben;
      `diff_gesamt` muss > 0 sein, sonst `AUS`.
   7. **Heizrate:** gelernte Rate (`learning_engine.get_learned_heating_rate`)
@@ -698,12 +708,19 @@ Konfigurationsschlüsseln.
         `netz_fallback_ab_uhr` (Deployment: Mittag 10:00, Abend 16:00).
       - Sonst → `None` („Puffer reicht, warte auf PV/Batterie").
 - **Konfig:** `calculated_start.{aktiv (true), prioritaet (82),
-  solltemperatur_c (42), target_uhr (17), heizrate_unten_c_h (3.0),
-  heizrate_gesamt_c_h (2.0), tmax_c (48), netz_fallback_erlaubt (true),
-  netz_fallback_ab_uhr (12), etappen[].netz_fallback_ab_uhr
-  (Mittag 10 / Abend 16), netz_einschalten_ab_k (1.0)}`.
-- **Lernintegration:** nutzt `gelernte_zielzeit`, gelernte Heizraten,
-  `fc_ratio` (Forecast-Kalibrierung) und das Surplus-Profil.
+  solltemperatur_c (42), target_uhr (18), ziel_vorlauf_h (1.0),
+  heizrate_unten_c_h (3.0), heizrate_gesamt_c_h (2.0), tmax_c (48),
+  netz_fallback_erlaubt (true), netz_fallback_ab_uhr (12),
+  etappen[].ziel_uhr (Mittag 12 / Abend 18),
+  etappen[].netz_fallback_ab_uhr (Mittag 10 / Abend 16),
+  netz_einschalten_ab_k (1.0)}`.
+- **Lernintegration:** nutzt `gelernte_zielzeit`
+  (`get_learned_target_hour`: nur verlässliche Werte, sonst `None`),
+  gelernte Heizraten, `fc_ratio` (Forecast-Kalibrierung) und das
+  Surplus-Profil. WebApp/Status zeigen zusätzlich
+  `learned_target_hour_zuverlaessig` und `learned_target_hour_wirksam`;
+  die Lernkarte stellt Zapfzeit und Zielzeit (Zapfzeit −1h, WebApp
+  1.10.58 / SW v36) nebeneinander.
 
 ---
 
@@ -1060,7 +1077,7 @@ die Prioritäten-Engine.
 | 100 | Wochenende | blockiert vor 9 Uhr am Sa/So |
 | 90 | Legionellen | 60 °C 1×/Woche (einmalig) + 10 min Halteprobe ≥ 55 °C, ohne Weiterheizen; Wochenend-Nachholung |
 | 85 | Einspeisung | Heizen ab 7500 W Einspeisung |
-| 82 | CalcStart | Startrechnung zur Zielzeit (PV-Faktor, Mittagsstromtief) |
+| 82 | CalcStart | Startrechnung zur wirksamen Zielzeit (verlässliche Zapfzeit − `ziel_vorlauf_h`, sonst Rückfall; PV-Faktor, Mittagsstromtief) |
 | 78 | AdaptivePV | Exklusive PV-Schwelle (300 W Basis), sobald Forecast da |
 | 78 | PV_unten/PV_mitte | PV-Backup bei fehlendem Forecast (500/700 W) |
 | 75 | Batterie | Heizen aus Batterie (SOC ≥ 90, kein Netzbezug) |
