@@ -11,6 +11,10 @@ Bei rotierenden Daten geht dabei die Historie verloren:
   * entscheidungs_log.jsonl - die Generationen .old.1 ... .old.7 daneben
   * learning_data.json     - Sicherungskopien daneben
 
+Zusaetzlich: ``errorlog`` (error.log, gleiche Generationen-Logik wie ``log``,
+eigener Archivordner) und die Tages-KPI-Datei des Entscheidungslogs, die zu
+``jsonl`` gehoert (siehe bestand_jsonl).
+
 Dieses Modul kennt den vollstaendigen Bestand und kann ihn als ZIP
 buendeln. Es wird sowohl vom Manager (Upload) als auch von der WebApp
 (Anzeige) genutzt, damit beide denselben Bestand sehen.
@@ -110,6 +114,12 @@ def bestand_jsonl(pfad: str) -> List[str]:
     # Groessere Nummer = aelter (Log-Logik: .old.1 ist die juengste).
     gen_liste.sort(key=lambda e: -e[0])
     dateien = [voll for _, voll in gen_liste if os.path.isfile(voll)]
+    # Tages-KPIs der verdichteten (bereits rotierten) Generationen: klein und
+    # die einzige Tagesbilanz-Historie jenseits der .old-Grenze - direkt vor
+    # der aktiven Datei einsortiert, damit das Budget sie nicht zuerst kippt.
+    tageskpi = pfad + ".tageskpi.jsonl"
+    if os.path.isfile(tageskpi):
+        dateien.append(tageskpi)
     if os.path.isfile(pfad):
         dateien.append(os.path.abspath(pfad))
     return dateien
@@ -178,7 +188,7 @@ def bestand_zyklen(pfad: str, suchverzeichnisse: List[str] = None) -> List[str]:
 
 def bestand(art: str, pfad: str = "", suchverzeichnisse: List[str] = None) -> List[str]:
     """Dispatch: liefert den Bestand fuer die angegebene Datenart."""
-    if art == "log":
+    if art in ("log", "errorlog"):
         return bestand_log(pfad)
     if art == "csv":
         return bestand_csv(pfad)
@@ -197,6 +207,7 @@ def bestand(art: str, pfad: str = "", suchverzeichnisse: List[str] = None) -> Li
 # ihre Herkunft.
 ART_ORDNER = {
     "log": "log",
+    "errorlog": "fehler",
     "csv": "csv",
     "jsonl": "entscheidung",
     "lern": "lern",
@@ -399,7 +410,7 @@ def main(argv=None) -> int:
         description="Vollstaendiger Datenbestand fuer Anzeige und Upload"
     )
     parser.add_argument("--art", required=True,
-                        choices=["log", "csv", "jsonl", "lern", "zyklen"])
+                        choices=["log", "errorlog", "csv", "jsonl", "lern", "zyklen"])
     parser.add_argument("--pfad", default="", help="Pfad der aktiven Datei")
     parser.add_argument("--suchverzeichnis", action="append", default=[],
                         help="Zusatzverzeichnis (mehrfach moeglich)")

@@ -248,6 +248,52 @@ Dashboard -> Karte *Verbindung*.
 Menue-Umgebung. Die ist nie gesetzt – die Anzeige meldete deshalb dauerhaft
 *nicht gesetzt*, auch wenn die Datei existierte. Jetzt wird die Datei gelesen.
 
+### Option 28: Gesamt-Analyse-Paket (alle Datenarten, ein Zeitraum)
+
+Statt fuenf Einzel-Uploads (Optionen 9/14/16/18/21) baut Option 28 **ein**
+ZIP ueber alle Datenarten - mit `Steuerung/gesamtpaket.py`, das je Datei nur
+die Zeilen des gewaehlten Zeitfensters einpackt (Log/CSV/Zyklen per
+Zeitstempel, Entscheidungslog per `ts`, Lernstand komplett per mtime).
+
+Die Eingabe ist **variabel** - weil die Spanne der Auswertung folgt, nicht
+umgekehrt:
+
+| Eingabe | Bedeutung |
+|---|---|
+| Zahl (Enter = 30) | letzte N Tage, z. B. `7` nach einem Vorfall, `30` fuer den Monatsvergleich |
+| `JJJJ-MM` | dieser Kalendermonat, z. B. `2026-11` |
+
+Im ZIP liegt zusaetzlich **`MANIFEST.json`**: das Wunschfenster plus je
+Datenart das *tatsaechlich* enthaltene Zeitfenster (aus den Inhalten
+gelesen), Zeilenzahlen, die in der Datei enthaltenen Git-Revisionen,
+SHA-256 je Datei und die aktuelle Revision des Pakets. Das ist die ehrliche
+Stelle: Das Betriebs-/Error-Log haelt nur **14 Tage / 60 MB** (log2ram!),
+das Entscheidungslog 8 Generationen a 8 MB (Tages-KPIs ueberleben 90 Tage),
+CSV und Zyklen wachsen als Monatsarchive unbegrenzt. Ein "letzter Monat"
+enthaelt beim Log also nur ~14 Tage - und genau das steht dann im Manifest,
+statt einen Monat zu behaupten. Dateien, die komplett ausserhalb des
+Fensters liegen, reisen nicht mit (Manifest-Eintrag mit 0 Zeilen).
+
+**Version im Log - was heute schon drinsteht:**
+
+| Datenart | Revision | Wo |
+|---|---|---|
+| Entscheidungslog (JSONL) | jede Zeile | Feld `rev` (Hash, `+` = lokale Code-Aenderung, sonst `unbekannt`) |
+| Zyklen-CSV | jede Zeile | Spalte `rev` (letzte Spalte; Bestandszeilen vor der Einfuehrung leer) |
+| Betriebs-/Error-Log | je Neustart | Startzeile `Start WPSteuerung \| GitHub-Rev: <hash> [branch] betreff` - gilt ab dieser Zeile bis zum naechsten Startmarker |
+| Heizdaten-CSV | **keine** | 20-Spalten-Vertrag ohne rev; Zuordnung nur ueber Zeitraum + Nachbarartefakte |
+| Lernstand (JSON) | **keine** | Momentaufnahme; mtime grenzt ihn ein |
+
+Ob das genuegt: Im laufenden Betrieb ja - Abschnitte zwischen zwei
+Startmarkern sind eindeutig, und JSONL/Zyklen sind zeilengenau. Die Luecke
+ist die Heizdaten-CSV (kein rev) und der Log-Abschnitt vor dem ersten
+Startmarker einer Datei. Genau dafuer steht die Revision im Manifest des
+Gesamtpakets: Eine Datei ohne Marker bekommt dort die Paket-Revision und
+ihren Zeitraum - rueckwaerts zuordenbar, ohne den CSV-Vertrag zu brechen.
+**Nicht noetig** ist eine Version in *jeder* Log-Zeile: Das wuerde jede
+Zeile aufblaehen, den Telegram-/Grep-Fluss stoeren und nichts hinzufuegen,
+was Startmarker + Manifest nicht schon sagen.
+
 ### Option 25: Steuerungs-Unit installieren
 
 | Option | Zweck |

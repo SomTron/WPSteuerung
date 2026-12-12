@@ -2,6 +2,15 @@
 # wp-manager.sh - Management script for WPSteuerung
 # Located in Updater repo, targets ../Steuerung (relative to script location)
 #
+# v1.21: Neue Option 28 (Gesamt-Analyse-Paket): alle Datenarten (Log,
+#       Error-Log, Heizdaten-CSV, Entscheidungslog inkl. Tages-KPIs, Zyklen,
+#       Lernstand) in EINEM ZIP fuer eine waehlbare Spanne (Zahl = letzte
+#       N Tage, Default 30; JJJJ-MM = Kalendermonat) statt fuenf
+#       Einzel-Uploads. gesamtpaket.py schneidet je Zeile aufs Fenster und
+#       legt MANIFEST.json bei (Ist-Zeitraum je Art, enthaltene Git-Revs,
+#       SHA-256 je Datei, aktuelle Revision) - ehrlich statt "letzter Monat"
+#       zu behaupten, wenn das Log nur 14 Tage vorhaelt. datenbestand kennt
+#       neu die Art "errorlog" und nimmt die Tages-KPI-Datei mit.
 # v1.20: Startfehler sichtbar. Ein Fehler VOR dem Logging-Setup (Befund
 #       30.11.2026: ImportError beim Skriptstart) stand nur im Journal, die
 #       Steuerung hing in der 10-s-Neustartschleife. main.py schreibt ihn jetzt
@@ -614,6 +623,109 @@ upload_bestand() (
     done 3< "$temp_dir/archivee.txt"
     rm -rf "$temp_dir"
     exit $upload_rc
+
+# Baut EIN Gesamt-Analyse-Paket ueber alle Datenarten (Option 28) - statt
+# fuenf Einzel-Uploads. Die Eingabe ist variabel: Zahl = letzte N Tage
+# (Default 30 = "letzter Monat"), JJJJ-MM = dieser Kalendermonat. Geschnitten
+# wird je Zeile (gesamtpaket.py); ins ZIP kommt nur das Fenster. Das Manifest
+# im Paket sagt je Datenart, wie weit die Historie tatsaechlich reicht
+# (Log ~14 Tage - ein "Monat Paket" bleibt ehrlich, statt Monat zu behaupten).
+# Subshell wie upload_bestand: der Temp-Trap bleibt lokal.
+upload_gesamtpaket() (
+    pkt_temp_dir=$(mktemp -d 2>/dev/null) || {
+        printf "${RED}✗ Temporaeres Verzeichnis konnte nicht erstellt werden.${NC}\n"
+        exit 1
+    }
+    trap 'rm -rf "$pkt_temp_dir"' 0 1 2 3 15
+    printf "${CYAN}Zeitraum fuer das Gesamtpaket:${NC}\n"
+    printf "  Zahl     = letzte N Tage      (Enter = 30, z. B. 7 fuer eine Woche)\n"
+    printf "  JJJJ-MM  = dieser Monat       (z. B. 2026-11)\n"
+    printf "Eingabe: "
+    IFS= read -r pkt_angabe
+    pkt_angabe=$(printf '%s' "${pkt_angabe:-30}" | tr -d ' \t\r')
+    case "$pkt_angabe" in
+        '' | *[!0-9-]*)
+            printf "${RED}'%s' ist weder eine Zahl noch JJJJ-MM - verwende 30 Tage.${NC}\n" "$pkt_angabe"
+            pkt_angabe=30
+            ;;
+        [0-9]*)
+            case "$pkt_angabe" in
+                *[!0-9]*)
+                    # Bindestrich ausserhalb von JJJJ-MM (z. B. "2026-13" faengt
+                    # das Muster unten; "30-2" ist Unsinn) -> Default.
+                    printf "${RED}'%s' ist keine gueltige Angabe - verwende 30 Tage.${NC}\n" "$pkt_angabe"
+                    pkt_angabe=30
+                    ;;
+            esac
+            ;;
+    esac
+    # JJJJ-MM-Plausibilitaet: Monat 01-12, sonst Default (gesamtpaket faellt
+    # bei ungueltigem Monat ebenfalls auf 30 Tage zurueck; hier ehrlich melden).
+    case "$pkt_angabe" in
+        ????-??)
+            pkt_monat=${pkt_angabe#*-}
+            case "$pkt_monat" in
+                01|02|03|04|05|06|07|08|09|10|11|12) ;;
+                *)
+                    printf "${RED}Monat '%s' gibt es nicht - verwende 30 Tage.${NC}\n" "$pkt_monat"
+                    pkt_angabe=30
+                    ;;
+            esac
+            ;;
+    esac
+    if [ "$pkt_angabe" -gt 365 ] 2>/dev/null; then
+        printf "${YELLOW}%s Tage ist viel - das Fenster wird auf 365 begrenzt.${NC}\n" "$pkt_angabe"
+        pkt_angabe=365
+    fi
+    pkt_label=$(WPS_PKT_ANGABE="$pkt_angabe" python3 -c '
+import os
+from datetime import date, timedelta
+a = os.environ.get("WPS_PKT_ANGABE", "30")
+if len(a) == 7 and a[4] == "-":
+    print("gesamtanalyse_" + a)
+else:
+    try:
+        n = int(a)
+    except ValueError:
+        n = 30
+    heute = date.today()
+    print("gesamtanalyse_%s_bis_%s" % (
+        (heute - timedelta(days=n - 1)).isoformat(), heute.isoformat()))
+' 2>/dev/null) || pkt_label="gesamtanalyse"
+    [ -n "$pkt_label" ] || pkt_label="gesamtanalyse"
+    pkt_max_bytes="${WPS_UPLOAD_MAX_BYTES:-209715200}"
+    pkt_budget="${WPS_UPLOAD_BUDGET_BYTES:-$((pkt_max_bytes * 4))}"
+    printf "${CYAN}Baue Gesamtpaket '%s' (Zeitraum: %s) ... das dauert auf dem Pi einige Minuten.${NC}\n" "$pkt_angabe" "$pkt_label"
+    pkt_start=$(date +%s)
+    pkt_info=$(WPS_PKT_ANGABE="$pkt_angabe" python3 "$TARGET_DIR/gesamtpaket.py" \
+        --angabe "$pkt_angabe" \
+        --pfad-log "$LOG_FILE" --pfad-errorlog "$ERROR_LOG_FILE" \
+        --pfad-csv "$HEATING_CSV" \
+        --pfad-jsonl "$TARGET_DIR/entscheidungs_log.jsonl" \
+        --pfad-zyklen "$CYCLE_CSV" --pfad-lern "$LEARNING_JSON" \
+        --suchverzeichnis "$REPO_ROOT/logs" \
+        --out-dir "$pkt_temp_dir" --label "$pkt_label" \
+        --max-bytes "$pkt_max_bytes" --budget "$pkt_budget" \
+        2>&1 1>"$pkt_temp_dir/archivee.txt")
+    pkt_rc=$?
+    pkt_dauer=$(( $(date +%s) - pkt_start ))
+    if [ "$pkt_rc" -ne 0 ] || [ -z "$pkt_info" ] || [ ! -s "$pkt_temp_dir/archivee.txt" ]; then
+        printf "${RED}✗ Gesamtpaket konnte nicht gebaut werden (nach %ss).${NC}\n" "$pkt_dauer"
+        [ -n "$pkt_info" ] && printf "${RED}  %s${NC}\n" "$pkt_info"
+        rm -rf "$pkt_temp_dir"
+        exit 1
+    fi
+    printf "${CYAN}Gesamtpaket: %s (gebaut in %ss)${NC}\n" "$pkt_info" "$pkt_dauer"
+    pkt_up_rc=0
+    while IFS= read -r pkt_archiv <&3; do
+        [ -n "$pkt_archiv" ] || continue
+        upload_fertig "$pkt_archiv" "Gesamt-Analyse-Paket (Datenbestand)" "$(basename "$pkt_archiv")"
+        [ "$?" -eq 0 ] || { pkt_up_rc=1; break; }
+    done 3< "$pkt_temp_dir/archivee.txt"
+    rm -rf "$pkt_temp_dir"
+    exit $pkt_up_rc
+)
+
 )
 
 preflight
@@ -1835,6 +1947,8 @@ WPMODI
     printf "24) 🔑  API-Schluessel (erzeugen / anzeigen / entfernen)\n"
     printf "25) ⚙️   Steuerungs-Unit installieren / aktualisieren\n"
     printf "26) 🧹  Entwicklungswerkzeuge entfernen (ruff/mypy/pytest)\n"
+    printf "28) 📦  Gesamt-Analyse-Paket (alle Datenarten, Zeitraum variabel)\n"
+
     printf "27) 🛑  Letzter Startfehler (letzter_startfehler.txt)\n"
     printf "0) ❌   Exit\n"
     echo ""
@@ -2107,6 +2221,11 @@ WPMODI
             fi
             wait_for_key
             ;;
+        28)
+            upload_gesamtpaket
+            wait_for_key
+            ;;
+
         0) exit 0 ;;
         *)
             printf "${RED}Ungültige Auswahl: '%s'${NC}\n" "$choice"
