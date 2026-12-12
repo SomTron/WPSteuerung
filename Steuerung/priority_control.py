@@ -609,6 +609,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         # Nachtsperre aus derselben Config wie alle anderen Regeln.
         nachtsperre_start=nachtsperre_start,
         nachtsperre_ende=nachtsperre_ende,
+        learned_heating_rate_unten=learned_heating_rate_unten,
     )
     ergebnisse.append(ergebnis)
 

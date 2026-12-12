@@ -267,6 +267,111 @@ def test_legionellen_verpasster_tag_wird_zurueckgestellt_variante_c():
     assert "naechster geeigneter PV-Tag" in result.grund
 
 
+# ============================================================
+# Spaeter PV-Start vor der Nachtsperre (Nutzerwunsch 12.12.2026)
+# ============================================================
+class TestLegionellenSpaeterPvStart:
+    """PV vorhanden -> auch nach spaeteste_start_uhr heizen, auch wenn
+    die Fahrt an der Nachtsperre unvollstaendig endet (Nachversuch
+    am Folgetag). Das Fertig-vor-Sperre-Gate gilt nur fuer Netz."""
+
+    def _cfg(self, **kw):
+        basis = dict(
+            aktiv=True, target_temp_c=60.0, legionellen_max_temp_c=65.0,
+            bevorzugter_tag=4, letzter_tag=6, start_uhr=8,
+            spaeteste_start_uhr=16, pv_start_min_watt=500.0,
+            probezeit_minuten=10, probezeit_min_temp_c=55.0,
+        )
+        basis.update(kw)
+        return LegionellenConfig(**basis)
+
+    def test_pv_start_nach_16_auch_wenn_nicht_vor_19_fertig(self):
+        from priority_control import evaluate_legionellen
+        cfg = self._cfg()
+        temps = {"oben": 45.0, "unten": 35.0, "mittig": 40.0}
+        # Freitag 17:30: spaeteste_start 16 verpasst, Fahrt (25 K bei
+        # ~3 K/h) waere erst nach 19 Uhr fertig - mit PV trotzdem EIN.
+        erg = evaluate_legionellen(
+            cfg, temps, datetime(2025, 6, 13, 17, 30),
+            pv_leistung=3000.0, pv_acpower=3000.0,
+            learned_heating_rate_unten=3.0,
+        )
+        assert erg.einschalten is True, erg.grund
+        assert "Starte mit PV" in erg.grund
+
+    def test_ohne_pv_nach_16_kein_start(self):
+        from priority_control import evaluate_legionellen
+        cfg = self._cfg()
+        temps = {"oben": 45.0, "unten": 35.0, "mittig": 40.0}
+        erg = evaluate_legionellen(
+            cfg, temps, datetime(2025, 6, 13, 17, 30),
+            pv_leistung=0.0, pv_acpower=0.0, soc=20.0,
+        )
+        assert erg.einschalten is None, erg.grund
+        assert erg.reason_code == "planned_day_missed"
+
+    def test_netz_hygiene_start_nur_wenn_vor_sperre_fertig(self):
+        from priority_control import evaluate_legionellen
+        from datetime import timedelta as _td
+        cfg = self._cfg()
+        temps = {"oben": 45.0, "unten": 35.0, "mittig": 40.0}
+        spaet = datetime(2026, 12, 7, 17, 30)  # Montag, Hygiene-Notfall
+        alt = spaet.date() - _td(days=20)
+        erg = evaluate_legionellen(
+            cfg, temps, spaet,
+            legionellen_last_done=alt,
+            pv_leistung=0.0, pv_acpower=0.0, soc=10.0,
+            learned_heating_rate_unten=3.0,
+        )
+        assert erg.einschalten is None, erg.grund
+        assert "Netzstart zu spaet" in erg.grund
+
+    def test_netz_hygiene_start_frueh_genug_erlaubt(self):
+        from priority_control import evaluate_legionellen
+        from datetime import timedelta as _td
+        cfg = self._cfg()
+        temps = {"oben": 50.0, "unten": 50.0, "mittig": 48.0}
+        frueh = datetime(2026, 12, 7, 9, 0)
+        alt = frueh.date() - _td(days=20)
+        erg = evaluate_legionellen(
+            cfg, temps, frueh,
+            legionellen_last_done=alt,
+            pv_leistung=0.0, pv_acpower=0.0, soc=10.0,
+            learned_heating_rate_unten=3.0,
+        )
+        assert erg.einschalten is True, erg.grund
+
+    def test_nachversuch_pv_auch_spaet_erlaubt(self):
+        from priority_control import evaluate_legionellen
+        cfg = self._cfg()
+        temps = {"oben": 45.0, "unten": 35.0, "mittig": 40.0}
+        erg = evaluate_legionellen(
+            cfg, temps, datetime(2025, 6, 13, 18, 0),
+            legionellen_unvollstaendig=True,
+            pv_leistung=3000.0, pv_acpower=3000.0, soc=50.0,
+            learned_heating_rate_unten=3.0,
+        )
+        # Nachversuch mit PV: startet auch spaet (Gate nur fuer
+        # Neu-Netzstarts), Meldung nennt den Nachversuch.
+        assert erg.einschalten is True, erg.grund
+        assert "Nachversuch" in erg.grund
+
+    def test_nachversuch_ohne_quelle_wartet(self):
+        from priority_control import evaluate_legionellen
+        cfg = self._cfg()
+        temps = {"oben": 45.0, "unten": 35.0, "mittig": 40.0}
+        erg = evaluate_legionellen(
+            cfg, temps, datetime(2025, 6, 13, 18, 0),
+            legionellen_unvollstaendig=True,
+            pv_leistung=0.0, pv_acpower=0.0, soc=10.0,
+        )
+        # Ohne PV/Batterie und ohne Hygiene-Frist wartet auch der
+        # Nachversuch auf eine Quelle (bisheriges Verhalten).
+        assert erg.einschalten is None, erg.grund
+        assert erg.reason_code == "waiting_source"
+
+
+
     from priority_control import evaluate_legionellen
     cfg = LegionellenConfig(
         aktiv=True, target_temp_c=60.0, legionellen_max_temp_c=65.0,

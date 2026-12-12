@@ -35,6 +35,7 @@ def evaluate_legionellen(
     # fortgesetzt. Defaults entsprechen SicherheitConfig (19-8 Uhr).
     nachtsperre_start: int = 19,
     nachtsperre_ende: int = 8,
+    learned_heating_rate_unten: Optional[float] = None,
 ) -> RegelErgebnis:
     """Bewertet, ob die Legionellenprophylaxe durchgefuehrt werden soll."""
     result = RegelErgebnis(
@@ -247,13 +248,6 @@ def evaluate_legionellen(
             + (" (Wochenendfreigabe)" if frueheste_start_h > start_h else "")
         )
         return result
-    if now.hour > spaeteste_start_h and not hygiene_notfall and not nachversuch:
-        result.set_reason_code("planned_day_missed")
-        result.grund = (
-            f"Legionellen: Startfenster {frueheste_start_h:g}:00-"
-            f"{spaeteste_start_h:g}:00 verpasst; naechster geeigneter PV-Tag"
-        )
-        return result
     if kompressor_ein:
         result.einschalten = None
         result.grund = "Kompressor laeuft bereits, warte auf Abschluss"
@@ -263,19 +257,95 @@ def evaluate_legionellen(
     # Prophylaxe in einer PV- armen Winterwoche komplett aus - der Speicher
     # erreicht 60 C nie und das Legionella-Risiko waechst ungebremst.
     ueberfaellig = _legionellen_ueberfaellig(legionellen_cfg, legionellen_last_done, now)
-    if ueberfaellig:
+    # PV/Batterie zuerst pruefen (Nutzerwunsch 12.12.2026): Ist eine
+    # erneuerbare Quelle vorhanden, ist es KEIN reiner Netzstart -
+    # auch nicht bei ueberschrittener Hygiene-Frist. Das Fertig-vor-
+    # Sperre-Gate (unten) greift dann nicht. Nur ohne PV/Batterie
+    # und mit Frist-Ueberschreitung wird es ein Netzstart.
+    _ren_ok, _ren_text = _legionellen_quelle_status(
+        legionellen_cfg, pv_leistung if pv_leistung is not None else 0.0,
+        battery_power, soc, solar_stale,
+        pv_acpower, pv_erlaubt=pv_quelle_erlaubt
+    )
+    if _ren_ok:
+        quelle_ok, quelle_text, _neu_quelle = True, _ren_text, "erneuerbar"
+    elif ueberfaellig:
         quelle_ok, quelle_text = True, "Hygiene-Notfall (Frist ueberschritten, Netzbetrieb)"
+        _neu_quelle = "netz"
     else:
-        quelle_ok, quelle_text = _legionellen_quelle_status(
-            legionellen_cfg, pv_leistung if pv_leistung is not None else 0.0,
-            battery_power, soc, solar_stale,
-            pv_acpower, pv_erlaubt=pv_quelle_erlaubt
-        )
+        quelle_ok, quelle_text, _neu_quelle = False, _ren_text, ""
+    # Spates Startfenster (12.12.2026, Nutzerwunsch): PV/Batterie darf
+    # auch nach spaeteste_start_uhr bis zur Nachtsperre beginnen - auch
+    # wenn die Fahrt an der Sperre unvollstaendig endet. Sie wird dann
+    # als Nachversuch vorgemerkt und morgen fortgesetzt (s. Sperren-
+    # zweig oben). Nur OHNE erneuerbare Quelle (Netz/Hygiene) und ohne
+    # Nachversuch gilt das Startfenster als verpasst. Der Nachversuch
+    # selbst startet mit jeder Quelle (inkl. Netz) - er setzt eine
+    # bereits begonnene Fahrt fort, kein neuer Netz-Kurzstart.
+    if now.hour > spaeteste_start_h and not hygiene_notfall and not nachversuch:
+        if not quelle_ok:
+            result.set_reason_code("planned_day_missed")
+            result.grund = (
+                f"Legionellen: Startfenster {frueheste_start_h:g}:00-"
+                f"{spaeteste_start_h:g}:00 verpasst; naechster geeigneter PV-Tag"
+            )
+            return result
+        # Erneuerbare Quelle vorhanden -> spaeter PV-Start zulaessig.
     if not quelle_ok:
         result.einschalten = None
         result.set_reason_code("waiting_source")
         result.grund = f"Legionellen wartet auf PV/Batterie: {quelle_text}"
         return result
+    # Fertig-vor-Sperre-Gate NUR fuer reinen Netzstart (12.12.2026):
+    # PV-/Batteriestarts und Nachversuche laufen auch dann an, wenn
+    # 60 C + Halteprobe voraussichtlich erst nach der Sperre fertig
+    # werden (Sperre bricht ab -> Nachversuch morgen). Nur ein Netz-
+    # Hygiene-Start, der sicher erst nach der Sperre fertig wuerde,
+    # wird auf den naechsten Tag verschoben (kein sinnloser Netz-
+    # Kurzstart kurz vor 19 Uhr). Rate: Config-Wert, sonst gelernte
+    # Rate, sonst konservativ 2.0 C/h (loaxt unten, Legionellen laden
+    # den ganzen Speicher).
+    if (
+        _neu_quelle == "netz"
+        and not nachversuch
+        and bool(getattr(legionellen_cfg, "netz_start_nur_vor_sperre", True))
+    ):
+        try:
+            _rate_cfg = float(getattr(legionellen_cfg, "fertigmeldung_rate_c_h", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _rate_cfg = 0.0
+        _rate = _rate_cfg
+        if _rate <= 0:
+            try:
+                _rate = float(learned_heating_rate_unten or 0.0)
+            except (TypeError, ValueError):
+                _rate = 0.0
+        if _rate <= 0:
+            _rate = 2.0
+        _rate = max(0.5, min(6.0, _rate))
+        try:
+            _ziel_n = float(legionellen_cfg.target_temp_c)
+            _probe_min_n = max(0, int(legionellen_cfg.probezeit_minuten))
+        except (AttributeError, TypeError, ValueError):
+            _ziel_n, _probe_min_n = 60.0, 10
+        _bedarf_h = max(0.0, _ziel_n - float(t_unten)) / _rate
+        _fertig_uhr = aktuelle_zeit + _bedarf_h + _probe_min_n / 60.0
+        # Sperrenbeginn heute: bei Uebernacht-Sperre (19-8) der
+        # Startwert; bei Tages-Sperre (start <= ende) heuristisch
+        # der Startwert, falls er noch heute liegt.
+        _sperre_h = float(int(nachtsperre_start))
+        if _fertig_uhr >= _sperre_h:
+            result.einschalten = None
+            result.set_reason_code("planned_day_missed")
+            result.grund = (
+                f"Legionellen: Netzstart zu spaet - Ziel + Halteprobe "
+                f"({aktuelle_zeit:.1f}h + ca. {_bedarf_h:.1f}h heizen + "
+                f"{_probe_min_n} min Probe) waeren bei ca. {_fertig_uhr:.1f}h, "
+                f"erst nach Sperrenbeginn {int(_sperre_h)}:00 fertig; "
+                f"PV/Batterie-Start waere auch spaeter erlaubt, "
+                f"Nachversuch morgen"
+            )
+            return result
     # BEFUND 07.12.2026 (Produktion): Die Prophylaxe startete an einem
     # Montag. Das war korrekt (Wochentags-Gate geloest), ABER im Log nicht
     # erkennbar: "faellig: Starte mit PV auf 60C" liest sich exakt wie ein

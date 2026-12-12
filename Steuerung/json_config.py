@@ -1394,6 +1394,28 @@ class LegionellenConfig(BaseModel):
             "0 = unbegrenzt warten (altes Verhalten)."
         ),
     )
+    # Nachtsperren-Fertigstellung nur fuer Netzstart (12.12.2026):
+    # Mit PV/Batterie wird auch dann gestartet, wenn 60 C + Halteprobe
+    # voraussichtlich erst nach der Sperre erreicht werden - die Fahrt
+    # wird an der Sperre als Nachversuch vorgemerkt und morgen
+    # fortgesetzt. Nur der reine Netz-/Hygiene-Notfallstart wird bei
+    # sicherer Sperr-Ueberschreitung auf den naechsten Tag verschoben
+    # (kein sinnloser Netz-Kurzstart vor 19 Uhr). False = Gate aus.
+    netz_start_nur_vor_sperre: bool = Field(
+        default=True,
+        description=(
+            "True: Reiner Netzstart (Hygiene-Notfall) nur, wenn Ziel + "
+            "Halteprobe voraussichtlich vor der Nachtsperre fertig "
+            "werden. PV-/Batteriestarts sind davon ausgenommen."
+        ),
+    )
+    fertigmeldung_rate_c_h: float = Field(
+        default=0.0,
+        description=(
+            "Heizrate unten (C/h) fuer die Sperren-Fertigstellungs-"
+            "prognose. 0 = gelernte Rate (RuleContext), Fallback 2.0."
+        ),
+    )
 
 
     @model_validator(mode="after")
