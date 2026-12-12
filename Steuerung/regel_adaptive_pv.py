@@ -7,7 +7,7 @@ from typing import Optional, Dict
 from rule_types import RegelErgebnis
 from json_config import AdaptivePVConfig
 from energy_source import Energiequelle
-from regel_helpers import _nachtsperre_block, _forecast_effektiv_wh_qm, _is_nachtsperre, _parse_sensor, _sensor_oder_none
+from regel_helpers import _nachtsperre_block, _forecast_effektiv_wh_qm, _is_nachtsperre, _parse_sensor, _sensor_oder_none, pv_dauer_prognose_ok
 
 def evaluate_adaptive_pv(
     adaptive_cfg: AdaptivePVConfig,
@@ -28,6 +28,9 @@ def evaluate_adaptive_pv(
     # zaehlte die PV-Messung auch ausserhalb des Fensters als Quelle -
     # die Regel startete dann nachts oder nach Sonnenuntergang aus PV.
     pv_quelle_erlaubt: bool = True,
+    forecast_hourly_wh: Optional[Dict[int, float]] = None,
+    now_minute: int = 0,
+    zyklus_cfg: object = None,
 ) -> RegelErgebnis:
     """
     Adaptive-PV-Regel: PV-Schwelle passt sich dynamisch an.
@@ -214,6 +217,23 @@ def evaluate_adaptive_pv(
         geklammert = f", auf Hoechstwert {max_start:.0f}W begrenzt"
 
     if pv_leistung >= schwelle:
+        # PV-Dauer-Gate (12.12.2026): Neu-Start nur mit 30-min-Prognose
+        # (gegen 10-min-Zyklen). Weiterlauf (kompressor_ein) und
+        # fail-open ohne Stundenprognose unveraendert.
+        if not kompressor_ein and zyklus_cfg is not None:
+            _dauer = float(getattr(zyklus_cfg, "pv_start_mindestdauer_min", 30.0) or 0.0)
+            if _dauer > 0:
+                _min_w = float(getattr(zyklus_cfg, "pv_start_mindestdauer_watt", 300.0) or 0.0)
+                _ok, _text = pv_dauer_prognose_ok(
+                    forecast_hourly_wh,
+                    float(now_hour) + float(now_minute or 0) / 60.0,
+                    _dauer, _min_w, fc_ratio,
+                )
+                if not _ok:
+                    result.einschalten = None
+                    result.set_reason_code("pv_dauer_zu_kurz")
+                    result.grund = f"AdaptivePV: PV {pv_leistung:.0f}W >= {schwelle:.0f}W, aber Dauer-Gate: {_text} -> kein Kurzstart"
+                    return result
         result.einschalten = True
         result.grund = (
             f"AdaptivePV: PV {pv_leistung:.0f}W >= {schwelle:.0f}W "

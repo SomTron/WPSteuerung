@@ -162,6 +162,10 @@ class RuleContext:
     boiler_max_fuehler: str = "unten"
     lauf_startzeit: object = None
     sensor_notbetrieb: bool = False
+    # Boiler-Modell fuer die Etappen-Volumenziele (12.12.2026): statt
+    # hart 300 l / 40 C aus wp.boiler_modell. None = Defaults.
+    boiler_volumen_l: Optional[float] = None
+    boiler_nutztemp_c: Optional[float] = None
 
 
 #: Feldreihenfolge fuer den positionalen Rueckwaerts-Wrapper.
@@ -180,6 +184,7 @@ _CTX_FIELD_ORDER = (
         "zapfmenge_l", "lauf_start_regel", "start_korrektur_mittag",
     "start_korrektur_abend", "speicher_leistung_faktor", "boiler_max_fuehler",
     "sensor_notbetrieb", "lauf_startzeit",
+    "boiler_volumen_l", "boiler_nutztemp_c",
 )
 
 
@@ -270,6 +275,8 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     lauf_startzeit = ctx.lauf_startzeit
     sensor_notbetrieb = ctx.sensor_notbetrieb
     boiler_max_fuehler = ctx.boiler_max_fuehler
+    boiler_volumen_l = ctx.boiler_volumen_l
+    boiler_nutztemp_c = ctx.boiler_nutztemp_c
     if now is None:
         now = datetime.now()
 
@@ -370,6 +377,11 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         # Nur ein von DIESER Regel gestarteter Zyklus darf weiterlaufen -
         # sonst uebernimmt sie fremde (Netz-)Laeufe und setzt den Modus.
         lauf_start_regel=lauf_start_regel,
+        # PV-Dauer-Gate (12.12.2026): Neu-Start nur mit 30-min-Prognose.
+        forecast_hourly_wh=forecast_hourly_wh,
+        now_minute=now.minute,
+        fc_ratio=fc_ratio,
+        zyklus_cfg=config.zyklus,
     )
     ergebnisse.append(ergebnis)
 
@@ -509,6 +521,10 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         # Ohne es startete die Regel auch ausserhalb des PV-Fensters
         # aus der PV-Messung.
         pv_quelle_erlaubt=pv_quelle_erlaubt,
+        # PV-Dauer-Gate (12.12.2026): Neu-Start nur mit 30-min-Prognose.
+        forecast_hourly_wh=forecast_hourly_wh,
+        now_minute=now.minute,
+        zyklus_cfg=config.zyklus,
     )
     ergebnisse.append(ergebnis)
 
@@ -583,6 +599,10 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             speicher_leistung_faktor=speicher_leistung_faktor,
             # Produktiver Boiler-Max-Referenzfuehler.
             boiler_max_fuehler=boiler_max_fuehler,
+            # Boiler-Modell aus der Config (12.12.2026) statt hart
+            # 300 l / 40 C in der Etappen-Simulation.
+            boiler_volumen_l=boiler_volumen_l,
+            boiler_nutztemp_c=boiler_nutztemp_c,
         )
         ergebnisse.append(ergebnis)
 

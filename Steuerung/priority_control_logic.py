@@ -839,6 +839,14 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         # Minimal-States (Tests) haben kein `stats`.
         lauf_startzeit=getattr(getattr(state, "stats", None),
                                "last_compressor_on_time", None),
+        # Boiler-Modell (12.12.2026): Volumen/Nutztemp aus der Config
+        # statt hart 300 l / 40 C in der Etappen-Simulation.
+        boiler_volumen_l=float(
+            getattr(getattr(effektive_config, "boiler_modell", None),
+                    "volumen_l", 0.0) or 0.0) or None,
+        boiler_nutztemp_c=float(
+            getattr(getattr(effektive_config, "boiler_modell", None),
+                    "nutztemp_c", 0.0) or 0.0) or None,
     )
 
     # === 7. Bewertung loggen (kompakt, nur bei Aenderung) ===

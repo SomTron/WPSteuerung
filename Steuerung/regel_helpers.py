@@ -498,6 +498,8 @@ def _etappen_heizzeit_h(
     monat: Optional[int] = None,
     leistung_faktor: float = 1.0,
     boiler_max_fuehler: str = "unten",
+    volumen_l: Optional[float] = None,
+    nutztemp_c: Optional[float] = None,
 ) -> Optional[Tuple[float, bool]]:
     """Heizzeit (h) bis eine Etappe ihre Zieltemperatur erreicht.
 
@@ -570,8 +572,17 @@ def _etappen_heizzeit_h(
     nutz_vol_ziel = None
     if isinstance(_nutz_vol_ziel, (int, float)) and not isinstance(_nutz_vol_ziel, bool):
         nutz_vol_ziel = float(_nutz_vol_ziel)
+    # Boiler-Modell aus der Config (12.12.2026): frueher hart 300 l /
+    # 40 C - bei geaendertem Kessel rechnete CalcStart still falsch.
+    # None = bisherige Defaults (Tests/Altaufrufer).
     _nutztemp_c = 40.0
+    if isinstance(nutztemp_c, (int, float)) and not isinstance(nutztemp_c, bool):
+        if 30.0 <= float(nutztemp_c) <= 60.0:
+            _nutztemp_c = float(nutztemp_c)
     _volumen_l = float(DEFAULT_SPEICHER_VOLUMEN_L)
+    if isinstance(volumen_l, (int, float)) and not isinstance(volumen_l, bool):
+        if 20.0 <= float(volumen_l) <= 1000.0:
+            _volumen_l = float(volumen_l)
 
     def _ziel_erfuellt(temps: Dict[str, float]) -> bool:
         if nutz_vol_ziel is None:
@@ -602,6 +613,8 @@ def _etappen_heizzeit_h(
         round(_faktor, 3),
         str(boiler_max_fuehler or "unten"),
         nutz_vol_ziel,
+        round(_volumen_l, 1),
+        round(_nutztemp_c, 1),
     )
     zwischen = _ETAPPEN_CACHE.get(schluessel)
     if zwischen is not None:
@@ -659,6 +672,8 @@ def _etappen_plan(
     start_korrektur_h: float = 0.0,
     leistung_faktor: float = 1.0,
     boiler_max_fuehler: str = "unten",
+    volumen_l: Optional[float] = None,
+    nutztemp_c: Optional[float] = None,
 ) -> Tuple[Optional[float], Optional[float], Optional[float], List[Dict[str, object]]]:
     """Dringendste Etappe bestimmen.
 
@@ -706,16 +721,24 @@ def _etappen_plan(
             erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
                                       boiler_max_c=boiler_max_c, monat=monat,
                                       leistung_faktor=leistung_faktor,
-                                      boiler_max_fuehler=boiler_max_fuehler)
+                                      boiler_max_fuehler=boiler_max_fuehler,
+                                      volumen_l=volumen_l, nutztemp_c=nutztemp_c)
         except TypeError:
-            # Aeltere Test-Fakes ohne leistung_faktor/boiler_max_fuehler.
+            # Aeltere Test-Fakes ohne leistung_faktor/boiler_max_fuehler
+            # (und ohne volumen_l/nutztemp_c).
             try:
                 erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
                                           boiler_max_c=boiler_max_c, monat=monat,
-                                          leistung_faktor=leistung_faktor)
+                                          leistung_faktor=leistung_faktor,
+                                          boiler_max_fuehler=boiler_max_fuehler)
             except TypeError:
-                erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
-                                          boiler_max_c=boiler_max_c, monat=monat)
+                try:
+                    erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
+                                              boiler_max_c=boiler_max_c, monat=monat,
+                                              leistung_faktor=leistung_faktor)
+                except TypeError:
+                    erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
+                                              boiler_max_c=boiler_max_c, monat=monat)
         if erg is None:
             continue
         stunden, erreichbar = erg
@@ -871,6 +894,58 @@ def _legionellen_quelle_status(cfg: object, pv_leistung: float, battery_power: O
     return False, f"{status.quelle.value}: {status.begruendung}"
 
 
+
+
+def pv_dauer_prognose_ok(
+    hourly_wh: Optional[Dict[int, float]],
+    now_hour_float: float,
+    dauer_min: float,
+    min_watt: float,
+    fc_ratio: float = 1.0,
+) -> Tuple[bool, str]:
+    """PV-Dauer-Gate (12.12.2026): traegt die Stundenprognose die
+    naechsten ``dauer_min`` Minuten mit mind. ``min_watt``?
+
+    Ohne Stundenprognose fail-open (True). Sonst: jede Stunde im
+    Fenster muss kalibriert >= min_watt liegen; die letzte Stunde
+    ist anteilig (Restminuten). Rueckgabe (ok, Grundtext).
+    """
+    if dauer_min <= 0:
+        return True, "Dauer-Gate aus"
+    if not hourly_wh:
+        return True, "keine Stundenprognose (fail-open)"
+    try:
+        schwelle = float(min_watt)
+        ratio = float(fc_ratio or 1.0)
+    except (TypeError, ValueError):
+        return True, "Dauer-Gate: ungueltige Schwelle (fail-open)"
+    if schwelle <= 0:
+        schwelle = 300.0
+    if ratio <= 0:
+        ratio = 1.0
+    ende = float(now_hour_float) + float(dauer_min) / 60.0
+    h = int(now_hour_float)
+    while h < ende:
+        stunden_ende = float(h) + 1.0
+        seg_ende = min(ende, stunden_ende)
+        if seg_ende <= float(now_hour_float):
+            h += 1
+            continue
+        wert = hourly_wh.get(h)
+        if wert is None:
+            wert = hourly_wh.get(str(h))  # type: ignore[arg-type]
+        if wert is None:
+            return True, "Dauer-Gate: Stunde ohne Prognose (fail-open)"
+        try:
+            watt = float(wert) * ratio
+        except (TypeError, ValueError):
+            return True, "Dauer-Gate: ungueltiger Prognosewert (fail-open)"
+        if watt < schwelle:
+            return False, (
+                f"Stunde {h:02d} nur {watt:.0f}W < {schwelle:.0f}W"
+            )
+        h += 1
+    return True, f"Prognose traegt {dauer_min:.0f} min (>={schwelle:.0f}W)"
 
 
 def _wochentag_name(tag: int) -> str:

@@ -44,6 +44,39 @@ def test_etappe_ohne_nutzvolumen_unveraendert():
     assert stunden > 0.0  # unten noch nicht auf Soll
 
 
+def test_boiler_modell_werte_aus_config():
+    """Volumen/Nutztemp kommen aus der Config, nicht hart 300/40."""
+    rh._ETAPPEN_CACHE.clear()
+    temps = {"unten": 25.0, "mittig": 38.0, "oben": 46.0}
+    etappe = CalcEtappeConfig(
+        name="Mittag", temperaturfuehler="mitte", solltemperatur_c=40.0,
+        nutzbares_volumen_l=150.0)
+    # 300 l / 40 C: ~117 l nutzbar -> Bedarf. 200 l / 40 C: ~78 l.
+    h300, _ = rh._etappen_heizzeit_h(
+        temps, etappe, volumen_l=300.0, nutztemp_c=40.0)
+    h200, _ = rh._etappen_heizzeit_h(
+        temps, etappe, volumen_l=200.0, nutztemp_c=40.0)
+    assert h300 > 0.0 and h200 > 0.0
+    # Kleinere Kessel -> weniger Liter bei gleicher Schichtung ->
+    # Ziel schwerer erreichbar (nie kuerzer). Diskrete 15-min-
+    # Schritte: Gleichheit ist moeglich, "kuerzer" waere falsch.
+    assert h200 >= h300
+    # Cache-Trennung: gleicher Aufruf liefert denselben Wert.
+    h300b, _ = rh._etappen_heizzeit_h(
+        temps, etappe, volumen_l=300.0, nutztemp_c=40.0)
+    assert h300b == h300
+
+
+def test_deployment_mittag_volumen_150():
+    import json
+    from pathlib import Path as _P
+    pfad = _P(__file__).resolve().parents[1] / "wp_steuerung_parameter.json"
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    mittag = next(e for e in daten["calculated_start"]["etappen"]
+                  if e["name"] == "Mittag")
+    assert mittag.get("nutzbares_volumen_l") == 150.0
+
+
 def test_config_nutzvolumen_validierung():
     with pytest.raises(ValueError):
         CalcEtappeConfig(name="Abend", nutzbares_volumen_l=-5.0)

@@ -44,6 +44,25 @@ class ZyklusConfig(BaseModel):
                      "sofort - verhindert 10-Minuten-Takte an der Obergrenze. "
                      "0 = deaktiviert."),
     )
+    # PV-Dauer-Gate gegen 10-Minuten-Zyklen (12.12.2026): Ein NEU-Start
+    # von PV_Ueberschuss/AdaptivePV braucht die Stundenprognose fuer die
+    # naechsten N Minuten (mind. Schwelle), nicht nur den Momentanwert.
+    # Fail-open ohne Stundenprognose; Weiterlauf/Legionellen unveraendert.
+    pv_start_mindestdauer_min: float = Field(
+        default=30.0,
+        description=(
+            "PV-Neustart-Gate: Stundenprognose muss fuer die naechsten "
+            "Minuten Ueberschuss erwarten (Default 30). 0 = aus "
+            "(Momentanwert genuegt). Nur Neu-Starts, kein Weiterlauf."
+        ),
+    )
+    pv_start_mindestdauer_watt: float = Field(
+        default=300.0,
+        description=(
+            "Mindestprognose (W, kalibriert) je Stunde im Dauer-Gate. "
+            "0 = Schwelle des Forecast-PV-Fensters (pv_fenster_min_w)."
+        ),
+    )
 
 
 class SicherheitConfig(BaseModel):

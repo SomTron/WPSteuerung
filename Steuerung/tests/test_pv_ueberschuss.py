@@ -16,6 +16,7 @@ from pydantic import ValidationError
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from json_config import PVUeberschussConfig  # noqa: E402
+from learning_engine import LearningEngine  # noqa: E402
 from regel_pv_ueberschuss import evaluate_pv_ueberschuss  # noqa: E402
 
 TEMPS = {"unten": 35.0, "mittig": 40.0, "oben": 45.0}
@@ -267,3 +268,92 @@ def test_projektkonfiguration_nutzt_batterieladung_bis_42():
     sektion = daten["pv_ueberschuss"]
     assert float(sektion["batterie_ladung_min_w"]) == 500.0
     assert float(sektion["batterie_ausschalten_bei_c"]) == 42.0
+
+
+# --- PV-Dauer-Gate (12.12.2026): gegen 10-Minuten-Zyklen --------------------
+
+def _zyklus(**kw):
+    from json_config import ZyklusConfig
+    return ZyklusConfig(**kw)
+
+
+def test_dauer_gate_blockt_kurzstart_bei_schwacher_prognose():
+    # 13:45 + 30 min ragt in Stunde 14 (nur 100 W) -> kein Kurzstart.
+    e = evaluate_pv_ueberschuss(
+        _cfg(), dict(TEMPS), 3000.0, False, 13, 19, 8,
+        forecast_hourly_wh={13: 1000.0, 14: 100.0}, now_minute=45,
+        zyklus_cfg=_zyklus(),
+    )
+    assert e.einschalten is None, e.grund
+    assert e.reason_code == "pv_dauer_zu_kurz"
+    assert "Dauer-Gate" in e.grund
+
+
+def test_dauer_gate_erlaubt_bei_tragender_prognose():
+    e = evaluate_pv_ueberschuss(
+        _cfg(), dict(TEMPS), 3000.0, False, 13, 19, 8,
+        forecast_hourly_wh={13: 1000.0, 14: 800.0}, now_minute=45,
+        zyklus_cfg=_zyklus(),
+    )
+    assert e.einschalten is True, e.grund
+
+
+def test_dauer_gate_fail_open_ohne_prognose_und_weiterlauf():
+    # Ohne Stundenprognose: fail-open (alter Momentanwert-Start).
+    e = evaluate_pv_ueberschuss(
+        _cfg(), dict(TEMPS), 3000.0, False, 13, 19, 8,
+        forecast_hourly_wh=None, zyklus_cfg=_zyklus(),
+    )
+    assert e.einschalten is True, e.grund
+    # Weiterlauf: Gate greift nicht (Kompressor laeuft bereits).
+    e2 = evaluate_pv_ueberschuss(
+        _cfg(), dict(TEMPS), 3000.0, True, 13, 19, 8,
+        lauf_start_regel="PV_Ueberschuss",
+        forecast_hourly_wh={13: 1000.0, 14: 100.0}, now_minute=45,
+        zyklus_cfg=_zyklus(),
+    )
+    assert e2.einschalten is True, e2.grund
+
+
+def test_dauer_gate_aus_mit_null():
+    e = evaluate_pv_ueberschuss(
+        _cfg(), dict(TEMPS), 3000.0, False, 13, 19, 8,
+        forecast_hourly_wh={13: 1000.0, 14: 100.0}, now_minute=30,
+        zyklus_cfg=_zyklus(pv_start_mindestdauer_min=0.0),
+    )
+    assert e.einschalten is True, e.grund
+
+
+def test_adaptive_pv_dauer_gate():
+    from json_config import AdaptivePVConfig
+    from regel_adaptive_pv import evaluate_adaptive_pv
+    cfg = AdaptivePVConfig(aktiv=True, base_threshold_watt=300.0)
+    temps = {"unten": 35.0, "mittig": 40.0, "oben": 45.0}
+    kurz = evaluate_adaptive_pv(
+        cfg, temps, 2000.0, 2500.0, False, 13, 19, 8,
+        pv_acpower=2000.0, forecast_hourly_wh={13: 1000.0, 14: 100.0},
+        now_minute=45, zyklus_cfg=_zyklus(),
+    )
+    assert kurz.einschalten is None, kurz.grund
+    assert kurz.reason_code == "pv_dauer_zu_kurz"
+    ok = evaluate_adaptive_pv(
+        cfg, temps, 2000.0, 2500.0, False, 13, 19, 8,
+        pv_acpower=2000.0, forecast_hourly_wh={13: 1000.0, 14: 800.0},
+        now_minute=45, zyklus_cfg=_zyklus(),
+    )
+    assert ok.einschalten is True, ok.grund
+
+
+def test_stundenkorrektur_filtert_kleine_prognosen(tmp_path):
+    """<50 Wh Prognose darf keinen Quotienten erzeugen (Stunde-08-Fall)."""
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    eng.data.forecast_hourly_deviations = {
+        "2026-12-10-08": {"forecast": 21.45, "actual": 398.81, "deviation": 377.0, "n": 60},
+        "2026-12-11-08": {"forecast": 30.0, "actual": 300.0, "deviation": 270.0, "n": 60},
+        "2026-12-10-12": {"forecast": 1000.0, "actual": 900.0, "deviation": -100.0, "n": 60},
+        "2026-12-11-12": {"forecast": 1000.0, "actual": 1100.0, "deviation": 100.0, "n": 60},
+        "2026-12-12-12": {"forecast": 1000.0, "actual": 1000.0, "deviation": 0.0, "n": 60},
+    }
+    faktor = eng.get_stunden_korrekturfaktor()
+    assert 8 not in faktor, faktor
+    assert faktor[12] == pytest.approx(1.0)

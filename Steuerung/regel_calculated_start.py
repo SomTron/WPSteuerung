@@ -61,6 +61,10 @@ def evaluate_calculated_start(
     speicher_leistung_faktor: float = 1.0,
     # Produktiver Boiler-Max-Referenzfuehler (sicherheit.boiler_max_fuehler).
     boiler_max_fuehler: str = "unten",
+    # Boiler-Modell (12.12.2026): Volumen/Nutztemp aus wp.boiler_modell
+    # statt hart 300 l / 40 C in der Etappen-Simulation. None = Defaults.
+    boiler_volumen_l: Optional[float] = None,
+    boiler_nutztemp_c: Optional[float] = None,
 ) -> RegelErgebnis:
     """
     Berechnete-Startzeit-Regel: Schaltet rechtzeitig vor der Zielzeit ein.
@@ -229,6 +233,8 @@ def evaluate_calculated_start(
             leistung_faktor=float(speicher_leistung_faktor or 1.0),
             # Boiler-Max am produktiven Referenzfuehler pruefen.
             boiler_max_fuehler=str(boiler_max_fuehler or "unten"),
+            volumen_l=boiler_volumen_l,
+            nutztemp_c=boiler_nutztemp_c,
         )
         if etappen_ziel is not None:
             # Die Abend-Etappe hat kein eigenes ziel_uhr und erbt den

@@ -29,7 +29,29 @@ from regel_helpers import (
     _nachtsperre_block,
     _parse_sensor,
     _sensor_oder_none,
+    pv_dauer_prognose_ok,
 )
+
+
+def _pv_dauer_gate(
+    cfg: object,
+    hourly_wh: Optional[Dict[int, float]],
+    now_hour: int,
+    now_minute: int,
+    fc_ratio: float,
+) -> tuple:
+    """(ok, grund) fuer PV-Neustarts; cfg=None/ohne Felder = fail-open."""
+    if cfg is None:
+        return True, ""
+    dauer = float(getattr(cfg, "pv_start_mindestdauer_min", 30.0) or 0.0) \
+        if hasattr(cfg, "pv_start_mindestdauer_min") else 30.0
+    if dauer <= 0:
+        return True, ""
+    min_w = float(getattr(cfg, "pv_start_mindestdauer_watt", 300.0) or 0.0)
+    return pv_dauer_prognose_ok(
+        hourly_wh, float(now_hour) + float(now_minute or 0) / 60.0,
+        dauer, min_w, fc_ratio,
+    )
 
 
 def evaluate_pv_ueberschuss(
@@ -44,6 +66,10 @@ def evaluate_pv_ueberschuss(
     legionellen_ziel_c: Optional[float] = None,
     battery_power: Optional[float] = None,
     lauf_start_regel: Optional[str] = None,
+    forecast_hourly_wh: Optional[Dict[int, float]] = None,
+    now_minute: int = 0,
+    fc_ratio: float = 1.0,
+    zyklus_cfg: object = None,
 ) -> RegelErgebnis:
     """EIN ab ``einspeisung_min_watt`` Einspeisung, AUS bei ``ausschalten_bei_c``.
 
@@ -204,6 +230,22 @@ def evaluate_pv_ueberschuss(
             f"(Einschaltgrenze) -> warte"
         )
         return result
+    # PV-Dauer-Gate (12.12.2026): Neu-Start nur, wenn die Stunden-
+    # prognose die PV in den naechsten 30 min stuetzt (gegen die
+    # 10-min-Zyklen im Dezember-Log). Weiterlauf oben ist ausgenommen;
+    # Legionellenfahrt ebenfalls. Ohne Stundenprognose fail-open.
+    if not kompressor_ein and not legionellen_aktiv:
+        _dauer_ok, _dauer_text = _pv_dauer_gate(
+            zyklus_cfg, forecast_hourly_wh, now_hour, now_minute, fc_ratio,
+        )
+        if not _dauer_ok:
+            result.einschalten = None
+            result.set_reason_code("pv_dauer_zu_kurz")
+            result.grund = (
+                f"PV-Ueberschuss: {anlass}, aber Dauer-Gate: {_dauer_text} "
+                f"-> kein Kurzstart"
+            )
+            return result
     result.einschalten = True
     result.grund = (
         f"PV-Ueberschuss: {anlass} -> EIN "

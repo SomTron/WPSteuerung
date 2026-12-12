@@ -1987,8 +1987,11 @@ class LearningEngine:
             except (TypeError, ValueError, KeyError):
                 continue
             # Nur relative Abweichungen sind nutzbar - eine Prognose von
-            # fast 0 W liefert keinen stabilen Quotienten.
-            if prognose <= 1.0 or actual <= 0:
+            # fast 0 W liefert keinen stabilen Quotienten. 50 Wh als
+            # Untergrenze (Befund 12.12.2026): Stunde 08 Live 21 Wh
+            # Prognose vs. 399 Wh real wuerde sonst einen Faktor ~19
+            # (gekappt 2,0) aus einem einzigen Tag erzeugen.
+            if prognose < 50.0 or actual <= 0:
                 continue
             werte.setdefault(stunde, []).append(actual / prognose)
         faktor: Dict[int, float] = {}
