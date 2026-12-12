@@ -251,12 +251,13 @@ def evaluate_calculated_start(
         )
         if etappen_ziel is not None:
             # Hat die gefilterte Etappe eine EIGENE ziel_uhr (Live-Config:
-            # Abend = 18.0), ist DIESE die wirksame Zielzeit - nicht die
-            # gelernte Abend-Zapfzeit. Entscheidung 12.12.2026: Abend fest
-            # auf 18:00. Ohne eigene Etappen-Zielzeit bleibt die oben
-            # bestimmte (gelernte bzw. globale) Zeit maßgeblich; ihr Wert
-            # steht dann bereits in `ziel_uhr`, und `etappen_ziel` ist ihr
-            # Verweis aus dem Plan - die Quelle bleibt unverändert.
+            # Abend = 18.0), ist DIESE die wirksame Zielzeit nur als
+            # Rueckfall. Eine VERLAESSLICH gelernte Abend-Zapfzeit
+            # (Qualitaets-Gate in der LearningEngine: genug aktuelle,
+            # plausible, eng gestreute Abend-Zapfungen) darf sie
+            # ueberschreiben - dann meldet die Regel "gelernt". Ohne
+            # eigene Etappen-Zielzeit bleibt die oben bestimmte
+            # (gelernte bzw. globale) Zeit maßgeblich; die Quelle bleibt.
             _etappen_eigene_ziel = None
             if etappen_filter:
                 for _et in getattr(calc_cfg, "etappen", []) or []:
@@ -267,7 +268,7 @@ def evaluate_calculated_start(
                         break
             else:
                 # Kein Filter: Der Plan hat die dringendste Etappe gewaehlt;
-                # hat SIE eine eigene Zielzeit, gilt diese (18:00 Abend).
+                # hat SIE eine eigene Zielzeit, gilt diese als Rueckfall.
                 _dring_name = next(
                     (str(e.get("name", "")).strip().lower()
                      for e in etappen_plan if e.get("dringendste")),
@@ -280,8 +281,15 @@ def evaluate_calculated_start(
                             _etappen_eigene_ziel = float(_et.ziel_uhr)
                             break
             if _etappen_eigene_ziel is not None:
-                _ziel_roh = _etappen_eigene_ziel
-                ziel_uhr_quelle = "konfiguriert"
+                _gelernt_ok = (
+                    learned_target_hour is not None
+                    and ziel_uhr_quelle == "gelernt"
+                )
+                if _gelernt_ok and learned_target_hour is not None:
+                    _ziel_roh = float(learned_target_hour)
+                else:
+                    _ziel_roh = _etappen_eigene_ziel
+                    ziel_uhr_quelle = "konfiguriert"
             else:
                 _ziel_roh = float(etappen_ziel)
             ziel_uhr = calcstart_wirksame_zielzeit(

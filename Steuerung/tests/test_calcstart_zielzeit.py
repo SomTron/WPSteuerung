@@ -84,9 +84,10 @@ def test_gelernte_zielzeit_haengt_den_abbruch_hinaus():
 def test_abbruch_erst_nach_der_gelernten_zielzeit():
     e = _calc(18, 40, gelernt=18.5, **MIT_PV)
     assert "Nach Zielzeit" in e.grund, e.grund
-    # Die Abend-Etappe hat eine eigene konfigurierte Zielzeit (18:00) -
-    # sie gewinnt gegen die gelernte Zeit und wird auch so gemeldet.
-    assert "18:00 konfiguriert" in e.grund, e.grund
+    # Die Abend-Etappe hat eine eigene konfigurierte Zielzeit (18:00) als
+    # Rueckfall; der direkte Aufruf ohne Etappenfilter traegt die gelernte
+    # Zeit als Quelle (das Gate sitzt in der LearningEngine, nicht hier).
+    assert "18:30 gelernt" in e.grund, e.grund
 
 
 def test_zu_frueh_gelernte_zielzeit_erzwingt_keine_dauerstarts():
@@ -117,10 +118,11 @@ def test_zielzeit_ausgabe_rundet_nicht_falsch():
     assert pc._uhr_text(7.25) == "7:15"
 
     e = _calc(16, 45, gelernt=18.5, **MIT_PV)
-    # Etappe "Abend" traegt die eigene konfigurierte 18:00 - die gelernte
-    # Zeit wird von ihr ueberstimmt (Nutzerentscheid 12.12.2026).
-    assert "18:00" in e.grund, e.grund
-    assert "18:30" not in e.grund, e.grund
+    # Ohne Etappenfilter bleibt die gelernte Zeit massgeblich (das
+    # Qualitaets-Gate sitzt in der LearningEngine) - sie kommt als 18:30
+    # durch, nicht als 18:00.
+    assert "18:30" in e.grund, e.grund
+    assert "18:00" not in e.grund, e.grund
 
 
 if __name__ == "__main__":

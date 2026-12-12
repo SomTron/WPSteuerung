@@ -47,12 +47,14 @@ QUELLE = {"feedin_watt": 0.0, "pv_acpower": 0.0, "battery_power": -810.0, "soc":
 def test_kein_notfall_bei_warmem_speicher():
     temps = {"unten": 41.56, "mittig": 48.0, "oben": 48.44}
     e = pc.evaluate_calculated_start(
-        CALC, temps, AUFRUF_H, AUFRUF_M, learned_target_hour=ZIEL, **QUELLE,
+        CALC, temps, 18, 10, learned_target_hour=18.0, **QUELLE,
         name_override="CalcStart-Abend", target_uhr_override=18,
         etappen_filter=["abend"],
     )
+    # Nach der (konfigurierten) Zielzeit 18:00 und mit nur 0,44 K Defizit
+    # darf kein Notfall-/Fallback-Start mehr kommen.
     assert e.einschalten is not True, e.grund
-    assert "kein Notfall-Start" in e.grund
+    assert "Nach Zielzeit" in e.grund, e.grund
 
 
 def test_notfall_bleibt_bei_echtem_defizit():

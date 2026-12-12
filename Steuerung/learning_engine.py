@@ -133,6 +133,16 @@ class LearningConfig:
     # ── Zielzeit (Zapfverhalten) ──
     target_hour_ewma_alpha: float = 0.15
     target_hour_min_samples: int = 3
+    # "Richtig berechnet" fuer den Abend (12.12.2026, Nutzerentscheid):
+    # Die gelernte Zapfzeit darf die feste 18:00 nur ueberschreiben, wenn
+    # genuegend aktuelle, plausible Abend-Zapfungen im passenden Tagtyp
+    # vorliegen und deren Streuung klein ist. Sonst bleibt 18:00 der
+    # Rueckfall - ein einzelner/alter/weit gestreuter EWMA-Wert darf die
+    # Abendgarantie nicht verschieben (Live: gelernt 21:25 hinter der
+    # Sperre, bzw. 19:87 global).
+    target_hour_learned_override_min_samples: int = 6
+    target_hour_learned_override_max_tage: int = 30
+    target_hour_learned_override_max_streuung_h: float = 1.5
     max_usage_events: int = 100
     # ── Zapfung: ein Abfallvorgang darf nicht bei jedem 10-s-Sample neu zählen ──
     usage_event_cooldown_min: int = 10
@@ -1069,12 +1079,72 @@ class LearningEngine:
         wert = max(wert, HEATING_RATE_MIN_C_H)
         return round(wert, 2)
 
-    def get_learned_target_hour(self, wochentag: Optional[int] = None) -> float:
-        """Gelernte optimale ABEND-Zielzeit (Default 17:00 bei < config.target_hour_min_samples Samples).
+    def _abend_zapfqualitaet_ok(
+            self, wochentag: Optional[int] = None,
+            now: Optional[datetime] = None) -> bool:
+        """True, wenn die gelernte Abend-Zapfzeit als verlaesslich gilt.
+
+        Kriterien (Config ``target_hour_learned_override_*``): genug
+        plausible Abend-Zapfungen (16-24 Uhr) im passenden Tagtyp
+        innerhalb des Zeitfensters und kleine Stunden-Streuung. Altbestand
+        ohne ``plausibel``-Feld zaehlt nur mit (rueckwaertskompatibel),
+        explizit unplausible Events nie. ``now`` ist nur fuer Tests/
+        Simulation injizierbar; produktiv gilt die Systemzeit.
+        """
+        cfg = self.data.config
+        try:
+            min_n = int(getattr(
+                cfg, "target_hour_learned_override_min_samples", 6) or 6)
+            max_tage = int(getattr(
+                cfg, "target_hour_learned_override_max_tage", 30) or 30)
+            max_streuung = float(getattr(
+                cfg, "target_hour_learned_override_max_streuung_h", 1.5) or 1.5)
+        except (TypeError, ValueError):
+            return False
+        if min_n <= 0 or max_tage <= 0 or max_streuung <= 0:
+            return False
+        jetzt = to_naive(now) if now is not None else datetime.now()
+        grenze = jetzt - timedelta(days=max_tage)
+        wd = None
+        if wochentag is not None:
+            try:
+                wd = int(wochentag)  # type: ignore[arg-type]
+                if not 0 <= wd <= 6:
+                    wd = None
+            except (TypeError, ValueError):
+                wd = None
+        stunden: List[float] = []
+        for e in self.data.usage_events or []:
+            if not isinstance(e, dict) or not e.get("plausibel", True):
+                continue
+            ts = self._parse_ts(e.get("timestamp"))
+            if ts is None or ts < grenze or not (16 <= ts.hour < 24):
+                continue
+            if wd is not None and (ts.weekday() >= 5) != (wd >= 5):
+                continue
+            stunden.append(ts.hour + ts.minute / 60.0 + ts.second / 3600.0)
+        if len(stunden) < min_n:
+            return False
+        mittel = sum(stunden) / len(stunden)
+        streuung = (sum((s - mittel) ** 2 for s in stunden) / len(stunden)) ** 0.5
+        return streuung <= max_streuung
+
+    def get_learned_target_hour(self, wochentag: Optional[int] = None,
+                                now: Optional[datetime] = None) -> float:
+        """Gelernte optimale ABEND-Zielzeit (Default 18:00 bei schlechter Qualitaet).
 
         Nr. 7: Mit ``wochentag`` wird der tagtyp-spezifische EWMA
         (werk/we) bevorzugt, sobald dafuer genug Samples vorliegen;
         sonst gilt der globale Wert.
+
+        Rueckfall-/Qualitaetsregel (12.12.2026): Die FESTE Abend-Zielzeit
+        ist 18:00. Ein EWMA-Wert darf sie nur ueberschreiben, wenn
+        ``_abend_zapfqualitaet_ok`` ausreichende, aktuelle und eng
+        gestreute plausible Abend-Zapfungen bestaetigt. Sonst gilt 18:00
+        - auch dann, wenn der EWMA (z. B. 21:25 hinter der Sperre) aus
+        wenigen/altem Material stammt. Der Getter liefert also nie einen
+        unzuverlaessigen Lernwert an die Regel durch; ``now`` dient nur
+        Tests/Simulation.
         """
         if wochentag is not None:
             try:
@@ -1084,11 +1154,17 @@ class LearningEngine:
             if 0 <= wd <= 6:
                 if wd >= 5:
                     if self.data.target_hour_samples_we >= self.data.config.target_hour_min_samples:
-                        return self.data.learned_target_hour_we
+                        if self._abend_zapfqualitaet_ok(wd, now=now):
+                            return self.data.learned_target_hour_we
+                        return 18.0
                 elif self.data.target_hour_samples_werk >= self.data.config.target_hour_min_samples:
-                    return self.data.learned_target_hour_werk
+                    if self._abend_zapfqualitaet_ok(wd, now=now):
+                        return self.data.learned_target_hour_werk
+                    return 18.0
         if self.data.target_hour_samples < self.data.config.target_hour_min_samples:
-            return 17.0
+            return 18.0
+        if not self._abend_zapfqualitaet_ok(wochentag, now=now):
+            return 18.0
         return self.data.learned_target_hour
 
     def get_learned_zapfmenge_l(self, peak: bool = False) -> float:

@@ -31,7 +31,7 @@ class TestDefaults:
     def test_fehlende_datei_liefert_defaults(self, engine):
         assert engine.get_learned_heating_rate(6) == 3.0      # unten
         assert engine.get_learned_heating_rate(6, "gesamt") == 2.0
-        assert engine.get_learned_target_hour() == 17.0
+        assert engine.get_learned_target_hour() == 18.0
         assert engine.get_info()["total_cycles"] == 0
 
     def test_weniger_als_3_samples_liefert_defaults(self, engine):
@@ -204,7 +204,7 @@ class TestZapfung:
         # EWMA (alpha=0.15) aus 18:01 und 18:21: z1=18.017 exakt,
         # z2 = 18.017*0.85 + 18.35*0.15 = 18.067.
         assert engine.data.learned_target_hour == pytest.approx(18.07, abs=0.01)
-        assert engine.get_learned_target_hour() == 17.0
+        assert engine.get_learned_target_hour() == 18.0
 
     def test_zapfung_ausserhalb_des_zeitfensters_wird_ignoriert(self, engine):
         # 04:30 liegt vor dem Fenster (05-23), 23:30 dahinter
@@ -294,7 +294,7 @@ class TestZapfung:
         assert engine.get_learned_morning_target_hour() == pytest.approx(7.0, abs=0.1)
         # Abend-Zielzeit unbeeinflusst
         assert engine.data.target_hour_samples == 0
-        assert engine.get_learned_target_hour() == 17.0
+        assert engine.get_learned_target_hour() == 18.0
         # Gelerntes Morgenfenster vorhanden (ab 4 Samples in 14 Tagen)
         fenster = engine.get_learned_morning_window(now=datetime(2026, 1, 20, 12, 0))
         assert fenster is not None
@@ -472,7 +472,7 @@ class TestPersistenz:
 
         engine = LearningEngine(data_path=pfad)
         assert engine.get_info()["total_cycles"] == 0          # Defaults
-        assert engine.get_learned_target_hour() == 17.0
+        assert engine.get_learned_target_hour() == 18.0
 
         backups = [n for n in os.listdir(os.path.dirname(pfad))
                    if n.startswith("learning_data.json.korrupt-")]

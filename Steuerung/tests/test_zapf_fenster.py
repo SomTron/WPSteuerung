@@ -225,7 +225,8 @@ def test_nr7_mittags_zapfung_lernt_keine_zielzeit(tmp_path):
     eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
     _zapfe_nr7(eng, datetime(2026, 10, 19, 13, 0))   # Montag 13:00
     assert eng.data.target_hour_samples == 0
-    assert eng.get_learned_target_hour() == pytest.approx(17.0)
+    # Kein Lernwert -> fester Rueckfall 18:00 (Gate 12.12.2026).
+    assert eng.get_learned_target_hour() == pytest.approx(18.0)
 
 
 def test_nr7_abend_zapfung_lernt_zielzeit(tmp_path):
@@ -233,20 +234,76 @@ def test_nr7_abend_zapfung_lernt_zielzeit(tmp_path):
     for d in range(3):
         _zapfe_nr7(eng, datetime(2026, 10, 19, 18, 30) + timedelta(days=d))
     assert eng.data.target_hour_samples >= 3
-    assert eng.get_learned_target_hour() == pytest.approx(18.5, abs=0.5)
+    # Nur 3 Samples < Override-Schwelle (6): Rueckfall 18:00 (Gate 12.12.).
+    assert eng.get_learned_target_hour() == pytest.approx(18.0)
+
+
+def test_zielzeit_override_nur_bei_verlaesslicher_lage(tmp_path):
+    """18:00 bleibt Rueckfall, bis genug aktuelle, plausible, eng
+    gestreute Abend-Zapfungen die gelernte Zeit tragen (12.12.2026)."""
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    jetzt = datetime(2026, 12, 12, 12, 0)  # Samstag (fester Bezugspunkt)
+    # 8 plausible Werktags-Zapfungen 18:30 in den letzten Tagen (Mo-Fr).
+    basis = datetime(2026, 12, 11, 18, 30)  # Freitag
+    for i in range(8):
+        ts = basis - timedelta(days=i)
+        if ts.weekday() >= 5:  # Wochenende ueberspringen -> nur Werktag
+            ts -= timedelta(days=2)
+        eng.data.usage_events.append({
+            "timestamp": ts.isoformat(), "plausibel": True})
+    eng.data.learned_target_hour = 18.5
+    eng.data.target_hour_samples = 8
+    eng.data.learned_target_hour_werk = 18.5
+    eng.data.target_hour_samples_werk = 8
+    assert eng.get_learned_target_hour(0, now=jetzt) == pytest.approx(18.5)
+
+    # Zu wenige passende Events -> Rueckfall 18:00 trotz EWMA.
+    eng.data.usage_events = eng.data.usage_events[:3]
+    assert eng.get_learned_target_hour(0, now=jetzt) == pytest.approx(18.0)
+
+    # Weite Streuung (16-23 Uhr) -> unzuverlaessig -> Rueckfall.
+    eng.data.usage_events = []
+    for h in (16.2, 17.0, 18.0, 18.5, 19.0, 22.5, 23.0, 23.5):
+        ts = jetzt.replace(hour=int(h), minute=int((h % 1) * 60))
+        eng.data.usage_events.append({
+            "timestamp": ts.isoformat(), "plausibel": True})
+    assert eng.get_learned_target_hour(0, now=jetzt) == pytest.approx(18.0)
+
+    # Alte Events (>30 Tage) -> Rueckfall.
+    eng.data.usage_events = []
+    for i in range(8):
+        ts = jetzt - timedelta(days=40 + i)
+        eng.data.usage_events.append({
+            "timestamp": ts.replace(hour=18, minute=30).isoformat(),
+            "plausibel": True})
+    assert eng.get_learned_target_hour(0) == pytest.approx(18.0)
 
 
 def test_nr7_tagtyp_getrennt(tmp_path):
     eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
-    # Werktag 18:30 (Mo-Di-Mi), Wochenende 20:00 (Sa-So-Sa).
-    _zapfe_nr7(eng, datetime(2026, 10, 19, 18, 30))
-    _zapfe_nr7(eng, datetime(2026, 10, 20, 18, 30))
-    _zapfe_nr7(eng, datetime(2026, 10, 21, 18, 30))
-    _zapfe_nr7(eng, datetime(2026, 10, 24, 20, 0))
-    _zapfe_nr7(eng, datetime(2026, 10, 25, 20, 0))
-    _zapfe_nr7(eng, datetime(2026, 10, 31, 20, 0))
-    assert eng.data.target_hour_samples_werk >= 3
-    assert eng.data.target_hour_samples_we >= 3
+    # Je 6 plausible Events (Gate-Schwelle) direkt gesetzt - Werktag
+    # 18:30, Wochenende 20:00, in der Nah-Vergangenheit. (Die Engine-
+    # Zapferkennung ist hier nicht der Gegenstand; das Gate zaehlt die
+    # persistierten plausiblen Events im passenden Tagtyp.)
+    jetzt = datetime.now()
+    _montag = jetzt.replace(hour=18, minute=30, second=0, microsecond=0)
+    while _montag.weekday() != 0:
+        _montag -= timedelta(days=1)
+    _samstag = _montag - timedelta(days=2)
+    _samstag = _samstag.replace(hour=20, minute=0)
+    for d in range(6):  # 6 Werktage: Mo-Fr + naechster Montag
+        _tag = _montag + timedelta(days=d if d < 5 else 7)
+        eng.data.usage_events.append({
+            "timestamp": _tag.isoformat(), "plausibel": True})
+        eng.data.usage_events.append({
+            "timestamp": (_samstag + timedelta(days=d * 7)).isoformat(),
+            "plausibel": True})
+    eng.data.learned_target_hour_werk = 18.5
+    eng.data.target_hour_samples_werk = 6
+    eng.data.learned_target_hour_we = 20.0
+    eng.data.target_hour_samples_we = 6
+    assert eng.get_learned_target_hour(0) == pytest.approx(18.5)
+    assert eng.get_learned_target_hour(5) == pytest.approx(20.0)
     assert eng.get_learned_target_hour(0) < eng.get_learned_target_hour(5)
 
 

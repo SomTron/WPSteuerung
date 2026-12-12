@@ -328,7 +328,9 @@ class TestEtappenKorrekturEinrechnung:
             forecast_wh_qm=2000.0,
             learned_heating_rate_unten=3.0,
             learned_heating_rate_gesamt=2.0,
-            learned_target_hour=17.0,
+            learned_target_hour=None,
+            name_override="CalcStart-Abend", target_uhr_override=12,
+            etappen_filter=["abend"],
             feedin_watt=0.0, soc=50.0, fc_ratio=1.0,
             surplus_profile=None,
             pv_acpower=0.0, battery_power=0.0, solar_stale=False,
@@ -342,7 +344,9 @@ class TestEtappenKorrekturEinrechnung:
             forecast_wh_qm=2000.0,
             learned_heating_rate_unten=3.0,
             learned_heating_rate_gesamt=2.0,
-            learned_target_hour=17.0,
+            learned_target_hour=None,
+            name_override="CalcStart-Abend", target_uhr_override=12,
+            etappen_filter=["abend"],
             feedin_watt=0.0, soc=50.0, fc_ratio=1.0,
             surplus_profile=None,
             pv_acpower=0.0, battery_power=0.0, solar_stale=False,
@@ -752,7 +756,7 @@ class TestMittagNetzFallback:
     def _ruf(netz, feedin, soc, pv_acpower):
         return evaluate_calculated_start(
             CalculatedStartConfig(
-                aktiv=True, prioritaet=82, solltemperatur_c=42.0, target_uhr=17,
+                aktiv=True, prioritaet=82, solltemperatur_c=42.0, target_uhr=18,
                 tmax_c=48.0, netz_fallback_erlaubt=netz, netz_fallback_ab_uhr=0,
                 etappen=[CalcEtappeConfig(name="Mittag", ziel_uhr=12.0,
                                           solltemperatur_c=40.0,
@@ -761,7 +765,9 @@ class TestMittagNetzFallback:
             {"unten": 40.0, "mittig": 38.0, "oben": 45.0},
             11, 0,  # 11:00 -> Restpuffer 0,5 h <= 0,5 h -> SPAETEST-START
             learned_heating_rate_unten=3.0, learned_heating_rate_gesamt=2.0,
-            learned_target_hour=17.0,
+            learned_target_hour=18.0,
+            name_override="CalcStart-Mittag", target_uhr_override=12,
+            etappen_filter=["mittag"],
             feedin_watt=feedin, soc=soc, pv_acpower=pv_acpower,
             battery_power=0.0, fc_ratio=1.0, surplus_profile=None,
         )
