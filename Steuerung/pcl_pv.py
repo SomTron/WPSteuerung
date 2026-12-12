@@ -283,16 +283,18 @@ def _hole_gelernte_werte(
     klar abgrenzbarer Teil des Monolithen: `learning_engine.update(...)` plus
     alle `get_learned_*`-Abfragen.
 
-    Rueckgabe (11 Werte):
+    Rueckgabe (14 Werte):
     (gelernte_rate_unten, gelernte_rate_gesamt, gelernte_zielzeit,
      gelerntes_abendfenster, gelernte_zapfmenge_l, zapf_vorhaltung_k,
      fc_ratio, surplus_profil, recent_usage_events,
-     start_korrektur_mittag, start_korrektur_abend)
+     start_korrektur_mittag, start_korrektur_abend,
+     speicher_leistung_faktor, boiler_max_fuehler,
+     gelernte_mittag_zielzeit)
     """
     if learning_engine is None:
         # BUGFIX (22.10.2026): Auch ohne Lernengine belegt definieren -
         # sonst bricht der Aufrufer mit UnboundLocalError ab.
-        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0, 0.0, 1.0, "unten")
+        return (None, None, None, None, 0.0, 0.0, 1.0, None, [], 0.0, 0.0, 1.0, "unten", None)
 
     # --- Zapfmenge + Vorhaltung VOR update() bestimmen (#1) ---
     # Die Vorhaltung gehoert in den Sollwert, gegen den am Zyklus-Ende die
@@ -416,6 +418,23 @@ def _hole_gelernte_werte(
             _ziel_datum_th.weekday())
     except TypeError:
         gelernte_zielzeit = learning_engine.get_learned_target_hour()
+    # Mittags-Zapfzeit analog (12.12.2026): eigener Kanal, defensiv wie
+    # der Abend - alte Engines/Fakes ohne die Methode liefern None
+    # (CalcStart-Mittag faellt dann auf die Etappen-Zielzeit 12:00 zurueck).
+    gelernte_mittag_zielzeit = None
+    _get_mittag = getattr(
+        learning_engine, "get_learned_mittag_target_hour", None)
+    if callable(_get_mittag):
+        try:
+            gelernte_mittag_zielzeit = _get_mittag(
+                _ziel_datum_th.weekday())
+        except TypeError:
+            try:
+                gelernte_mittag_zielzeit = _get_mittag()
+            except Exception:
+                gelernte_mittag_zielzeit = None
+        except Exception:
+            gelernte_mittag_zielzeit = None
     # (Zapfmenge + Vorhaltung wurden bereits VOR update() berechnet - #1.)
     # Defensiv: aeltere Lern-Engines/Fakes kennen die Methoden evtl.
     # nicht -> dann neutral bleiben (Ratio 1.0 / kein Profil).
@@ -520,6 +539,7 @@ def _hole_gelernte_werte(
         fc_ratio, surplus_profil, recent_usage_events,
         start_korrektur_mittag, start_korrektur_abend,
         speicher_leistung_faktor, boiler_max_fuehler,
+        gelernte_mittag_zielzeit,
     )
 
 

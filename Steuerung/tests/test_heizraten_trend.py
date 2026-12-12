@@ -216,6 +216,6 @@ class TestSichtbarkeit:
         snap = (wurzel / "Steuerung" / "status_snapshot.py").read_text(encoding="utf-8")
         assert '"heizraten_trend"' in snap
         app = (wurzel / "webapp" / "app.js").read_text(encoding="utf-8")
-        assert "heizraten_trend" in app and "1.10.58" in app
+        assert "heizraten_trend" in app and "1.10.59" in app
         sw = (wurzel / "webapp" / "service-worker.js").read_text(encoding="utf-8")
-        assert "wp-webapp-shell-v36" in sw
+        assert "wp-webapp-shell-v37" in sw

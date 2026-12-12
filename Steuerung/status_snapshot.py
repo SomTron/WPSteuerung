@@ -36,6 +36,10 @@ def _learning_summary(source):
         for key in (
             "heat_rates", "learned_target_hour",
     "learned_target_hour_zuverlaessig", "learned_target_hour_wirksam",
+    "learned_mittag_target_hour",
+    "learned_mittag_target_hour_zuverlaessig",
+    "learned_mittag_target_hour_wirksam",
+    "mittag_target_hour_samples",
     "target_hour_samples",
             "total_cycles", "total_usage_events", "learned_evening_window",
             "learned_morning_target_hour", "morning_target_hour_samples",

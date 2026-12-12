@@ -220,16 +220,63 @@ def _zapfe_nr7(engine, start):
     engine.update(start + timedelta(minutes=8), temps_nach, False)
 
 
-def test_nr7_mittags_zapfung_lernt_keine_zielzeit(tmp_path):
-    """13-Uhr-Zapfung darf die Abend-Zielzeit nicht Richtung Mittag ziehen."""
+def test_nr7_mittags_zapfung_lernt_keine_abend_zielzeit(tmp_path):
+    """13-Uhr-Zapfung darf die Abend-Zielzeit nicht Richtung Mittag ziehen.
+
+    Seit 12.12.2026 lernt sie stattdessen die EIGENE Mittags-Zielzeit
+    (Band 11-17 Uhr) - der Abend-EWMA bleibt unberuehrt."""
     eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
     _zapfe_nr7(eng, datetime(2026, 10, 19, 13, 0))   # Montag 13:00
     assert eng.data.target_hour_samples == 0
-    # Kein Lernwert -> None (die Regel faellt auf den konfigurierten
-    # 18:00-Rueckfall; der Getter muss "gelernt" von "Rueckfall"
-    # unterscheiden koennen, sonst liefe der -1h-Vorlauf auch auf den
-    # Rueckfall). Gate 12.12.2026.
+    assert eng.data.mittag_target_hour_samples >= 1
+    # Kein verlaesslicher Abend-Lernwert -> None (Rueckfall 18:00).
     assert eng.get_learned_target_hour() is None
+    # Mittag-EWMA gestartet, aber unter der Gate-Schwelle (6) -> None.
+    assert eng.get_learned_mittag_target_hour() is None
+
+
+def test_mittag_zielzeit_override_nur_bei_verlaesslicher_lage(tmp_path):
+    """Mittag symmetrisch zum Abend: 12:00 bleibt Rueckfall, bis genug
+    aktuelle, plausible, eng gestreute Mittags-Zapfungen (11-17 Uhr)
+    die gelernte Zeit tragen."""
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    jetzt = datetime(2026, 12, 12, 12, 0)  # Samstag
+    basis = datetime(2026, 12, 11, 13, 0)  # Freitag
+    for i in range(8):
+        ts = basis - timedelta(days=i)
+        if ts.weekday() >= 5:
+            ts -= timedelta(days=2)
+        eng.data.usage_events.append({
+            "timestamp": ts.isoformat(), "plausibel": True})
+    eng.data.learned_mittag_target_hour = 13.0
+    eng.data.mittag_target_hour_samples = 8
+    eng.data.learned_mittag_target_hour_werk = 13.0
+    eng.data.mittag_target_hour_samples_werk = 8
+    assert eng.get_learned_mittag_target_hour(0, now=jetzt) == pytest.approx(13.0)
+
+    # Zu wenige passende Events -> None (Rueckfall 12:00) trotz EWMA.
+    eng.data.usage_events = eng.data.usage_events[:3]
+    assert eng.get_learned_mittag_target_hour(0, now=jetzt) is None
+
+    # Weite Streuung -> unzuverlaessig -> Rueckfall.
+    eng.data.usage_events = []
+    for h in (11.0, 11.5, 12.0, 13.0, 14.0, 15.5, 16.0, 16.5):
+        ts = jetzt.replace(hour=int(h), minute=int((h % 1) * 60))
+        eng.data.usage_events.append({
+            "timestamp": ts.isoformat(), "plausibel": True})
+    assert eng.get_learned_mittag_target_hour(0, now=jetzt) is None
+
+
+def test_mittag_zapfung_lernt_eigenen_ewma_getrennt_vom_abend(tmp_path):
+    """Drei Mittags-Zapfungen fuellen nur den Mittag-EWMA - kein
+    Abend-/Morgen-Sample, und umgekehrt."""
+    eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
+    for d in range(3):
+        _zapfe_nr7(eng, datetime(2026, 10, 19, 13, 0) + timedelta(days=d))
+    assert eng.data.mittag_target_hour_samples >= 3
+    assert eng.data.target_hour_samples == 0
+    assert eng.data.morning_target_hour_samples == 0
+    assert eng.data.learned_mittag_target_hour == pytest.approx(13.0, abs=0.2)
 
 
 def test_nr7_abend_zapfung_lernt_zielzeit(tmp_path):

@@ -639,10 +639,11 @@ Konfigurationsschlüsseln.
 - **Zweck:** Berechnet, wann der Kompressor spätestens starten muss, damit zur
   Abend-Zapfzeit genügend warmes Wasser bereitsteht – möglichst mit PV.
   Bei verlässlicher Lernung ist die wirksame Zielzeit
-  **gelernte Zapfzeit − `ziel_vorlauf_h`** (Standard/Live 1,0 h). Ohne
-  verlässliche Lernung bleibt die Etappen-Zielzeit `Abend.ziel_uhr`
-  (Live 18:00) der Rückfall; der globale `target_uhr`-Wert (Live 18) gilt
-  nur ohne Etappe/Override.
+  **gelernte Zapfzeit − `ziel_vorlauf_h`** (Standard/Live 1,0 h) – für
+  Mittag (Band 11–17 Uhr) wie für Abend (16–24 Uhr). Ohne verlässliche
+  Lernung bleibt die jeweilige Etappen-Zielzeit (`Mittag.ziel_uhr` 12:00 bzw.
+  `Abend.ziel_uhr` 18:00) der Rückfall; der globale `target_uhr`-Wert
+  (Live 18) gilt nur ohne Etappe/Override.
 - **Eingänge:** `temp_dict`, `now_hour/minute`, `forecast_today_wh_qm`
   (heute-Prognose), gelernte Heizraten/Zielzeit, `feedin_watt`, `soc`,
   `fc_ratio`, `surplus_profile`.
@@ -718,9 +719,10 @@ Konfigurationsschlüsseln.
   (`get_learned_target_hour`: nur verlässliche Werte, sonst `None`),
   gelernte Heizraten, `fc_ratio` (Forecast-Kalibrierung) und das
   Surplus-Profil. WebApp/Status zeigen zusätzlich
-  `learned_target_hour_zuverlaessig` und `learned_target_hour_wirksam`;
-  die Lernkarte stellt Zapfzeit und Zielzeit (Zapfzeit −1h, WebApp
-  1.10.58 / SW v36) nebeneinander.
+  `learned_target_hour_zuverlaessig` und `learned_target_hour_wirksam`,
+  dazu analog `learned_mittag_target_hour*`; die Lernkarte stellt
+  Abend- und Mittags-Zapfzeit mit Zielzeit (Zapfzeit −1h, WebApp
+  1.10.59 / SW v37) nebeneinander.
 
 ---
 

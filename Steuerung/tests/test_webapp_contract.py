@@ -77,6 +77,16 @@ def test_learnkarte_zeigt_zapfzeit_und_zielzeit_mit_vorlauf():
     assert "Rueckfall 18:00" in text
 
 
+def test_learnkarte_zeigt_mittags_zapfzeit_und_zielzeit_mit_vorlauf():
+    """Lernkarte (12.12.2026): CalcStart-Mittag wie Abend - eigene Zeile
+    fuer die gelernte Mittags-Zapfzeit (Band 11-17 Uhr) mit Zielzeit
+    (Zapfzeit -1h) bzw. Rueckfall 12:00."""
+    text = _webapp_text()
+    assert 'id="learn-mittag-target"' in text
+    assert "learned_mittag_target_hour_wirksam" in text
+    assert "Rueckfall 12:00" in text
+
+
 def test_service_worker_schliesst_errors_aus():
     """Die Fehlerhistorie (/errors) muss live vom Server kommen - der
     Service Worker darf sie nicht aus dem Cache bedienen (sonst zeigt

@@ -146,7 +146,10 @@
         // 1.10.58 (12/2026): Lernkarte zeigt gelernte Zapfzeit UND die
         // wirksame CalcStart-Zielzeit (Zapfzeit - 1 h Vorlauf) bzw.
         // "noch nicht verlaesslich (Rueckfall 18:00)".
-        const APP_VERSION = '1.10.58';
+        // 1.10.59 (12/2026): CalcStart-Mittag wie Abend - Lernkarte zeigt
+        // zusaetzlich die gelernte Mittags-Zapfzeit (Band 11-17 Uhr) und
+        // ihre wirksame Zielzeit (Zapfzeit -1h, sonst Rueckfall 12:00).
+        const APP_VERSION = '1.10.59';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1780,6 +1783,24 @@
                     }
                     ltEl.textContent = txt;
                 }
+                // Mittags-Zapfzeit symmetrisch zum Abend (12.12.2026):
+                // eigene Lernkarte-Zeile ueber das Learn-Element
+                // 'learn-mittag-target' (s. renderApp-Template nicht
+                // noetig - wird hier als Hinweis unter der Abend-Zeile
+                // angehaengt, wenn das Feld vorhanden ist).
+                const lmEl = document.getElementById('learn-mittag-target');
+                if (lmEl && lrn.learned_mittag_target_hour != null) {
+                    let txt = _fmtStunde(Number(lrn.learned_mittag_target_hour)) +
+                        ' (' + (lrn.mittag_target_hour_samples ?? 0) + ' Zapfungen)';
+                    const wirkM = lrn.learned_mittag_target_hour_wirksam;
+                    if (wirkM != null && Number.isFinite(Number(wirkM))) {
+                        const zielM = Math.max(0, Number(wirkM) - 1.0);
+                        txt += ' · Ziel ' + _fmtStunde(zielM) + ' (Zapfzeit -1h)';
+                    } else {
+                        txt += ' · noch nicht verlaesslich (Rueckfall 12:00)';
+                    }
+                    lmEl.textContent = txt;
+                }
                 const fw = lrn.learned_evening_window;
                 setText('learn-fenster', (fw && fw.length === 2)
                     ? fw[0].toFixed(1).replace('.', ',') + ' - ' + fw[1].toFixed(1).replace('.', ',') + ' Uhr'
@@ -2665,7 +2686,8 @@
                             <div class="card-icon blue">🧠</div>
                             <div class="card-title">Selbstlernen</div>
                         </div>
-                        <div class="info-row"><span class="info-label">Gelernte Zapf-Zeit</span><span class="info-value" id="learn-target">—</span></div>
+                        <div class="info-row"><span class="info-label">Gelernte Zapf-Zeit (Abend)</span><span class="info-value" id="learn-target">—</span></div>
+                        <div class="info-row"><span class="info-label">Gelernte Zapf-Zeit (Mittag)</span><span class="info-value" id="learn-mittag-target">—</span></div>
                         <div class="info-row"><span class="info-label">Abend-Fenster (gelernt)</span><span class="info-value" id="learn-fenster">—</span></div>
                         <div class="info-row"><span class="info-label">Heizrate Winter</span><span class="info-value" id="learn-rate-winter">—</span></div>
                         <div class="info-row"><span class="info-label">Heizrate Fruehling</span><span class="info-value" id="learn-rate-fruehling">—</span></div>

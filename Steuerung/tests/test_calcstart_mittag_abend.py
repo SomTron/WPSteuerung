@@ -97,10 +97,46 @@ def test_jede_regel_bewertet_nur_ihre_eigene_etappe():
 
 
 def test_gelernte_abendzeit_gilt_nicht_fuer_den_mittag():
-    """Die gelernte Zapfzeit ist die ABEND-Zeit - der Mittag darf sie nicht erben."""
+    """Die gelernte ABEND-Zapfzeit gilt NICHT fuer den Mittag - der
+    Mittag nutzt seinen EIGENEN Kanal (12.12.2026). Ohne Mittags-Lernung
+    bleibt er beim konfigurierten Rueckfall 12:00."""
     e = _calc("CalcStart-Mittag", CALC.target_mittag_uhr, gelernt=18.5)
     assert e.regel_dict["target_hour"] == 12.0, e.grund
     assert "18:30" not in e.grund, e.grund
+    assert e.regel_dict.get("learned_zapf_hour") is None, e.grund
+
+
+def test_gelernte_mittagszeit_korrigiert_den_mittag():
+    """Verlaesslich gelernte Mittags-Zapfzeit (13:00) ueberschreibt den
+    12:00-Rueckfall - wirksam ist Zapfzeit minus 1 h Vorlauf (= 12:00).
+    Die Zapfzeit bleibt in Dict/Grund sichtbar; die Abend-Zapfzeit
+    darf den Mittag NICHT veraendern."""
+    mittag = _calc("CalcStart-Mittag", CALC.target_mittag_uhr, gelernt=18.5)
+    assert mittag.regel_dict["target_hour"] == 12.0, mittag.grund
+    e = pc.evaluate_calculated_start(
+        CALC, TEMPS, 9, 57, learned_target_hour=18.5,
+        learned_mittag_target_hour=13.0,
+        name_override="CalcStart-Mittag",
+        target_uhr_override=CALC.target_mittag_uhr,
+        etappen_filter=["mittag"], **MIT_PV)
+    assert e.regel_dict["target_hour"] == 12.0, e.grund
+    assert e.regel_dict["learned_zapf_hour"] == 13.0, e.grund
+    assert e.regel_dict["ziel_vorlauf_h"] == 1.0, e.grund
+    assert "13:00" in e.grund, e.grund
+    assert "12:00" in e.grund, e.grund
+
+
+def test_gelernte_mittagszeit_ohne_vorlauf():
+    """ziel_vorlauf_h=0 stellt auch fuer den Mittag das alte Verhalten
+    wieder her (Zapfzeit = Zielzeit)."""
+    cfg = CALC.model_copy(update={"ziel_vorlauf_h": 0.0})
+    e = pc.evaluate_calculated_start(
+        cfg, TEMPS, 9, 57, learned_target_hour=18.5,
+        learned_mittag_target_hour=13.0,
+        name_override="CalcStart-Mittag",
+        target_uhr_override=CALC.target_mittag_uhr,
+        etappen_filter=["mittag"], **MIT_PV)
+    assert e.regel_dict["target_hour"] == 13.0, e.grund
 
 
 def test_gelernte_abendzeit_korrigiert_den_abend():

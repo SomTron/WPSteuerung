@@ -540,6 +540,17 @@ class LearningData:
     # Gelernte MORGENliche Zapf-Zeit (Duschen frueh morgens)
     learned_morning_target_hour: float = 7.0
     morning_target_hour_samples: int = 0
+    # Gelernte MITTAGS-Zapf-Zeit (12.12.2026, Nutzerentscheid: CalcStart-Mittag
+    # wie Abend behandeln). Band 11-17 Uhr (wie das Blind-Fenster "Mittag");
+    # Zapfungen ausserhalb der Baender morgen (5-12) / abend (16-24) landen
+    # hier NICHT, sie bleiben eigene Tracks. Default 12.0 nur als EWMA-Start;
+    # der Getter liefert erst nach dem Qualitaets-Gate einen Wert.
+    learned_mittag_target_hour: float = 12.0
+    mittag_target_hour_samples: int = 0
+    learned_mittag_target_hour_werk: float = 0.0
+    learned_mittag_target_hour_we: float = 0.0
+    mittag_target_hour_samples_werk: int = 0
+    mittag_target_hour_samples_we: int = 0
     # Morgen-Zielzeit je Tagtyp (Technik-Aufarbeitung): analog zur
     # Abend-Zielzeit getrennt fuer Werktag/Wochenende gelernt.
     learned_morning_target_hour_werk: float = 0.0
@@ -1079,18 +1090,23 @@ class LearningEngine:
         wert = max(wert, HEATING_RATE_MIN_C_H)
         return round(wert, 2)
 
-    def _abend_zapfqualitaet_ok(
-            self, wochentag: Optional[int] = None,
+    def _zapfqualitaet_ok(
+            self, band: str, wochentag: Optional[int] = None,
             now: Optional[datetime] = None) -> bool:
-        """True, wenn die gelernte Abend-Zapfzeit als verlaesslich gilt.
+        """True, wenn die gelernte Zapfzeit eines Bandes verlaesslich gilt.
 
         Kriterien (Config ``target_hour_learned_override_*``): genug
-        plausible Abend-Zapfungen (16-24 Uhr) im passenden Tagtyp
-        innerhalb des Zeitfensters und kleine Stunden-Streuung. Altbestand
-        ohne ``plausibel``-Feld zaehlt nur mit (rueckwaertskompatibel),
+        plausible Zapfungen des Bandes (``"abend"`` 16-24 Uhr,
+        ``"mittag"`` 11-17 Uhr) im passenden Tagtyp innerhalb des
+        Zeitfensters und kleine Stunden-Streuung. Altbestand ohne
+        ``plausibel``-Feld zaehlt nur mit (rueckwaertskompatibel),
         explizit unplausible Events nie. ``now`` ist nur fuer Tests/
         Simulation injizierbar; produktiv gilt die Systemzeit.
         """
+        if band == "mittag":
+            _von, _bis = 11, 17
+        else:
+            _von, _bis = 16, 24
         cfg = self.data.config
         try:
             min_n = int(getattr(
@@ -1118,7 +1134,7 @@ class LearningEngine:
             if not isinstance(e, dict) or not e.get("plausibel", True):
                 continue
             ts = self._parse_ts(e.get("timestamp"))
-            if ts is None or ts < grenze or not (16 <= ts.hour < 24):
+            if ts is None or ts < grenze or not (_von <= ts.hour < _bis):
                 continue
             if wd is not None and (ts.weekday() >= 5) != (wd >= 5):
                 continue
@@ -1128,6 +1144,20 @@ class LearningEngine:
         mittel = sum(stunden) / len(stunden)
         streuung = (sum((s - mittel) ** 2 for s in stunden) / len(stunden)) ** 0.5
         return streuung <= max_streuung
+
+    def _abend_zapfqualitaet_ok(
+            self, wochentag: Optional[int] = None,
+            now: Optional[datetime] = None) -> bool:
+        """True, wenn die gelernte Abend-Zapfzeit als verlaesslich gilt
+        (Band 16-24 Uhr; s. ``_zapfqualitaet_ok``)."""
+        return self._zapfqualitaet_ok("abend", wochentag, now=now)
+
+    def _mittag_zapfqualitaet_ok(
+            self, wochentag: Optional[int] = None,
+            now: Optional[datetime] = None) -> bool:
+        """True, wenn die gelernte Mittags-Zapfzeit als verlaesslich gilt
+        (Band 11-17 Uhr; Kriterien wie beim Abend)."""
+        return self._zapfqualitaet_ok("mittag", wochentag, now=now)
 
     def get_learned_target_hour(self, wochentag: Optional[int] = None,
                                 now: Optional[datetime] = None) -> Optional[float]:
@@ -1176,6 +1206,46 @@ class LearningEngine:
             now: Optional[datetime] = None) -> bool:
         """True, wenn ein verlaesslicher Lernwert vorliegt (s. Getter)."""
         return self.get_learned_target_hour(wochentag, now=now) is not None
+
+    def get_learned_mittag_target_hour(
+            self, wochentag: Optional[int] = None,
+            now: Optional[datetime] = None) -> Optional[float]:
+        """Verlaesslich gelernte MITTAGS-Zapfzeit, sonst ``None``.
+
+        Symmetrisch zum Abend (12.12.2026): Der EWMA aus plausiblen
+        Mittags-Zapfungen (Band 11-17 Uhr, tagtyp-getrennt) darf die
+        feste Etappen-Zielzeit Mittag (12:00) nur ueberschreiben, wenn
+        ``_mittag_zapfqualitaet_ok`` genug aktuelle, plausible und eng
+        gestreute Ereignisse im passenden Tagtyp bestaetigt. Sonst
+        ``None`` -> CalcStart-Mittag faellt auf die konfigurierte
+        Etappen-Zielzeit zurueck (ohne Vorlauf-Abzug, wie der Abend).
+        """
+        if wochentag is not None:
+            try:
+                wd = int(wochentag)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                wd = -1
+            if 0 <= wd <= 6:
+                if wd >= 5:
+                    if self.data.mittag_target_hour_samples_we >= self.data.config.target_hour_min_samples:
+                        if self._mittag_zapfqualitaet_ok(wd, now=now):
+                            return self.data.learned_mittag_target_hour_we
+                        return None
+                elif self.data.mittag_target_hour_samples_werk >= self.data.config.target_hour_min_samples:
+                    if self._mittag_zapfqualitaet_ok(wd, now=now):
+                        return self.data.learned_mittag_target_hour_werk
+                    return None
+        if self.data.mittag_target_hour_samples < self.data.config.target_hour_min_samples:
+            return None
+        if not self._mittag_zapfqualitaet_ok(wochentag, now=now):
+            return None
+        return self.data.learned_mittag_target_hour
+
+    def get_learned_mittag_target_hour_zuverlaessig(
+            self, wochentag: Optional[int] = None,
+            now: Optional[datetime] = None) -> bool:
+        """True, wenn eine verlaessliche Mittags-Lernung vorliegt."""
+        return self.get_learned_mittag_target_hour(wochentag, now=now) is not None
 
     def get_learned_zapfmenge_l(self, peak: bool = False) -> float:
         """Gelernte Zapfungsmenge in Litern (0.0, wenn noch keine Daten).
@@ -2510,6 +2580,8 @@ class LearningEngine:
             datetime.now().strftime("%Y-%m-%d"))
         _target_stunde_roh = self.data.learned_target_hour
         _target_zuverlaessig = self.get_learned_target_hour()
+        _mittag_roh = self.data.learned_mittag_target_hour
+        _mittag_wirksam = self.get_learned_mittag_target_hour()
         return {
             "heat_rates": self.data.heat_rates,
             # Roher EWMA + die verlaesslich (Qualitaets-Gate) gelernte
@@ -2520,6 +2592,13 @@ class LearningEngine:
             "learned_target_hour_zuverlaessig": (
                 _target_zuverlaessig is not None),
             "learned_target_hour_wirksam": _target_zuverlaessig,
+            # Mittags-Zapfzeit analog zum Abend (12.12.2026): roher EWMA,
+            # Verlaesslichkeit (Qualitaets-Gate) und wirksamer Lernwert.
+            "learned_mittag_target_hour": _mittag_roh,
+            "learned_mittag_target_hour_zuverlaessig": (
+                _mittag_wirksam is not None),
+            "learned_mittag_target_hour_wirksam": _mittag_wirksam,
+            "mittag_target_hour_samples": self.data.mittag_target_hour_samples,
             "target_hour_samples": self.data.target_hour_samples,
             "total_cycles": len(self.data.cycles),
             "total_usage_events": len(self.data.usage_events),
@@ -4008,36 +4087,71 @@ class LearningEngine:
 
         # Nr. 7: Bänder statt Tageshälften. Eine 13-Uhr-Zapfung darf die
         # Abend-Zielzeit nicht Richtung Mittag ziehen (die Fenster-Getter
-        # trennen schon 5-12 und 16-24). Mittags-Zapfungen werden nur
-        # protokolliert und lernen keine Zielzeit.
+        # trennen schon 5-12 und 16-24). Mittags-Zapfungen lernen seit
+        # 12.12.2026 die EIGENE Mittags-Zielzeit (Band 11-17 Uhr, wie das
+        # Blind-Fenster) - CalcStart-Mittag wird damit wie der Abend
+        # behandelt (Zielzeit = Zapfzeit - Vorlauf). Reihenfolge wichtig:
+        # Das Mittagsband wird ZUERST geprueft, damit eine Zapfung um
+        # 11:30 in den Mittag-EWMA geht (nicht in den Morgen-EWMA) und
+        # eine um 16:30 in den Mittag (nicht in den Abend) - die Baender
+        # morgen (5-12) und mittag (11-17) ueberlappen an den Raendern.
         start_std = pend["start"].hour
-        if 5 <= start_std < 12:
+        if 16 <= start_std < 17:
+            band = "mittag"
+        elif 5 <= start_std < 11:
             band = "morgen"
-        elif 16 <= start_std < 24:
+        elif 11 <= start_std < 16:
+            band = "mittag"
+        elif 17 <= start_std < 24:
             band = "abend"
         else:
             band = None
         if band is None:
             logging.info(
-                f"Learning: Zapfung {uhrzeit} im Mittagsband "
+                f"Learning: Zapfung {uhrzeit} ausserhalb aller Zielzeit-Baender "
                 f"({start_std} Uhr) nur protokolliert -> keine Zielzeit")
             self._save()
             return
         ist_morgen = band == "morgen"
+        ist_mittag = band == "mittag"
+        _band_von, _band_bis = {
+            "morgen": (5, 11), "mittag": (11, 17), "abend": (17, 24),
+        }[band]
         today_str = now.strftime("%Y-%m-%d")
         today_events = [
             e for e in self.data.usage_events
             if e["timestamp"].startswith(today_str)
             and (ts := self._parse_ts(e["timestamp"])) is not None
-            and ((5 <= ts.hour < 12) if ist_morgen
-                 else (16 <= ts.hour < 24))
+            and (_band_von <= ts.hour < _band_bis)
             and e.get("plausibel", True)
         ]
         if len(today_events) <= cfg.max_usage_per_half_day:
             hour_f = pend["start"].hour + pend["start"].minute / 60.0
             # EWMA (alpha=0.15): reagiert auf Veraenderungen des
             # Duschverhaltens schneller als ein kumulativer Mittelwert
-            if ist_morgen:
+            if ist_mittag:
+                count = self.data.mittag_target_hour_samples + 1
+                alt = self.data.learned_mittag_target_hour
+                alpha_t = cfg.target_hour_ewma_alpha
+                new_target = hour_f if count <= 1 else alt * (1.0 - alpha_t) + hour_f * alpha_t
+                self.data.learned_mittag_target_hour = round(new_target, 2)
+                self.data.mittag_target_hour_samples = count
+                # Tagtyp-getrennt (werk/we) mitlernen, wie beim Abend.
+                if pend["start"].weekday() >= 5:
+                    _c = self.data.mittag_target_hour_samples_we + 1
+                    _a = (hour_f if _c <= 1 else
+                          self.data.learned_mittag_target_hour_we * (1.0 - alpha_t)
+                          + hour_f * alpha_t)
+                    self.data.learned_mittag_target_hour_we = round(_a, 2)
+                    self.data.mittag_target_hour_samples_we = _c
+                else:
+                    _c = self.data.mittag_target_hour_samples_werk + 1
+                    _a = (hour_f if _c <= 1 else
+                          self.data.learned_mittag_target_hour_werk * (1.0 - alpha_t)
+                          + hour_f * alpha_t)
+                    self.data.learned_mittag_target_hour_werk = round(_a, 2)
+                    self.data.mittag_target_hour_samples_werk = _c
+            elif ist_morgen:
                 count = self.data.morning_target_hour_samples + 1
                 alt = self.data.learned_morning_target_hour
                 alpha_t = cfg.target_hour_ewma_alpha
@@ -4122,7 +4236,7 @@ class LearningEngine:
                 f"({dauer_min:.0f} min, unten {max_drop.get('unten', 0.0):.1f}K, "
                 f"mitte {max_drop.get('mittig', 0.0):.1f}K, "
                 f"oben {max_drop.get('oben', 0.0):.1f}K, gew. {drop_gesamt:.2f}K) -> "
-                f"{'Morgen-' if ist_morgen else 'Abend-'}"
+                f"{'Morgen-' if ist_morgen else ('Mittags-' if ist_mittag else 'Abend-')}"
                 f"Zielzeit {new_target:.1f}h (n={count})"
             )
 

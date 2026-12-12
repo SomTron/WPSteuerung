@@ -716,6 +716,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     if _sensor_notbetrieb:
         gelernte_rate_unten = gelernte_rate_gesamt = None
         gelernte_zielzeit = gelerntes_abendfenster = None
+        gelernte_mittag_zielzeit = None
         gelernte_zapfmenge_l = 0.0
         zapf_vorhaltung_k = 0.0
         fc_ratio = 1.0
@@ -739,6 +740,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
             start_korrektur_abend,
             speicher_leistung_faktor,
             boiler_max_fuehler,
+            gelernte_mittag_zielzeit,
         ) = _hole_gelernte_werte(
             state, learning_engine, temp_dict, effektive_config, pv_leistung,
             forecast_today_wh, hourly_forecast_watt, pv_flaeche, now_local,
@@ -809,6 +811,8 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         # Sonne, wenn der Rest-Tagesertrag den Bedarf nicht mehr deckt.
         forecast_hourly_wh=hourly_forecast_watt,
         learned_target_hour=gelernte_zielzeit,
+        # Mittags-Zapfzeit (12.12.2026): eigener Kanal fuer CalcStart-Mittag.
+        learned_mittag_target_hour=gelernte_mittag_zielzeit,
         # BUGFIX (22.10.2026): Zapfungs-Vorhaltung (aus der gelernten
         # Zapfungsmenge) - haelt "unten" nach der Zapfung warm.
         zapf_vorhaltung_k=zapf_vorhaltung_k,

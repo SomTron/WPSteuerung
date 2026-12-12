@@ -40,7 +40,9 @@
 // Fehlerkarten ueberleben das renderApp (1.10.57) - Huelle neu laden.
 // v36 (12.12.2026): Lernkarte zeigt Zapfzeit + Zielzeit (Zapfzeit -1h)
 // (1.10.58) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v36';
+// v37 (12.12.2026): CalcStart-Mittag wie Abend gelernt (Mittags-Zapfzeit
+// in der Lernkarte, 1.10.59) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v37';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

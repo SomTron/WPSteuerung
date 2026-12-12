@@ -16,7 +16,7 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | **Strom-Priorität: PV direkt > Batterie > Netz** | PV-Regeln + AdaptivePV reagieren auf echte Netzeinspeisung; Batterie-Regel nutzt nur SOC-Überschuss ohne Netzkauf; Netzstrom nur für die expliziten CalcStart-Komfortgarantien nach etappenweiser Freigabestunde |
 | **Boiler als PV-Buffer** | Bei Überschuss heizen bis 48 °C; bei schlechter Prognose morgen → heute vorheizen; bei guter Prognose → heute sparen |
 | **Dauer-Sonne → Buffer nicht voll laden** | Sommermodus senkt nach 3 guten Tagen den Abweichungs-Soll (−3 K) und die PV-Abschaltpunkte (−2 K → 46 °C statt 48 °C) |
-| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Ziel 12:00, Netz ab 10:00) und CalcStart-Abend (Fühler unten, Netz ab 16:00) heizen bei Bedarf **auch aus dem Netz** und sind von der Start-Antizipation ausgenommen. Für den Abend gilt bei verlässlicher Lernung: wirksame Zielzeit = gelernte Zapfzeit − `ziel_vorlauf_h` (Standard 1 h); ohne verlässliche Lernung bleibt die konfigurierte Etappen-Zielzeit `18:00` der Rückfall. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
+| **Komfort-Garantien** | **Abend/Mittag über CalcStart (P82):** CalcStart-Mittag (Fühler Mitte, Netz ab 10:00) und CalcStart-Abend (Fühler unten, Netz ab 16:00) heizen bei Bedarf **auch aus dem Netz** und sind von der Start-Antizipation ausgenommen. Für beide Etappen gilt symmetrisch bei verlässlicher Lernung: wirksame Zielzeit = gelernte Zapfzeit − `ziel_vorlauf_h` (Standard 1 h); ohne verlässliche Lernung bleibt die konfigurierte Etappen-Zielzeit (`12:00` bzw. `18:00`) der Rückfall. Die frühere MinTemp-Abend-Mitte-Garantie (P65) ist entfallen. |
 
 ---
 
@@ -28,7 +28,7 @@ alle Regeln (`bewerte_alle_regeln` in `priority_control.py`), und die Regel mit 
 | 100 | Wochenende | Wochenend-Vorheizen ab `fruehestens_uhr` (9 Uhr). **Blockt auch den Legionellen-Start** vor 9 Uhr – die Fahrt wird ab 9 Uhr nachgeholt (`test_legionellen_mode.py`) | `wochenende` |
 | 90 | Legionellen | Legionellenprophylaxe 1×/Woche (Ziel 60 °C, Limit 65 °C); **temporär hebt Boiler-Limit von 48 auf 65 °C** | `legionellen` |
 | 85 | **Einspeisung** | PV-Shaping am Netzlimit (7500 W) – gratis Strom nutzen | `einspeisung` |
-| 82 | CalcStart | Berechneter Start je Etappe (Mittag 12:00; Abend: verlässliche Zapfzeit − `ziel_vorlauf_h`, sonst Rückfall 18:00) | `calculated_start` |
+| 82 | CalcStart | Berechneter Start je Etappe (Mittag/Abend: verlässliche Zapfzeit − `ziel_vorlauf_h`, sonst Rückfall 12:00 bzw. 18:00) | `calculated_start` |
 | 78 | **AdaptivePV** | Exklusive PV-Schwelle, sobald Forecast vorhanden | `adaptive_pv` |
 | 78 | PV_unten / PV_mitte | PV-Backup bei fehlendem Forecast (500/700 W). **Derzeit praktisch ruhend**: seit AdaptivePV (Sep. 2026) greift es nur noch, wenn keine Prognose vorliegt | `pv_regeln[]` |
 | 75 | **Batterie** | Heizen aus voller Hausbatterie ohne Netzbezug. **Derzeit `aktiv=false`** – den Batterie-Pfad deckt das Quellen-Gate der Abweichungs-Regel ab (SOC ≥ 90 % ohne Netzkauf) | `batterie` |
@@ -792,8 +792,10 @@ die früheste und späteste Zapfzeit (inkl. 1.5 h Vorlauf / 0.75 h Nachlauf, ab
 4 Ereignissen aktiv). **Perzentile statt min/max (12/2026):** Bei ≥6 Ereignissen
 entscheiden das 10- bzw. 90-Perzentil – ein einzelner Ausreißer weitet das
 Fenster nicht mehr sofort aus. Die Zielzeit selbst lernt nur aus den Bändern
-05–12 Uhr (Morgen) und 16–24 Uhr (Abend); Mittag (12–16 Uhr) lernt keine
-Zielzeit. Abend- und Morgen-Zielzeit werden zusätzlich getrennt nach
+05–12 Uhr (Morgen), 11–17 Uhr (Mittag, seit 12.12.2026) und 16–24 Uhr
+(Abend); die Bänder morgen/mittag überlappen an den Rändern, die Zuordnung
+priorisiert mittag/abend. Mittags-, Abend- und Morgen-Zielzeit werden
+zusätzlich getrennt nach
 Werktag/Wochenende gelernt. MindestTemp-Einträge mit `"fenster_aus_lernen": true`
 (das Abend-Fenster ist per Default so konfiguriert) passen ihren Zeitraum
 dynamisch an: Duscht der Haushalt z. B. regelmäßig schon ab 18 Uhr, beginnt die

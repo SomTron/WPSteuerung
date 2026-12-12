@@ -135,6 +135,10 @@ class RuleContext:
     learned_heating_rate_unten: Optional[float] = None
     learned_heating_rate_gesamt: Optional[float] = None
     learned_target_hour: Optional[float] = None
+    # Mittags-Zapfzeit (12.12.2026): symmetrisch zum Abend ein EIGENER
+    # Kanal, damit CalcStart-Mittag wie -Abend mit Zapfzeit - Vorlauf
+    # rechnen kann, ohne die Abend-Zapfzeit zu erben.
+    learned_mittag_target_hour: Optional[float] = None
     fc_ratio: float = 1.0
     surplus_profile: Optional[Dict[str, float]] = None
     recent_usage_events: Optional[List[Dict]] = None
@@ -185,6 +189,9 @@ _CTX_FIELD_ORDER = (
     "start_korrektur_abend", "speicher_leistung_faktor", "boiler_max_fuehler",
     "sensor_notbetrieb", "lauf_startzeit",
     "boiler_volumen_l", "boiler_nutztemp_c",
+    # Am Ende angehaengt (12.12.2026): positionale Altaufrufe bleiben
+    # unveraendert gueltig.
+    "learned_mittag_target_hour",
 )
 
 
@@ -248,6 +255,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     learned_heating_rate_unten = ctx.learned_heating_rate_unten
     learned_heating_rate_gesamt = ctx.learned_heating_rate_gesamt
     learned_target_hour = ctx.learned_target_hour
+    learned_mittag_target_hour = ctx.learned_mittag_target_hour
     fc_ratio = ctx.fc_ratio
     surplus_profile = ctx.surplus_profile
     recent_usage_events = ctx.recent_usage_events
@@ -565,7 +573,14 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             forecast_wh_qm=forecast_today_wh_qm,
             learned_heating_rate_unten=learned_heating_rate_unten,
             learned_heating_rate_gesamt=learned_heating_rate_gesamt,
-            learned_target_hour=learned_target_hour,
+            # Je Etappe der eigene Zapfzeit-Kanal (12.12.2026): Mittag
+            # nutzt die gelernte Mittags-Zapfzeit, Abend die Abend-Zapfzeit.
+            # Ohne verlaessliche Lernung kommt None -> Etappen-Rueckfall.
+            learned_target_hour=(
+                learned_mittag_target_hour
+                if "Mittag" in _cs_name else learned_target_hour
+            ),
+            learned_mittag_target_hour=learned_mittag_target_hour,
             feedin_watt=pv_leistung,
             soc=soc,
             fc_ratio=fc_ratio,

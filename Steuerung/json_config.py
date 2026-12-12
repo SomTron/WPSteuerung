@@ -1096,15 +1096,17 @@ class CalculatedStartConfig(BaseModel):
     # die echte Zapfung vom Mittelwert abweichen kann (Streuung, frueheres
     # Duschen) und die Heizzeit schaetzt. Deshalb gilt als wirksame
     # Zielzeit: gelernte Zapfzeit minus dieser Vorlauf (Default 1.0 h).
-    # Die konfigurierte Etappen-Zielzeit (Abend 18:00) bleibt der Rueckfall
-    # OHNE Abzug. 0 = Zielzeit = Zapfzeit (altes Verhalten).
+    # Die konfigurierte Etappen-Zielzeit (Abend 18:00 / Mittag 12:00)
+    # bleibt der Rueckfall OHNE Abzug. 0 = Zielzeit = Zapfzeit (altes
+    # Verhalten). Gilt symmetrisch fuer Abend- und Mittags-Zapfzeit.
     ziel_vorlauf_h: float = Field(
         default=1.0,
         description=(
             "Vorlauf (h) vor der gelernten Zapfzeit: wirksame CalcStart-"
             "Zielzeit = gelernte Zapfzeit - ziel_vorlauf_h. Gilt nur fuer "
-            "die verlaesslich gelernte Abend-Zapfzeit (Qualitaets-Gate), "
-            "nicht fuer die konfigurierte Rueckfall-Zielzeit. 0 = kein Abzug."
+            "die verlaesslich gelernte Abend- und Mittags-Zapfzeit "
+            "(Qualitaets-Gate), nicht fuer die konfigurierte "
+            "Rueckfall-Zielzeit. 0 = kein Abzug."
         ),
     )
     target_mittag_uhr: int = Field(default=12, description="Zielzeit (Stunde) - Mittags-Zapfzeit")
