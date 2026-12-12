@@ -144,6 +144,17 @@ class ControlState:
         self.notaus_aktiv: bool = False
         self.notaus_grund: Optional[str] = None
         self.notaus_ts: Optional[str] = None
+        # --- Start-/Stopp-Watchdog (siehe start_stop_watchdog.py) ---
+        # Rein diagnostisch: erkennt einen laufenden Kompressor ohne
+        # nachweisbaren Waermeeintrag. Historisch nur als dynamische
+        # Attribute angelegt; hier deklariert, damit der Zustand
+        # vollstaendig und typisiert im State steht.
+        self._watchdog_ein_seit: Optional[datetime] = None
+        self._watchdog_letzte_temp: Optional[float] = None
+        self._watchdog_letzte_temp_zeit: Optional[datetime] = None
+        self._watchdog_fenster_start: Optional[datetime] = None
+        self._watchdog_fenster_temps: Optional[tuple] = None
+        self._watchdog_fenster_verd: Optional[float] = None
 
 class StatsState:
     def __init__(self, now: datetime) -> None:
