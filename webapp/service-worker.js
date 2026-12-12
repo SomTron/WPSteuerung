@@ -38,7 +38,9 @@
 // laden, sonst fehlt der Trend hinter den Saison-Raten.
 // v35 (12.12.2026): /errors vom Cache ausgeschlossen (live); statische
 // Fehlerkarten ueberleben das renderApp (1.10.57) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v35';
+// v36 (12.12.2026): Lernkarte zeigt Zapfzeit + Zielzeit (Zapfzeit -1h)
+// (1.10.58) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v36';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

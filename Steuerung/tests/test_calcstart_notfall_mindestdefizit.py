@@ -36,9 +36,11 @@ for _et in CALC.etappen:
     object.__setattr__(_et, "nutzbares_volumen_l", None)
 
 # Die Abend-Etappe traegt ihre eigene konfigurierte Zielzeit 18:00
-# (Nutzerentscheid 12.12.2026) - sie schlaegt die gelernte Zeit. Der
-# Aufruf erfolgt kurz vor 18:00, sodass der Notfall-Zweig (buffer<0)
-# erreicht wird, ohne schon in "Nach Zielzeit" zu landen.
+# (Rueckfall, Nutzerentscheid 12.12.2026); eine verlaesslich gelernte
+# Zapfzeit ueberschreibt sie - wirksam ist dann Zapfzeit minus 1 h
+# Vorlauf (18:37 -> 17:37). Der Aufruf erfolgt 17:50: VOR der Zapfzeit,
+# aber NACH der wirksamen Zielzeit - der Fallback-Zweig ("Nach
+# Zielzeit" mit deutlichem Defizit) ist der gepruefte Pfad.
 ZIEL = 18.62
 AUFRUF_H, AUFRUF_M = 17, 50
 QUELLE = {"feedin_watt": 0.0, "pv_acpower": 0.0, "battery_power": -810.0, "soc": 97.0}
@@ -66,4 +68,8 @@ def test_notfall_bleibt_bei_echtem_defizit():
         etappen_filter=["abend"],
     )
     assert e.einschalten is True, e.grund
-    assert "Notfall" in e.grund
+    # Mit dem 1-h-Vorlauf (18:37 -> 17:37) liegt 17:50 schon NACH der
+    # wirksamen Zielzeit - der Start kommt aus dem begrenzten
+    # Nach-Zielzeit-Fallback (grosses Defizit unten), nicht aus dem
+    # "ZU SPAET"-Notfallzweig. Die Zapfgarantie bleibt wirksam.
+    assert "begrenzter Fallback" in e.grund, e.grund

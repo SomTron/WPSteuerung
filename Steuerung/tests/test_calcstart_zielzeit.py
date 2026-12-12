@@ -72,9 +72,11 @@ def test_gelernte_zielzeit_haengt_den_abbruch_hinaus():
     pruefen die gelernte Zeit an einer Etappe ohne eigene Zielzeit bzw.
     ueber die globale Regel ohne Override."""
     assert CALC.target_uhr == 18, "Abend-Zielzeit gemaess Nutzerentscheid 18:00"
-    # 17:30 liegt NACH der globalen Config (18:00 nein) - hier: vor der
-    # gelernten Zielzeit (18:30). Die Regel muss noch arbeiten.
-    e = _calc(17, 30, gelernt=18.5, **MIT_PV)
+    # Ziel-Vorlauf (12.12.2026): wirksam ist Zapfzeit 18:30 - 1 h = 17:30.
+    # 17:00 liegt also VOR der wirksamen Zielzeit - die Regel muss noch
+    # arbeiten (vor dem Fix war sie hier schon tot, weil der Abbruch
+    # gegen die globale Config-Zeit 18:00 ... bzw. falsch lief).
+    e = _calc(17, 0, gelernt=18.5, **MIT_PV)
     assert "Nach Zielzeit" not in e.grund, (
         f"Regel war vorzeitig tot: {e.grund}"
     )
@@ -82,12 +84,15 @@ def test_gelernte_zielzeit_haengt_den_abbruch_hinaus():
 
 
 def test_abbruch_erst_nach_der_gelernten_zielzeit():
+    # Ziel-Vorlauf (12.12.2026): wirksame Zielzeit = Zapfzeit 18:30 - 1 h
+    # = 17:30. Um 18:40 ist die Regel laengst "Nach Zielzeit".
     e = _calc(18, 40, gelernt=18.5, **MIT_PV)
     assert "Nach Zielzeit" in e.grund, e.grund
     # Die Abend-Etappe hat eine eigene konfigurierte Zielzeit (18:00) als
     # Rueckfall; der direkte Aufruf ohne Etappenfilter traegt die gelernte
     # Zeit als Quelle (das Gate sitzt in der LearningEngine, nicht hier).
-    assert "18:30 gelernt" in e.grund, e.grund
+    assert "17:30 gelernt" in e.grund, e.grund
+    assert "Zapfzeit 18:30" in e.grund, e.grund
 
 
 def test_zu_frueh_gelernte_zielzeit_erzwingt_keine_dauerstarts():
@@ -119,10 +124,11 @@ def test_zielzeit_ausgabe_rundet_nicht_falsch():
 
     e = _calc(16, 45, gelernt=18.5, **MIT_PV)
     # Ohne Etappenfilter bleibt die gelernte Zeit massgeblich (das
-    # Qualitaets-Gate sitzt in der LearningEngine) - sie kommt als 18:30
-    # durch, nicht als 18:00.
+    # Qualitaets-Gate sitzt in der LearningEngine) - wirksam ist die
+    # Zielzeit 17:30 (Zapfzeit 18:30 minus 1 h Vorlauf), nicht 18:00.
+    assert "17:30" in e.grund, e.grund
     assert "18:30" in e.grund, e.grund
-    assert "18:00" not in e.grund, e.grund
+    assert "18:00 konfiguriert" not in e.grund, e.grund
 
 
 if __name__ == "__main__":

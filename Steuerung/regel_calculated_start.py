@@ -190,16 +190,42 @@ def evaluate_calculated_start(
     # konfigurierte Etappen-Zielzeit ist und die gelernte Abend-Zapfzeit
     # fuer den Mittag bewusst NICHT gilt. Die Quelle wird deshalb hier
     # einmal bestimmt - dieselbe Entscheidung wie fuer `ziel_uhr`.
+    # Ziel-Vorlauf vor der gelernten Zapfzeit (12.12.2026, Nutzerentscheid):
+    # Die gelernte Zapfzeit ist der erwartete Zapfzeitpunkt - der Speicher
+    # muss aber schon VORHER warm sein, weil die echte Zapfung vom
+    # Mittelwert abweichen kann (Streuung) und die Heizzeit eine Schaetzung
+    # ist. Wirksame Zielzeit = Zapfzeit - ziel_vorlauf_h (Default 1 h).
+    # Der Abzug gilt NUR fuer die verlaesslich gelernte Abend-Zapfzeit
+    # (das Qualitaets-Gate sitzt in der LearningEngine; hier kommt nur ein
+    # gepruefter Wert oder None an) - die konfigurierte Rueckfall-Zielzeit
+    # bleibt unverändert. 0 = kein Abzug (altes Verhalten).
+    try:
+        _ziel_vorlauf_h = max(0.0, float(
+            getattr(calc_cfg, "ziel_vorlauf_h", 1.0) or 0.0))
+    except (TypeError, ValueError):
+        _ziel_vorlauf_h = 1.0
+    # Zeigt die Meldung die Zapfzeit + Vorlauf statt nur der Zielzeit?
+    _zapf_txt = ""
     if target_uhr_override is not None:
         ziel_uhr = float(_target_uhr)
         ziel_uhr_quelle = "konfiguriert"
         if learned_target_hour is not None and _name.endswith("-Abend"):
-            ziel_uhr = float(learned_target_hour)
+            ziel_uhr = max(0.0, float(learned_target_hour) - _ziel_vorlauf_h)
             ziel_uhr_quelle = "gelernt"
+            if _ziel_vorlauf_h > 0.0:
+                _zapf_txt = (
+                    f" (Zapfzeit {_uhr_text(float(learned_target_hour))} "
+                    f"minus {_ziel_vorlauf_h:g}h Vorlauf)"
+                )
     else:
         if learned_target_hour is not None:
-            ziel_uhr = learned_target_hour
+            ziel_uhr = max(0.0, float(learned_target_hour) - _ziel_vorlauf_h)
             ziel_uhr_quelle = "gelernt"
+            if _ziel_vorlauf_h > 0.0:
+                _zapf_txt = (
+                    f" (Zapfzeit {_uhr_text(float(learned_target_hour))} "
+                    f"minus {_ziel_vorlauf_h:g}h Vorlauf)"
+                )
         else:
             ziel_uhr = float(calc_cfg.target_uhr)
             ziel_uhr_quelle = "konfiguriert"
@@ -286,10 +312,16 @@ def evaluate_calculated_start(
                     and ziel_uhr_quelle == "gelernt"
                 )
                 if _gelernt_ok and learned_target_hour is not None:
-                    _ziel_roh = float(learned_target_hour)
+                    # Ziel-Vorlauf: wirksame Zielzeit = Zapfzeit minus
+                    # Vorlauf (s. oben). Der Plan (etappen_plan) wurde
+                    # oben schon mit der abgezogenen Zeit gerechnet -
+                    # Anzeige und Entscheidung bleiben deckungsgleich.
+                    _ziel_roh = max(
+                        0.0, float(learned_target_hour) - _ziel_vorlauf_h)
                 else:
                     _ziel_roh = _etappen_eigene_ziel
                     ziel_uhr_quelle = "konfiguriert"
+                    _zapf_txt = ""
             else:
                 _ziel_roh = float(etappen_ziel)
             ziel_uhr = calcstart_wirksame_zielzeit(
@@ -379,6 +411,13 @@ def evaluate_calculated_start(
                 "planned_start_hour": round(current_time, 2),
                 "spaetester_start_hour": round(ziel_uhr, 2),
                 "target_hour": round(ziel_uhr, 2),
+                "learned_zapf_hour": (
+                    round(float(learned_target_hour), 2)
+                    if learned_target_hour is not None
+                    and ziel_uhr_quelle == "gelernt"
+                    else None
+                ),
+                "ziel_vorlauf_h": round(_ziel_vorlauf_h, 2),
                 "hours_needed": 0.0,
                 "time_left_hours": 0.0,
                 "effective_buffer_hours": 0.0,
@@ -396,7 +435,7 @@ def evaluate_calculated_start(
                 f"Abweichungs-Regel ist in der Config ggf. deaktiviert"
             )
         _ziel_txt = (
-            f"{_uhr_text(ziel_uhr)} gelernt"
+            f"{_uhr_text(ziel_uhr)} gelernt{_zapf_txt}"
             if ziel_uhr_quelle == "gelernt"
             else f"{_uhr_text(ziel_uhr)} konfiguriert"
         )
@@ -412,6 +451,13 @@ def evaluate_calculated_start(
             "planned_start_hour": round(min(current_time, ziel_uhr), 2),
             "spaetester_start_hour": round(ziel_uhr, 2),
             "target_hour": round(ziel_uhr, 2),
+            "learned_zapf_hour": (
+                round(float(learned_target_hour), 2)
+                if learned_target_hour is not None
+                and ziel_uhr_quelle == "gelernt"
+                else None
+            ),
+            "ziel_vorlauf_h": round(_ziel_vorlauf_h, 2),
             "hours_needed": 0.0,
             "time_left_hours": 0.0,
             "effective_buffer_hours": 0.0,
@@ -710,6 +756,16 @@ def evaluate_calculated_start(
         "zapf_vorhaltung_k": round(max(0.0, float(zapf_vorhaltung_k)), 2),
         "zapfmenge_l": round(max(0.0, float(zapfmenge_l)), 1),
         "soll_effektiv_c": round(soll_effektiv_c, 1),
+        # Gelernte Zapfzeit + Ziel-Vorlauf fuer Diagnose/WebApp: die
+        # wirksame Zielzeit (target_hour) ist die um den Vorlauf
+        # verschobene Zeit; hier steht, woher sie kam.
+        "learned_zapf_hour": (
+            round(float(learned_target_hour), 2)
+            if learned_target_hour is not None
+            and ziel_uhr_quelle == "gelernt"
+            else None
+        ),
+        "ziel_vorlauf_h": round(_ziel_vorlauf_h, 2),
         # Start-Korrektur (nicht lernend) fuer Diagnose/WebApp.
         "start_korrektur_min": round(float(start_korrektur_min or 0.0), 1),
     }
@@ -749,7 +805,7 @@ def evaluate_calculated_start(
                 f"(unten {temp_unten:.1f}C = {std_n:.1f}K, {stunden_n:.1f}h <= "
                 f"{time_left:.1f}h Restzeit bis {_uhr_text(ziel_uhr)}) -> EIN "
                 f"({quelle_grund})"
-                + kappungs_hinweis
+                + _zapf_txt + kappungs_hinweis
             )
             return result
         result.einschalten = None
@@ -795,12 +851,13 @@ def evaluate_calculated_start(
             result.grund = (
                 f"CalcStart: ZU SPAET ({time_left:.1f}h < {hours_needed:.1f}h), "
                 f"aber Netzfallback ist deaktiviert; warte auf PV/Batterie "
-                f"({quelle_grund}){vorhaltung_hinweis}"
+                f"({quelle_grund}){vorhaltung_hinweis}{_zapf_txt}"
             )
             return result
         result.einschalten = True
         result.grund = (
             f"CalcStart: ZU SPAET! Zeitablauf ({time_left:.1f}h bis "
+
             f"{_uhr_text(ziel_uhr)} < {hours_needed:.1f}h) -> EIN (Notfall)"
             + kappungs_hinweis
         )
@@ -812,7 +869,7 @@ def evaluate_calculated_start(
         result.grund = (
             f"CalcStart: Nur {effektiver_puffer:.1f}h Puffer (PV={pv_label}, "
             f"brauche {hours_needed:.1f}h bis {_uhr_text(ziel_uhr)}) -> EIN "
-            f"[{quelle_grund}]{vorhaltung_hinweis}"
+            f"[{quelle_grund}]{vorhaltung_hinweis}{_zapf_txt}"
         )
         return result
 
@@ -849,7 +906,7 @@ def evaluate_calculated_start(
             result.grund = (
                 f"CalcStart: SPAETEST-START ({buffer_hours:.1f}h Restpuffer), "
                 f"aber Netzfallback ist deaktiviert; warte auf PV/Batterie "
-                f"({quelle_grund})"
+                f"({quelle_grund}){vorhaltung_hinweis}{_zapf_txt}"
             )
             return result
         result.einschalten = True

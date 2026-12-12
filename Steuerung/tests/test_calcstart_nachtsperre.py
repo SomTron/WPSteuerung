@@ -221,5 +221,8 @@ def test_calcstart_rechnet_abends_gegen_19_statt_21_uhr():
         feedin_watt=0.0,
     )
     assert res.regel_dict is not None
+    # Ziel-Vorlauf: wirksam waere 21:25 - 1 h = 20:25 - wird an der
+    # Sperre (19:00) gekappt; die Zapfzeit bleibt im Dict sichtbar.
     assert res.regel_dict["target_hour"] == 19.0
+    assert res.regel_dict["learned_zapf_hour"] == 21.25
     assert "gekappt" in res.grund

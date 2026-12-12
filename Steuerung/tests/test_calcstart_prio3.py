@@ -114,7 +114,9 @@ class TestNachZielzeitFallback:
             learned_target_hour=18.5,
             name_override="CalcStart-Abend", target_uhr_override=17,
             feedin_watt=4000.0, pv_acpower=5000.0)
-        assert "18:30 gelernt" in abend.grund, abend.grund
+        # Ziel-Vorlauf: Zapfzeit 18:30 - 1 h = wirksame Zielzeit 17:30.
+        assert "17:30 gelernt" in abend.grund, abend.grund
+        assert "Zapfzeit 18:30" in abend.grund, abend.grund
 
     def test_laufender_fallback_haelt_an_8k_kante(self):
         """Hysterese: 7,9 K Defizit beendet einen bereits laufenden

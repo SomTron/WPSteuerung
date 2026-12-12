@@ -1090,6 +1090,23 @@ class CalculatedStartConfig(BaseModel):
     aktiv: bool = Field(default=True, description="Regel aktiv")
     solltemperatur_c: float = Field(default=42.0, description="Zieltemperatur (Grad C); PV-Regeln dürfen bis 48 Grad weiterheizen")
     target_uhr: int = Field(default=17, description="Zielzeit (Stunde) - typische Zapfzeit (Abend)")
+    # Vorlauf vor der gelernten Zapfzeit (12.12.2026, Nutzerentscheid):
+    # Die gelernte Abend-Zapfzeit ist der Zeitpunkt, zu dem die Zapfung
+    # ERWARTET wird - der Speicher muss aber schon VORHER warm sein, weil
+    # die echte Zapfung vom Mittelwert abweichen kann (Streuung, frueheres
+    # Duschen) und die Heizzeit schaetzt. Deshalb gilt als wirksame
+    # Zielzeit: gelernte Zapfzeit minus dieser Vorlauf (Default 1.0 h).
+    # Die konfigurierte Etappen-Zielzeit (Abend 18:00) bleibt der Rueckfall
+    # OHNE Abzug. 0 = Zielzeit = Zapfzeit (altes Verhalten).
+    ziel_vorlauf_h: float = Field(
+        default=1.0,
+        description=(
+            "Vorlauf (h) vor der gelernten Zapfzeit: wirksame CalcStart-"
+            "Zielzeit = gelernte Zapfzeit - ziel_vorlauf_h. Gilt nur fuer "
+            "die verlaesslich gelernte Abend-Zapfzeit (Qualitaets-Gate), "
+            "nicht fuer die konfigurierte Rueckfall-Zielzeit. 0 = kein Abzug."
+        ),
+    )
     target_mittag_uhr: int = Field(default=12, description="Zielzeit (Stunde) - Mittags-Zapfzeit")
     heizrate_unten_c_h: float = Field(default=3.0, description="Geschaetzte Heizrate unten (Grad C/h)")
     heizrate_gesamt_c_h: float = Field(default=2.0, description="Geschaetzte Heizrate gesamt (Grad C/h)")
@@ -1247,6 +1264,8 @@ class CalculatedStartConfig(BaseModel):
             raise ValueError("calculated_start: netz_fallback_ab_uhr ausserhalb 0-23")
         if not (0.0 <= self.nutzung_fenster_h <= 24.0):
             raise ValueError("calculated_start: nutzung_fenster_h ausserhalb 0-24 h")
+        if not (0.0 <= self.ziel_vorlauf_h <= 6.0):
+            raise ValueError("calculated_start: ziel_vorlauf_h ausserhalb 0-6 h")
         if not (-50.0 <= self.notfall_unten_c <= self.solltemperatur_c):
             raise ValueError("calculated_start: notfall_unten_c muss zwischen -50 und Ziel liegen")
         if not (0.0 <= self.netz_solltemperatur_c < self.solltemperatur_c):

@@ -138,6 +138,7 @@
     "aktiv": true,
     "solltemperatur_c": 42,
     "target_uhr": 18,
+    "ziel_vorlauf_h": 1.0,
     "heizrate_unten_c_h": 3.0,
     "heizrate_gesamt_c_h": 2.0,
     "tmax_c": 48,

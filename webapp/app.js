@@ -143,7 +143,10 @@
         // doppelte className-Zuweisungen entfernt; tote Funktionen
         // addToHistory/updateChartSollwert entfernt; Card-Icon-Farben
         // (blue/green/...) im CSS definiert.
-        const APP_VERSION = '1.10.57';
+        // 1.10.58 (12/2026): Lernkarte zeigt gelernte Zapfzeit UND die
+        // wirksame CalcStart-Zielzeit (Zapfzeit - 1 h Vorlauf) bzw.
+        // "noch nicht verlaesslich (Rueckfall 18:00)".
+        const APP_VERSION = '1.10.58';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1754,11 +1757,28 @@
             })();
             const ltEl = document.getElementById('learn-target');
             if (ltEl) {
+                // Gelernte ABEND-Zapfzeit (EWMA). Erst wenn das
+                // Qualitaets-Gate sie als verlaesslich bestaetigt
+                // (learned_target_hour_wirksam gesetzt), ueberschreibt
+                // sie den 18:00-Rueckfall - und dann gilt die wirksame
+                // Zielzeit ZAPFZEIT MINUS 1 h Vorlauf (der Speicher muss
+                // schon vorher warm sein). Beides wird offen gezeigt.
+                const _fmtStunde = (v) => {
+                    const hh = Math.floor(v);
+                    const mm = Math.round((v - hh) * 60);
+                    return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+                };
                 if (lrn.learned_target_hour != null) {
-                    const hh = Math.floor(lrn.learned_target_hour);
-                    const mm = Math.round((lrn.learned_target_hour - hh) * 60);
-                    ltEl.textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') +
+                    let txt = _fmtStunde(Number(lrn.learned_target_hour)) +
                         ' (' + (lrn.target_hour_samples ?? 0) + ' Zapfungen)';
+                    const wirk = lrn.learned_target_hour_wirksam;
+                    if (wirk != null && Number.isFinite(Number(wirk))) {
+                        const ziel = Math.max(0, Number(wirk) - 1.0);
+                        txt += ' · Ziel ' + _fmtStunde(ziel) + ' (Zapfzeit -1h)';
+                    } else {
+                        txt += ' · noch nicht verlaesslich (Rueckfall 18:00)';
+                    }
+                    ltEl.textContent = txt;
                 }
                 const fw = lrn.learned_evening_window;
                 setText('learn-fenster', (fw && fw.length === 2)

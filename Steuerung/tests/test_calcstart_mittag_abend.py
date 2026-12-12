@@ -70,9 +70,12 @@ def test_mittag_rechnet_gegen_die_mittagszeit():
 def test_abend_rechnet_gegen_die_abendzeit():
     assert CALC.target_uhr == 18, "Abend-Zielzeit gemaess Nutzerentscheid 18:00"
     assert [et for et in CALC.etappen if et.name == "Abend"][0].ziel_uhr == 18.0
+    # Gelernt 18:00 (Zapfzeit) - wirksam mit 1 h Vorlauf = 17:00. Die
+    # Zapfzeit bleibt im Grund/Dict sichtbar (learned_zapf_hour).
     e = _calc("CalcStart-Abend", CALC.target_uhr, gelernt=18.0)
-    assert e.regel_dict["target_hour"] == 18.0, e.grund
-    assert "18:00" in e.grund, e.grund
+    assert e.regel_dict["target_hour"] == 17.0, e.grund
+    assert e.regel_dict["learned_zapf_hour"] == 18.0, e.grund
+    assert "17:00" in e.grund, e.grund
 
 
 def test_die_beiden_regeln_tragen_nicht_mehr_denselben_text():
@@ -103,10 +106,29 @@ def test_gelernte_abendzeit_gilt_nicht_fuer_den_mittag():
 def test_gelernte_abendzeit_korrigiert_den_abend():
     """Verlaesslich gelernte Abendzeit ueberschreibt den 18:00-Rueckfall.
     (Das Qualitaets-Gate sitzt in der LearningEngine - hier wird ein
-    bereits gepruefter Lernwert uebergeben.)"""
+    bereits gepruefter Lernwert uebergeben.)
+
+    Ziel-Vorlauf (12.12.2026): Die wirksame Zielzeit ist Zapfzeit minus
+    1 h (18:30 -> 17:30), weil der Speicher schon VOR der erwarteten
+    Zapfung warm sein muss. Die Zapfzeit bleibt im Text sichtbar."""
     e = _calc("CalcStart-Abend", CALC.target_uhr, gelernt=18.5)
+    assert e.regel_dict["target_hour"] == 17.5, e.grund
+    assert e.regel_dict["learned_zapf_hour"] == 18.5, e.grund
+    assert e.regel_dict["ziel_vorlauf_h"] == 1.0, e.grund
+    assert "17:30" in e.grund, e.grund
+
+
+def test_ohne_vorlauf_gilt_die_zapfzeit_selb():
+    """ziel_vorlauf_h=0 stellt das alte Verhalten wieder her (Zapfzeit
+    = Zielzeit)."""
+    cfg = CALC.model_copy(update={"ziel_vorlauf_h": 0.0})
+    e = pc.evaluate_calculated_start(
+        cfg, TEMPS, 9, 57, learned_target_hour=18.5,
+        name_override="CalcStart-Abend",
+        target_uhr_override=CALC.target_uhr,
+        etappen_filter=["abend"], **MIT_PV)
     assert e.regel_dict["target_hour"] == 18.5, e.grund
-    assert "18:30" in e.grund, e.grund
+    assert e.regel_dict["ziel_vorlauf_h"] == 0.0, e.grund
 
 
 def test_ohne_etappenfilter_bleibt_der_plan_vollstaendig():

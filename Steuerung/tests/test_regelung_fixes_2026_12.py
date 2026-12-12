@@ -44,7 +44,8 @@ def _ergebnis(truke, override_entfernen=False):
         16, 30,
         learned_heating_rate_unten=4.0,
         learned_heating_rate_gesamt=2.0,
-        learned_target_hour=17.0,
+        # Zapfzeit 18:00 - 1 h Vorlauf = wirksame Zielzeit 17:00 (Aufruf 16:30).
+        learned_target_hour=18.0,
         feedin_watt=0.0,
         soc=10.0,
         pv_acpower=0.0,
@@ -64,7 +65,11 @@ def test_calcstart_bleibt_bei_solar_stale_aktiv():
         temp_dict={"oben": 42.0, "mittig": 41.0, "unten": 40.0, "verd": None},
         pv_leistung=0.0,
         kompressor_ein=False,
-        now=datetime(2026, 12, 2, 17, 30),
+        # 16:30 statt 17:30: Zapfzeit 18:00 - 1 h Vorlauf = Ziel 17:00.
+        # Vor der wirksamen Zielzeit muss die Garantie noch feuern
+        # (Spaetest-/Notfall-Zweig), danach greift nur noch der enge
+        # Nach-Zielzeit-Fallback fuer grosse Defizite.
+        now=datetime(2026, 12, 2, 16, 30),
         soc=10.0,
         pv_acpower=0.0,
         battery_power=0.0,

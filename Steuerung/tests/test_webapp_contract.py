@@ -67,6 +67,16 @@ def test_keine_doppelten_entscheidungsgrunde_im_erstrender():
         "erwartet: genau 2 Stellen (renderApp + updateValues)")
 
 
+def test_learnkarte_zeigt_zapfzeit_und_zielzeit_mit_vorlauf():
+    """Lernkarte (12.12.2026): gelernte Zapfzeit UND die wirksame
+    CalcStart-Zielzeit (Zapfzeit - 1 h Vorlauf) anzeigen; ohne
+    verlaessliche Lernung den 18:00-Rueckfall offen ausweisen."""
+    text = _webapp_text()
+    assert "learned_target_hour_wirksam" in text
+    assert "Zapfzeit -1h" in text
+    assert "Rueckfall 18:00" in text
+
+
 def test_service_worker_schliesst_errors_aus():
     """Die Fehlerhistorie (/errors) muss live vom Server kommen - der
     Service Worker darf sie nicht aus dem Cache bedienen (sonst zeigt

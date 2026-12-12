@@ -34,7 +34,9 @@ def _learning_summary(source):
     return {
         key: info.get(key)
         for key in (
-            "heat_rates", "learned_target_hour", "target_hour_samples",
+            "heat_rates", "learned_target_hour",
+    "learned_target_hour_zuverlaessig", "learned_target_hour_wirksam",
+    "target_hour_samples",
             "total_cycles", "total_usage_events", "learned_evening_window",
             "learned_morning_target_hour", "morning_target_hour_samples",
             "learned_morning_window", "komfort_verletzungen_7d",

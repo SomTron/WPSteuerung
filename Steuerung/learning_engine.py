@@ -1130,20 +1130,24 @@ class LearningEngine:
         return streuung <= max_streuung
 
     def get_learned_target_hour(self, wochentag: Optional[int] = None,
-                                now: Optional[datetime] = None) -> float:
-        """Gelernte optimale ABEND-Zielzeit (Default 18:00 bei schlechter Qualitaet).
+                                now: Optional[datetime] = None) -> Optional[float]:
+        """Verlaesslich gelernte ABEND-Zapfzeit, sonst ``None``.
 
         Nr. 7: Mit ``wochentag`` wird der tagtyp-spezifische EWMA
         (werk/we) bevorzugt, sobald dafuer genug Samples vorliegen;
         sonst gilt der globale Wert.
 
-        Rueckfall-/Qualitaetsregel (12.12.2026): Die FESTE Abend-Zielzeit
-        ist 18:00. Ein EWMA-Wert darf sie nur ueberschreiben, wenn
-        ``_abend_zapfqualitaet_ok`` ausreichende, aktuelle und eng
-        gestreute plausible Abend-Zapfungen bestaetigt. Sonst gilt 18:00
-        - auch dann, wenn der EWMA (z. B. 21:25 hinter der Sperre) aus
-        wenigen/altem Material stammt. Der Getter liefert also nie einen
-        unzuverlaessigen Lernwert an die Regel durch; ``now`` dient nur
+        Rueckfall-/Qualitaetsregel (12.12.2026): Ein EWMA-Wert darf die
+        feste Abend-Rueckfallzeit (Etappe Abend, 18:00) nur ueberschreiben,
+        wenn ``_abend_zapfqualitaet_ok`` ausreichende, aktuelle und eng
+        gestreute plausible Abend-Zapfungen bestaetigt. Liefert der
+        Getter dafuer bisher pauschal 18.0, konnte der Aufrufer
+        "gelernt" nicht von "Rueckfall" unterscheiden - und der neue
+        Ziel-Vorlauf (``calculated_start.ziel_vorlauf_h``, 1 h vor der
+        Zapfzeit) haette dann auch den Rueckfall falsch um 1 h frueher
+        angesetzt. Der Getter liefert deshalb ``None``, solange keine
+        verlaessliche Lernung vorliegt; die Regel faellt auf die
+        konfigurierte Etappen-Zielzeit zurueck. ``now`` dient nur
         Tests/Simulation.
         """
         if wochentag is not None:
@@ -1156,16 +1160,22 @@ class LearningEngine:
                     if self.data.target_hour_samples_we >= self.data.config.target_hour_min_samples:
                         if self._abend_zapfqualitaet_ok(wd, now=now):
                             return self.data.learned_target_hour_we
-                        return 18.0
+                        return None
                 elif self.data.target_hour_samples_werk >= self.data.config.target_hour_min_samples:
                     if self._abend_zapfqualitaet_ok(wd, now=now):
                         return self.data.learned_target_hour_werk
-                    return 18.0
+                    return None
         if self.data.target_hour_samples < self.data.config.target_hour_min_samples:
-            return 18.0
+            return None
         if not self._abend_zapfqualitaet_ok(wochentag, now=now):
-            return 18.0
+            return None
         return self.data.learned_target_hour
+
+    def get_learned_target_hour_zuverlaessig(
+            self, wochentag: Optional[int] = None,
+            now: Optional[datetime] = None) -> bool:
+        """True, wenn ein verlaesslicher Lernwert vorliegt (s. Getter)."""
+        return self.get_learned_target_hour(wochentag, now=now) is not None
 
     def get_learned_zapfmenge_l(self, peak: bool = False) -> float:
         """Gelernte Zapfungsmenge in Litern (0.0, wenn noch keine Daten).
@@ -2498,9 +2508,18 @@ class LearningEngine:
         # Lernstand (der Saison-Vergleich braucht sie).
         _saison_jetzt = self._saison_von_datum(
             datetime.now().strftime("%Y-%m-%d"))
+        _target_stunde_roh = self.data.learned_target_hour
+        _target_zuverlaessig = self.get_learned_target_hour()
         return {
             "heat_rates": self.data.heat_rates,
-            "learned_target_hour": self.get_learned_target_hour(),
+            # Roher EWMA + die verlaesslich (Qualitaets-Gate) gelernte
+            # Zapfzeit getrennt ausweisen: Die WebApp zeigt die Zapfzeit
+            # und daraus die wirksame CalcStart-Zielzeit (Zapfzeit minus
+            # Vorlauf aus der Config, berechnet in der Anzeige).
+            "learned_target_hour": _target_stunde_roh,
+            "learned_target_hour_zuverlaessig": (
+                _target_zuverlaessig is not None),
+            "learned_target_hour_wirksam": _target_zuverlaessig,
             "target_hour_samples": self.data.target_hour_samples,
             "total_cycles": len(self.data.cycles),
             "total_usage_events": len(self.data.usage_events),

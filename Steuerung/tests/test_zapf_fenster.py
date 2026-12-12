@@ -225,8 +225,11 @@ def test_nr7_mittags_zapfung_lernt_keine_zielzeit(tmp_path):
     eng = LearningEngine(data_path=str(tmp_path / "lern.json"))
     _zapfe_nr7(eng, datetime(2026, 10, 19, 13, 0))   # Montag 13:00
     assert eng.data.target_hour_samples == 0
-    # Kein Lernwert -> fester Rueckfall 18:00 (Gate 12.12.2026).
-    assert eng.get_learned_target_hour() == pytest.approx(18.0)
+    # Kein Lernwert -> None (die Regel faellt auf den konfigurierten
+    # 18:00-Rueckfall; der Getter muss "gelernt" von "Rueckfall"
+    # unterscheiden koennen, sonst liefe der -1h-Vorlauf auch auf den
+    # Rueckfall). Gate 12.12.2026.
+    assert eng.get_learned_target_hour() is None
 
 
 def test_nr7_abend_zapfung_lernt_zielzeit(tmp_path):
@@ -234,8 +237,8 @@ def test_nr7_abend_zapfung_lernt_zielzeit(tmp_path):
     for d in range(3):
         _zapfe_nr7(eng, datetime(2026, 10, 19, 18, 30) + timedelta(days=d))
     assert eng.data.target_hour_samples >= 3
-    # Nur 3 Samples < Override-Schwelle (6): Rueckfall 18:00 (Gate 12.12.).
-    assert eng.get_learned_target_hour() == pytest.approx(18.0)
+    # Nur 3 Samples < Override-Schwelle (6): None -> Rueckfall 18:00.
+    assert eng.get_learned_target_hour() is None
 
 
 def test_zielzeit_override_nur_bei_verlaesslicher_lage(tmp_path):
@@ -257,9 +260,9 @@ def test_zielzeit_override_nur_bei_verlaesslicher_lage(tmp_path):
     eng.data.target_hour_samples_werk = 8
     assert eng.get_learned_target_hour(0, now=jetzt) == pytest.approx(18.5)
 
-    # Zu wenige passende Events -> Rueckfall 18:00 trotz EWMA.
+    # Zu wenige passende Events -> None (Rueckfall 18:00) trotz EWMA.
     eng.data.usage_events = eng.data.usage_events[:3]
-    assert eng.get_learned_target_hour(0, now=jetzt) == pytest.approx(18.0)
+    assert eng.get_learned_target_hour(0, now=jetzt) is None
 
     # Weite Streuung (16-23 Uhr) -> unzuverlaessig -> Rueckfall.
     eng.data.usage_events = []
@@ -267,7 +270,7 @@ def test_zielzeit_override_nur_bei_verlaesslicher_lage(tmp_path):
         ts = jetzt.replace(hour=int(h), minute=int((h % 1) * 60))
         eng.data.usage_events.append({
             "timestamp": ts.isoformat(), "plausibel": True})
-    assert eng.get_learned_target_hour(0, now=jetzt) == pytest.approx(18.0)
+    assert eng.get_learned_target_hour(0, now=jetzt) is None
 
     # Alte Events (>30 Tage) -> Rueckfall.
     eng.data.usage_events = []
@@ -276,7 +279,7 @@ def test_zielzeit_override_nur_bei_verlaesslicher_lage(tmp_path):
         eng.data.usage_events.append({
             "timestamp": ts.replace(hour=18, minute=30).isoformat(),
             "plausibel": True})
-    assert eng.get_learned_target_hour(0) == pytest.approx(18.0)
+    assert eng.get_learned_target_hour(0) is None
 
 
 def test_nr7_tagtyp_getrennt(tmp_path):
