@@ -16,6 +16,33 @@ from constants import (
     LEGIONELLEN_VERIFY_NUR_VERDAMPFER,
 )
 
+VERDAMPFER_LIMIT_DEFAULT_C = 6.0
+VERDAMPFER_RESTART_DEFAULT_C = 9.0
+
+
+def verdampfer_grenzen(state):
+    """(Eisfrei-Grenze, Restart-Temperatur) aus der INI-Config.
+
+    Robust gegen MagicMock/Partial-States: ein nicht-numerischer Wert
+    faellt auf die Defaults (6/9 C) zurueck. Der Restart-Wert liegt
+    immer ueber der Grenze (Hysterese muss enden koennen).
+    """
+    verd_limit = VERDAMPFER_LIMIT_DEFAULT_C
+    restart_temp = VERDAMPFER_RESTART_DEFAULT_C
+    try:
+        roh_limit = state.config.Heizungssteuerung.VERDAMPFERTEMPERATUR
+        if isinstance(roh_limit, (int, float)) and not isinstance(roh_limit, bool):
+            verd_limit = float(roh_limit)
+        roh_restart = state.config.Heizungssteuerung.VERDAMPFER_RESTART_TEMP
+        if isinstance(roh_restart, (int, float)) and not isinstance(roh_restart, bool):
+            restart_temp = float(roh_restart)
+    except (AttributeError, TypeError, ValueError):
+        pass
+    if restart_temp <= verd_limit:
+        restart_temp = verd_limit + 3.0
+    return verd_limit, restart_temp
+
+
 def _now_for_state(state):
     """Einheitliche Zeitquelle (injizierbar ueber now_for/state.clock).
 
@@ -179,26 +206,8 @@ async def check_verdampfer_schutz(state, t_verd, set_kompressor_status_func: Cal
             )
         return False
 
-    # Schwellen aus der INI-Konfiguration. Robust gegen MagicMock/Partial-
-    # States: ein nicht-numerischer Wert wuerde beim Vergleich `t_verd <
-    # verd_limit` mit TypeError abbrechen und den ganzen Schutzpfad
-    # unbrauchbar machen. Ohne brauchbaren Wert gilt der Default (6 C
-    # Eisfrei-Grenze, 9 C Restart) - so wie in config_manager.py.
-    verd_limit = 6.0
-    restart_temp = 9.0
-    try:
-        roh_limit = state.config.Heizungssteuerung.VERDAMPFERTEMPERATUR
-        if isinstance(roh_limit, (int, float)) and not isinstance(roh_limit, bool):
-            verd_limit = float(roh_limit)
-        roh_restart = state.config.Heizungssteuerung.VERDAMPFER_RESTART_TEMP
-        if isinstance(roh_restart, (int, float)) and not isinstance(roh_restart, bool):
-            restart_temp = float(roh_restart)
-    except (AttributeError, TypeError, ValueError):
-        pass
-    # Der Restart-Wert muss ueber der Eisfrei-Grenze liegen, sonst wuerde
-    # die Hysterese nie enden (dauerhaftes Blockieren).
-    if restart_temp <= verd_limit:
-        restart_temp = verd_limit + 3.0
+    # Schwellen aus der INI-Konfiguration (zentrale Ermittlung oben).
+    verd_limit, restart_temp = verdampfer_grenzen(state)
 
     # Logic for evaporator hysteresis
     already_blocked = getattr(state, 'verdampfer_blocked', False)
@@ -211,6 +220,17 @@ async def check_verdampfer_schutz(state, t_verd, set_kompressor_status_func: Cal
         if not already_blocked:
             now = _now_for_state(state)
             state.verdampfer_shutdowns.append(now)
+            # KPI: Laufzeit-Abbruch getrennt vom Hysterese-Fenster zaehlen.
+            # Ein Vorstart-Guard (handle_compressor_on) startet erst gar
+            # nicht - dieser Zaehler bleibt deshalb ein reiner
+            # Diagnosewert fuer echte Laufzeit-Abbrueche.
+            if getattr(state.control, "kompressor_ein", False):
+                try:
+                    state.verdampfer_abbrueche_laufzeit = (
+                        int(getattr(state, "verdampfer_abbrueche_laufzeit", 0) or 0) + 1
+                    )
+                except (TypeError, ValueError):
+                    state.verdampfer_abbrueche_laufzeit = 1
             # Altvte Einträge außerhalb der letzten Stunde bereinigen
             cutoff = now - timedelta(hours=1)
             state.verdampfer_shutdowns = [t for t in state.verdampfer_shutdowns if t >= cutoff]

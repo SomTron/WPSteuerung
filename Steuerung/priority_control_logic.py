@@ -28,6 +28,7 @@ from logic_utils import (
 )
 from legionellen_plan import clear_plan
 from safety_logic import (
+    verdampfer_grenzen,  # noqa: F401  (Vorstart-Guard in handle_compressor_on)
     check_for_sensor_errors,  # noqa: F401  (von pcl_steuerung ueber pcl. genutzt)
     check_verdampfer_schutz,  # noqa: F401  (von pcl_steuerung ueber pcl. genutzt)
     handle_critical_compressor_error,
@@ -1723,6 +1724,36 @@ async def handle_compressor_on(
 
             pending_rule = getattr(state.control, "_pending_start_rule", None)
             pending_source = getattr(state.control, "_pending_start_source", None)
+            # Vorstart-Guard Verdampfer (P1, Befund 11.12.2026): Unterhalb
+            # der Restart-Temperatur (9 C) gar nicht erst starten. Der
+            # harte Schutz (6 C, safety_logic.check_verdampfer_schutz)
+            # bleibt unveraendert - aber ein Start bei 7-8 C endet im
+            # Dezember erfahrungsgemaess nach wenigen Minuten mit
+            # verdampfer_zu_kalt (11 Abbrueche, u. a. 124-min-CalcStart).
+            # Ausgenommen: Sensor-Notbetrieb - dort ist der Notfallschutz
+            # die einzige Heizmöglichkeit und der Verdampfer-Schutz bleibt
+            # die harte Grenze im Lauf.
+            _verd_blockiert = bool(getattr(state, "verdampfer_blocked", False))
+            _im_notbetrieb = notbetrieb.sensor_notbetrieb_aktiv(state)
+            if not _verd_blockiert and not _im_notbetrieb:
+                _verd_limit, _verd_restart = verdampfer_grenzen(state)
+                _t_verd = getattr(getattr(state, "sensors", None), "t_verd", None)
+                if isinstance(_t_verd, (int, float)) and not isinstance(_t_verd, bool):
+                    if float(_t_verd) < float(_verd_restart):
+                        state.control._pending_start_rule = None
+                        state.control._pending_start_source = None
+                        _merke_start_sperre(
+                            state,
+                            f"Verdampfer zu kalt fuer Start ({float(_t_verd):.1f}C < {float(_verd_restart):.1f}C Restart) - kein Start",
+                            _start_gewuenscht,
+                        )
+                        try:
+                            state.verdampfer_vorstart_blockaden = (
+                                int(getattr(state, "verdampfer_vorstart_blockaden", 0) or 0) + 1
+                            )
+                        except (TypeError, ValueError):
+                            state.verdampfer_vorstart_blockaden = 1
+                        return False
             if await set_kompressor_status_func(state, True, t_boiler_oben=t_oben):
                 state.control._pending_start_rule = None
                 state.control._pending_start_source = None

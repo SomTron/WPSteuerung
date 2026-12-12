@@ -281,6 +281,11 @@ class State:
 
         # --- Safety & Error Handling ---
         self.verdampfer_blocked: bool = False
+        # Verdampfer-KPIs (P1, Befund 11.12.2026): Laufzeit-Abbrueche
+        # und Vorstart-Blockaden getrennt zaehlen. Die bisherige
+        # verdampfer_shutdowns-Liste ist ein 1-Stunden-Fenster.
+        self.verdampfer_abbrueche_laufzeit: int = 0
+        self.verdampfer_vorstart_blockaden: int = 0
         self.last_sensor_error_time: Optional[datetime] = None
         self._last_sensor_error_log: Optional[datetime] = None
         self.last_pressure_error_time: Optional[datetime] = None
