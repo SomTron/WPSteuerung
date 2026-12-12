@@ -134,7 +134,16 @@
         // 1.10.56: Heizraten-Trend in der Lernkarte (letzte N zaehlfaehige
         // Zyklen vs. vorherige N/Basis, Pfeil + %) - macht eine
         // Verschlechterung sichtbar, die der EWMA verschleiert.
-        const APP_VERSION = '1.10.56';
+        // 1.10.57 (12/2026): Statische Fehlerkarten (error-panel,
+        // card-last-error, card-error-history) ueberleben jetzt das
+        // renderApp-innerHTML (wurden vorher beim ersten Render samt
+        // Listener geloescht); doppelter Entscheidungsgrund im
+        // Erst-Render entfernt; Null-Guards in updateConnectionStatus;
+        // "&rarr;" in textContent durch echtes Pfeilzeichen ersetzt;
+        // doppelte className-Zuweisungen entfernt; tote Funktionen
+        // addToHistory/updateChartSollwert entfernt; Card-Icon-Farben
+        // (blue/green/...) im CSS definiert.
+        const APP_VERSION = '1.10.57';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -329,7 +338,18 @@
                 return false;
             }
             if (html === lastAppHtml) return true;
+            // Statische Karten aus index.html (Fehlerpanel + Fehlerkarten)
+            // bewahren: renderApp ersetzt #app komplett per innerHTML -
+            // ohne diesen Schritt waeren #error-panel, #card-last-error und
+            // #card-error-history samt aller Listener nach dem ersten
+            // Render verloren (die Elemente existierten dann nie wieder).
+            const bewahren = ['error-panel', 'card-last-error',
+                'card-error-history']
+                .map(function (id) { return document.getElementById(id); })
+                .filter(Boolean);
+            bewahren.forEach(function (knoten) { knoten.remove(); });
             el.innerHTML = html;
+            bewahren.forEach(function (knoten) { el.appendChild(knoten); });
             lastAppHtml = html;
             return true;
         }
@@ -368,7 +388,6 @@
         let hiddenSince = null;
         let chart = null;
         let temperatureHistory = { timestamps: [], oben: [], mittig: [], unten: [], verdampfer: [], sollwerte: [] };
-        const MAX_DATA_POINTS = 120;
         let currentHistoryHours = 24;
         let isLoadingHistory = false;
         let historyAbortController = null;
@@ -576,11 +595,9 @@
             liste.textContent = '';
             eintraege.forEach((e) => {
                 const zeile = document.createElement('div');
-                zeile.className = 'info-row';
                 zeile.className = 'info-row u-err-row';
 
                 const zeitEl = document.createElement('span');
-                zeitEl.className = 'info-label';
                 zeitEl.className = 'info-label u-err-time';
                 zeitEl.textContent = formatErrorTime(e.timestamp);
 
@@ -590,7 +607,6 @@
                 badge.textContent = (e.stufe || '').toUpperCase();
 
                 const text = document.createElement('span');
-                text.className = 'info-value';
                 text.className = 'info-value u-err-text';
                 text.textContent = e.message || NO_DATA;
 
@@ -1034,45 +1050,9 @@
             chart.update('none');
         }
 
-                function updateChartSollwert() {
-                    // Sollwerte kommen jetzt direkt aus der CSV - nichts zu tun
-                    // Label wird in updateSollwertLabel() gesetzt
-                }
-
-                function addToHistory(temps) {
-            if (currentHistoryHours > 2) return;  // Nur im Live-Modus
-
-            const now = new Date();
-            const timeStr = now.toLocaleTimeString('de-DE', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit'
-            });
-
-            const sollwert = statusData?.setpoints?.einschaltpunkt ?? null;
-
-            temperatureHistory.timestamps.push(timeStr);
-            temperatureHistory.oben.push(temps.oben);
-            temperatureHistory.mittig.push(temps.mittig);
-            temperatureHistory.unten.push(temps.unten);
-            temperatureHistory.verdampfer.push(temps.verdampfer);
-            temperatureHistory.sollwerte.push(sollwert);
-
-            // Nur die letzten MAX_DATA_POINTS behalten
-            if (temperatureHistory.timestamps.length > MAX_DATA_POINTS) {
-                temperatureHistory.timestamps.shift();
-                temperatureHistory.oben.shift();
-                temperatureHistory.mittig.shift();
-                temperatureHistory.unten.shift();
-                temperatureHistory.verdampfer.shift();
-                temperatureHistory.sollwerte.shift();
-            }
-
-            if (chart) {
-                updateChart();
-            }
-        }
-
+        // Hinweis: addToHistory/updateChartSollwert (Live-Historie) wurden
+        // 12/2026 entfernt - sie wurden nie aufgerufen; der Chart kommt
+        // ausschliesslich aus loadHistory() (CSV) und updateSollwertLabel().
                 function getBoilerRange() {
                     let min = Infinity, max = -Infinity;
                     const series = [temperatureHistory.oben, temperatureHistory.mittig, temperatureHistory.unten];
@@ -1255,14 +1235,15 @@
         function updateConnectionStatus(connected) {
             const statusEl = document.getElementById('connection-status');
             const dotEl = document.querySelector('.status-dot');
+            if (!statusEl && !dotEl) return;
             if (connected) {
-                statusEl.textContent = healthData && healthData.status !== 'ok'
+                if (statusEl) statusEl.textContent = healthData && healthData.status !== 'ok'
                     ? 'API ok · Steuerung eingeschränkt'
                     : 'Verbunden';
-                dotEl.classList.add('u-dot-ok'); dotEl.classList.remove('u-dot-secondary');
+                if (dotEl) { dotEl.classList.add('u-dot-ok'); dotEl.classList.remove('u-dot-secondary'); }
             } else {
-                statusEl.textContent = 'Verbindung unterbrochen';
-                dotEl.classList.add('u-dot-secondary'); dotEl.classList.remove('u-dot-ok');
+                if (statusEl) statusEl.textContent = 'Verbindung unterbrochen';
+                if (dotEl) { dotEl.classList.add('u-dot-secondary'); dotEl.classList.remove('u-dot-ok'); }
             }
         }
 
@@ -1927,7 +1908,7 @@
                                 ? Number(hr.avg) : 3.0;
                             const nutzen = Math.round((Number(drop) * 0.5 / Math.max(rate, 0.1)) * 10) / 10;
                             const rateStr = rate.toFixed(1).replace('.', ',');
-                            lzEl.textContent = ts + ' Uhr &rarr; Abfall ' + drop + 'K (gew.), CalcStart-Einsparung ~' + nutzen + 'h (bei ' + rateStr + ' C/h)';
+                            lzEl.textContent = ts + ' Uhr \u2192 Abfall ' + drop + 'K (gew.), CalcStart-Einsparung ~' + nutzen + 'h (bei ' + rateStr + ' C/h)';
                             lzEl.title = 'Temp-Verlauf: unten ' + (ev.drop_unten_k ?? '?') + 'K, mitte ' + (ev.drop_mitte_k ?? '?') + 'K, oben ' + (ev.drop_oben_k ?? '?') + 'K';
                         } else if (lzEl) {
                             lzEl.textContent = 'keine erkannte Zapfung';
@@ -2412,8 +2393,7 @@
                         decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
                             '<div>Status: <span class="' + statusClass + '">' + statusText + '</span></div>' +
                             '<div>Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') + '</div>' +
-                              '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div>' +
-                            '<div class="u-mt4">' + escapeHtml(erg.grund || '') + '</div></div>';
+                            '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div></div>';
                     }
                 }
 

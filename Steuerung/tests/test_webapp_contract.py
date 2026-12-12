@@ -20,6 +20,62 @@ def test_forecast_einheiten_werden_korrekt_angezeigt():
     assert "W/m²" in html
 
 
+def _webapp_text():
+    return ((WEBAPP / "index.html").read_text(encoding="utf-8")
+            + (WEBAPP / "app.js").read_text(encoding="utf-8")
+            + (WEBAPP / "app.css").read_text(encoding="utf-8")
+            + (WEBAPP / "service-worker.js").read_text(encoding="utf-8"))
+
+
+def test_statische_fehlerkarten_ueberleben_renderapp():
+    """renderApp ersetzt #app per innerHTML - die statischen Karten aus
+    index.html (error-panel, card-last-error, card-error-history) muessen
+    vorher herausgeloest und danach wieder eingehängt werden, sonst sind
+    sie samt Listener nach dem ersten Render fuer immer weg (die
+    Fehlerleiste/-historie bliebe leer, der Button tot)."""
+    text = _webapp_text()
+    assert "bewahren" in text
+    for karte in ("'error-panel'", "'card-last-error'", "'card-error-history'"):
+        assert karte in text, f"{karte} wird nicht bewahrt"
+    assert "knoten.remove()" in text
+    assert "el.appendChild(knoten)" in text
+
+
+def test_kein_html_entity_in_textcontentLetzteZapfung():
+    """&rarr; in textContent wird WOERTLICH angezeigt (kein HTML-Parsing) -
+    sichtbar als '&rarr;' in der Lernkarte ('Letzte Zapfung'). Echte
+    Pfeile gehoeren als Unicode-Zeichen (\\u2192) in textContent."""
+    text = _webapp_text()
+    schnitt = text.split("lzEl.textContent")[1].split("lzEl.title")[0]
+    assert "&rarr;" not in schnitt
+
+
+def test_card_icon_farben_definiert():
+    """Die Templates setzen card-icon blue/green/orange/purple/red/yellow -
+    ohne CSS-Regeln faellt jedes Icon auf die blaue Standardfarbe zurueck."""
+    text = _webapp_text()
+    for farbe in ("blue", "green", "orange", "purple", "red", "yellow"):
+        assert f".card-icon.{farbe}" in text, f".card-icon.{farbe} fehlt im CSS"
+
+
+def test_keine_doppelten_entscheidungsgrunde_im_erstrender():
+    """Beim Erst-Render (renderApp) stand erg.grund zweimal in der
+    Entscheidungsbox (rule-grund + u-mt4-Div) - der Live-Pfad
+    (updateValues) zeigt ihn einmal. Kein Duplikat mehr."""
+    text = _webapp_text()
+    assert text.count("escapeHtml(erg.grund") == 2, (
+        "erwartet: genau 2 Stellen (renderApp + updateValues)")
+
+
+def test_service_worker_schliesst_errors_aus():
+    """Die Fehlerhistorie (/errors) muss live vom Server kommen - der
+    Service Worker darf sie nicht aus dem Cache bedienen (sonst zeigt
+    die App veraltete/fehlende Fehler und der 'Letzter Fehler'-Kasten
+    bleibt leer)."""
+    text = _webapp_text()
+    assert "url.pathname === '/errors'" in text
+
+
 def test_control_api_fehler_werden_nicht_als_erfolg_verschluckt():
     html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
     assert "if (!response.ok)" in html

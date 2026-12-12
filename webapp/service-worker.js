@@ -36,7 +36,9 @@
 // neu laden, sonst laeuft die alte Fassung mit style-Attributen weiter.
 // v34 (12.12.2026): Heizraten-Trend in der Lernkarte (1.10.56) - Huelle neu
 // laden, sonst fehlt der Trend hinter den Saison-Raten.
-const CACHE_NAME = 'wp-webapp-shell-v34';
+// v35 (12.12.2026): /errors vom Cache ausgeschlossen (live); statische
+// Fehlerkarten ueberleben das renderApp (1.10.57) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v35';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.
@@ -97,6 +99,7 @@ self.addEventListener('fetch', event => {
     if (url.pathname === '/status' || url.pathname === '/health' ||
         url.pathname.startsWith('/history') || url.pathname === '/control' ||
         url.pathname === '/command' || url.pathname === '/config' ||
+        url.pathname === '/errors' ||
         url.pathname.startsWith('/analysis/') || url.pathname.startsWith('/debug/')) return;
 
     if (url.pathname === '/' || url.pathname.endsWith('.html') ||

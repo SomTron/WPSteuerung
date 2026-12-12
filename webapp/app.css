@@ -223,6 +223,16 @@
             background: linear-gradient(135deg, var(--accent-primary), #0099ff);
         }
 
+        /* Farbvarianten der Karten-Icons (blue/green/orange/purple/red/
+           yellow werden in den Templates gesetzt). Ohne diese Regeln
+           faellt jedes Icon auf den blauen Standard zurueck. */
+        .card-icon.blue { background: linear-gradient(135deg, #4dabf7, #1971c2); }
+        .card-icon.green { background: linear-gradient(135deg, #51cf66, #2b8a3e); }
+        .card-icon.orange { background: linear-gradient(135deg, #ffa94d, #e8590c); }
+        .card-icon.purple { background: linear-gradient(135deg, #b197fc, #7048e8); }
+        .card-icon.red { background: linear-gradient(135deg, #ff8787, #c92a2a); }
+        .card-icon.yellow { background: linear-gradient(135deg, #ffd43b, #f08c00); }
+
         .card-title {
             font-size: 1.2rem;
             font-weight: 600;
