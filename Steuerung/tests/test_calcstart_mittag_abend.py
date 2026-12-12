@@ -68,9 +68,11 @@ def test_mittag_rechnet_gegen_die_mittagszeit():
 
 
 def test_abend_rechnet_gegen_die_abendzeit():
+    assert CALC.target_uhr == 18, "Abend-Zielzeit gemaess Nutzerentscheid 18:00"
+    assert [et for et in CALC.etappen if et.name == "Abend"][0].ziel_uhr == 18.0
     e = _calc("CalcStart-Abend", CALC.target_uhr)
-    assert e.regel_dict["target_hour"] == 17.0, e.grund
-    assert "17:00" in e.grund, e.grund
+    assert e.regel_dict["target_hour"] == 18.0, e.grund
+    assert "18:00" in e.grund, e.grund
 
 
 def test_die_beiden_regeln_tragen_nicht_mehr_denselben_text():
@@ -99,10 +101,12 @@ def test_gelernte_abendzeit_gilt_nicht_fuer_den_mittag():
 
 
 def test_gelernte_abendzeit_korrigiert_den_abend():
-    """Befund 04.10.2026 bleibt gueltig: der Abend folgt der gelernten Zeit."""
+    """Die Abend-Etappe hat eine eigene konfigurierte Zielzeit (18:00,
+    Nutzerentscheid 12.12.2026) - sie gewinnt gegen die gelernte Zeit."""
     e = _calc("CalcStart-Abend", CALC.target_uhr, gelernt=18.5)
-    assert e.regel_dict["target_hour"] == 18.5, e.grund
-    assert "18:30" in e.grund, e.grund
+    assert e.regel_dict["target_hour"] == 18.0, e.grund
+    assert "18:00" in e.grund, e.grund
+    assert "18:30" not in e.grund, e.grund
 
 
 def test_ohne_etappenfilter_bleibt_der_plan_vollstaendig():

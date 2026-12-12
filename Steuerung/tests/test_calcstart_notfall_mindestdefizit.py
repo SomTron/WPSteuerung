@@ -35,15 +35,21 @@ CALC = _CFG.calculated_start
 for _et in CALC.etappen:
     object.__setattr__(_et, "nutzbares_volumen_l", None)
 
-# Gelernte Abend-Zielzeit 18:37; der Aufruf erfolgt um 18:37.
+# Die Abend-Etappe traegt ihre eigene konfigurierte Zielzeit 18:00
+# (Nutzerentscheid 12.12.2026) - sie schlaegt die gelernte Zeit. Der
+# Aufruf erfolgt kurz vor 18:00, sodass der Notfall-Zweig (buffer<0)
+# erreicht wird, ohne schon in "Nach Zielzeit" zu landen.
 ZIEL = 18.62
+AUFRUF_H, AUFRUF_M = 17, 50
 QUELLE = {"feedin_watt": 0.0, "pv_acpower": 0.0, "battery_power": -810.0, "soc": 97.0}
 
 
 def test_kein_notfall_bei_warmem_speicher():
     temps = {"unten": 41.56, "mittig": 48.0, "oben": 48.44}
     e = pc.evaluate_calculated_start(
-        CALC, temps, 18, 37, learned_target_hour=ZIEL, **QUELLE
+        CALC, temps, AUFRUF_H, AUFRUF_M, learned_target_hour=ZIEL, **QUELLE,
+        name_override="CalcStart-Abend", target_uhr_override=18,
+        etappen_filter=["abend"],
     )
     assert e.einschalten is not True, e.grund
     assert "kein Notfall-Start" in e.grund
@@ -53,7 +59,9 @@ def test_notfall_bleibt_bei_echtem_defizit():
     """Deutlich kaltes Wasser unten -> Zapfgarantie bleibt wirksam."""
     temps = {"unten": 30.0, "mittig": 48.0, "oben": 48.0}
     e = pc.evaluate_calculated_start(
-        CALC, temps, 18, 37, learned_target_hour=ZIEL, **QUELLE
+        CALC, temps, AUFRUF_H, AUFRUF_M, learned_target_hour=ZIEL, **QUELLE,
+        name_override="CalcStart-Abend", target_uhr_override=18,
+        etappen_filter=["abend"],
     )
     assert e.einschalten is True, e.grund
     assert "Notfall" in e.grund

@@ -137,7 +137,7 @@
     "prioritaet": 82,
     "aktiv": true,
     "solltemperatur_c": 42,
-    "target_uhr": 17,
+    "target_uhr": 18,
     "heizrate_unten_c_h": 3.0,
     "heizrate_gesamt_c_h": 2.0,
     "tmax_c": 48,
@@ -160,6 +160,7 @@
       },
       {
         "name": "Abend",
+        "ziel_uhr": 18.0,
         "solltemperatur_c": 42.0,
         "temperaturfuehler": "unten",
         "nutzbares_volumen_l": 120.0,

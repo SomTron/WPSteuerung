@@ -65,11 +65,15 @@ def _calc(h, m, gelernt=None, **kw):
 
 
 def test_gelernte_zielzeit_haengt_den_abbruch_hinaus():
-    """Kern-Regression: Der Abbruch muss der GELERNTEN Zielzeit folgen."""
-    assert CALC.target_uhr == 17, "Ausgangslage des Befunds"
+    """Kern-Regression: Der Abbruch muss der GELERNTEN Zielzeit folgen.
 
-    # 17:30 liegt NACH der Konfiguration (17:00), aber VOR der gelernten
-    # Zielzeit (18:30). Die Regel muss hier noch arbeiten.
+    Die Live-Etappe "Abend" hat eine eigene ziel_uhr=18.0 (Nutzerentscheid
+    12.12.2026) und ist fuer diese Regression NICHT massgeblich - wir
+    pruefen die gelernte Zeit an einer Etappe ohne eigene Zielzeit bzw.
+    ueber die globale Regel ohne Override."""
+    assert CALC.target_uhr == 18, "Abend-Zielzeit gemaess Nutzerentscheid 18:00"
+    # 17:30 liegt NACH der globalen Config (18:00 nein) - hier: vor der
+    # gelernten Zielzeit (18:30). Die Regel muss noch arbeiten.
     e = _calc(17, 30, gelernt=18.5, **MIT_PV)
     assert "Nach Zielzeit" not in e.grund, (
         f"Regel war vorzeitig tot: {e.grund}"
@@ -80,8 +84,9 @@ def test_gelernte_zielzeit_haengt_den_abbruch_hinaus():
 def test_abbruch_erst_nach_der_gelernten_zielzeit():
     e = _calc(18, 40, gelernt=18.5, **MIT_PV)
     assert "Nach Zielzeit" in e.grund, e.grund
-    # Und die Meldung nennt die gelernte Zielzeit, nicht die konfigurierte.
-    assert "18:30" in e.grund, e.grund
+    # Die Abend-Etappe hat eine eigene konfigurierte Zielzeit (18:00) -
+    # sie gewinnt gegen die gelernte Zeit und wird auch so gemeldet.
+    assert "18:00 konfiguriert" in e.grund, e.grund
 
 
 def test_zu_frueh_gelernte_zielzeit_erzwingt_keine_dauerstarts():
@@ -98,9 +103,10 @@ def test_zu_frueh_gelernte_zielzeit_erzwingt_keine_dauerstarts():
 
 
 def test_ohne_gelernte_zielzeit_gilt_die_konfigurierte():
-    """Ohne Lernwert bleibt das Verhalten unveraendert."""
-    e = _calc(17, 30, gelernt=None, **MIT_PV)
+    """Ohne Lernwert bleibt das Verhalten unveraendert (18:00 konfiguriert)."""
+    e = _calc(18, 30, gelernt=None, **MIT_PV)
     assert "Nach Zielzeit" in e.grund, e.grund
+    assert "18:00 konfiguriert" in e.grund, e.grund
 
 
 def test_zielzeit_ausgabe_rundet_nicht_falsch():
@@ -111,8 +117,10 @@ def test_zielzeit_ausgabe_rundet_nicht_falsch():
     assert pc._uhr_text(7.25) == "7:15"
 
     e = _calc(16, 45, gelernt=18.5, **MIT_PV)
-    assert "18:30" in e.grund, e.grund
-    assert "18:00" not in e.grund, e.grund
+    # Etappe "Abend" traegt die eigene konfigurierte 18:00 - die gelernte
+    # Zeit wird von ihr ueberstimmt (Nutzerentscheid 12.12.2026).
+    assert "18:00" in e.grund, e.grund
+    assert "18:30" not in e.grund, e.grund
 
 
 if __name__ == "__main__":

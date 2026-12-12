@@ -250,18 +250,43 @@ def evaluate_calculated_start(
             nutztemp_c=boiler_nutztemp_c,
         )
         if etappen_ziel is not None:
-            # Die Abend-Etappe hat kein eigenes ziel_uhr und erbt den
-            # Default von oben (bereits gekappt). Eine explizit
-            # konfigurierte Etappen-Zielzeit hinter der Sperre wird
-            # hier ebenfalls auf den Sperrenbeginn gekappt.
+            # Hat die gefilterte Etappe eine EIGENE ziel_uhr (Live-Config:
+            # Abend = 18.0), ist DIESE die wirksame Zielzeit - nicht die
+            # gelernte Abend-Zapfzeit. Entscheidung 12.12.2026: Abend fest
+            # auf 18:00. Ohne eigene Etappen-Zielzeit bleibt die oben
+            # bestimmte (gelernte bzw. globale) Zeit maßgeblich; ihr Wert
+            # steht dann bereits in `ziel_uhr`, und `etappen_ziel` ist ihr
+            # Verweis aus dem Plan - die Quelle bleibt unverändert.
+            _etappen_eigene_ziel = None
+            if etappen_filter:
+                for _et in getattr(calc_cfg, "etappen", []) or []:
+                    if (str(getattr(_et, "name", "")).strip().lower()
+                            == str(etappen_filter[0]).lower()
+                            and getattr(_et, "ziel_uhr", None) is not None):
+                        _etappen_eigene_ziel = float(_et.ziel_uhr)
+                        break
+            else:
+                # Kein Filter: Der Plan hat die dringendste Etappe gewaehlt;
+                # hat SIE eine eigene Zielzeit, gilt diese (18:00 Abend).
+                _dring_name = next(
+                    (str(e.get("name", "")).strip().lower()
+                     for e in etappen_plan if e.get("dringendste")),
+                    None,
+                )
+                if _dring_name:
+                    for _et in getattr(calc_cfg, "etappen", []) or []:
+                        if (str(getattr(_et, "name", "")).strip().lower() == _dring_name
+                                and getattr(_et, "ziel_uhr", None) is not None):
+                            _etappen_eigene_ziel = float(_et.ziel_uhr)
+                            break
+            if _etappen_eigene_ziel is not None:
+                _ziel_roh = _etappen_eigene_ziel
+                ziel_uhr_quelle = "konfiguriert"
+            else:
+                _ziel_roh = float(etappen_ziel)
             ziel_uhr = calcstart_wirksame_zielzeit(
-                float(etappen_ziel), nachtsperre_start, nachtsperre_ende
+                _ziel_roh, nachtsperre_start, nachtsperre_ende
             )
-            # Etappen-Zielzeiten sind Konfiguration (CalcEtappeConfig.
-            # ziel_uhr bzw. der geerbte Default) - auch dann, wenn sie
-            # die oben gewaehlte gelernte Abendzeit ersetzt. Nur ohne
-            # Etappenziel bleibt die oben bestimmte Quelle maßgeblich.
-            ziel_uhr_quelle = "konfiguriert"
             etappen_hours = etappen_std
             if etappen_soll is not None:
                 calc_cfg = calc_cfg.model_copy(
