@@ -94,6 +94,49 @@ class TestNachZielzeitFallback:
         assert "begrenzter Fallback" in r.grund, r.grund
         assert (r.regel_dict or {}).get("nach_zielzeit_fallback") is True
 
+    def test_nach_zielzeit_meldung_nennt_quelle(self):
+        """Live-Befund 12.12.2026: CalcStart-Mittag meldete faelschlich
+        "12:00 gelernt". Die 12:00 ist die konfigurierte Etappen-Zielzeit;
+        die gelernte Abend-Zapfzeit gilt nur fuer CalcStart-Abend."""
+        cfg = _cfg(netz_fallback_erlaubt=True)
+        # Kleines Defizit (kein Fallback) -> der "Nach Zielzeit"-Grundtext
+        # mit Zielzeit-Quelle ist der gepruefte Pfad.
+        mittag = evaluate_calculated_start(
+            cfg, {"unten": 34.5, "mittig": 34.0, "oben": 35.0}, 13, 54,
+            learned_target_hour=19.87,
+            name_override="CalcStart-Mittag", target_uhr_override=12,
+            feedin_watt=4000.0, pv_acpower=5000.0)
+        assert "12:00 konfiguriert" in mittag.grund, mittag.grund
+        assert "gelernt" not in mittag.grund, mittag.grund
+
+        abend = evaluate_calculated_start(
+            cfg, {"unten": 34.5, "mittig": 34.0, "oben": 35.0}, 18, 40,
+            learned_target_hour=18.5,
+            name_override="CalcStart-Abend", target_uhr_override=17,
+            feedin_watt=4000.0, pv_acpower=5000.0)
+        assert "18:30 gelernt" in abend.grund, abend.grund
+
+    def test_laufender_fallback_haelt_an_8k_kante(self):
+        """Hysterese: 7,9 K Defizit beendet einen bereits laufenden
+        Fallback nicht mehr; ein frischer Start bleibt dagegen blockiert."""
+        cfg = _cfg(netz_fallback_erlaubt=True)
+        # Soll 42 C, unten 34,5 C -> 7,5 K Defizit (< 8 K, aber > 1 K Mindestdefizit)
+        temps = {"unten": 34.5, "mittig": 34.0, "oben": 35.0}
+        frisch = evaluate_calculated_start(
+            cfg, temps, 13, 54, learned_target_hour=19.87,
+            name_override="CalcStart-Mittag", target_uhr_override=12,
+            feedin_watt=4000.0, pv_acpower=5000.0,
+            kompressor_ein=False, lauf_start_regel=None)
+        assert frisch.einschalten is not True, frisch.grund
+
+        laufend = evaluate_calculated_start(
+            cfg, temps, 13, 54, learned_target_hour=19.87,
+            name_override="CalcStart-Mittag", target_uhr_override=12,
+            feedin_watt=4000.0, pv_acpower=5000.0,
+            kompressor_ein=True, lauf_start_regel="CalcStart-Mittag")
+        assert laufend.einschalten is True, laufend.grund
+        assert "begrenzter Fallback" in laufend.grund, laufend.grund
+
     def test_kleines_defizit_startet_nicht(self):
         cfg = _cfg(netz_fallback_erlaubt=True)
         r = _start(cfg, {"unten": 40.0, "mittig": 40.0, "oben": 46.0},

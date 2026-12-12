@@ -603,6 +603,10 @@ def _bewerte_alle_regeln(ctx: RuleContext):
             # 300 l / 40 C in der Etappen-Simulation.
             boiler_volumen_l=boiler_volumen_l,
             boiler_nutztemp_c=boiler_nutztemp_c,
+            # Nach-Zielzeit-Hysterese (12.12.2026): laufender Zyklus dieser
+            # Regel duerfte sonst an der 8-K-Kante mitten im Defizit enden.
+            kompressor_ein=kompressor_ein,
+            lauf_start_regel=lauf_start_regel,
         )
         ergebnisse.append(ergebnis)
 

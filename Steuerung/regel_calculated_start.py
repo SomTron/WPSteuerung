@@ -65,6 +65,10 @@ def evaluate_calculated_start(
     # statt hart 300 l / 40 C in der Etappen-Simulation. None = Defaults.
     boiler_volumen_l: Optional[float] = None,
     boiler_nutztemp_c: Optional[float] = None,
+    # Laufzustand fuer die Nach-Zielzeit-Hysterese (12.12.2026): Kompressor
+    # laeuft bereits und wurde von genau dieser Regel gestartet.
+    kompressor_ein: bool = False,
+    lauf_start_regel: Optional[str] = None,
 ) -> RegelErgebnis:
     """
     Berechnete-Startzeit-Regel: Schaltet rechtzeitig vor der Zielzeit ein.
@@ -180,16 +184,25 @@ def evaluate_calculated_start(
     # (`target_uhr_override`), ist seine Zielzeit die Grundlage. Die
     # gelernte Zapfzeit korrigiert nur die Abend-Regel - dort liegt die
     # gelernte Zapfung (Befund 04.10.2026).
+    # Quelle der wirksamen Zielzeit fuer Diagnose/Meldung festhalten.
+    # BUGFIX 12.12.2026 (Log 13:54): CalcStart-Mittag meldete
+    # "12:00 gelernt, konfiguriert 12:00", obwohl die 12:00 die
+    # konfigurierte Etappen-Zielzeit ist und die gelernte Abend-Zapfzeit
+    # fuer den Mittag bewusst NICHT gilt. Die Quelle wird deshalb hier
+    # einmal bestimmt - dieselbe Entscheidung wie fuer `ziel_uhr`.
     if target_uhr_override is not None:
         ziel_uhr = float(_target_uhr)
+        ziel_uhr_quelle = "konfiguriert"
         if learned_target_hour is not None and _name.endswith("-Abend"):
             ziel_uhr = float(learned_target_hour)
+            ziel_uhr_quelle = "gelernt"
     else:
-        ziel_uhr = (
-            learned_target_hour
-            if learned_target_hour is not None
-            else float(calc_cfg.target_uhr)
-        )
+        if learned_target_hour is not None:
+            ziel_uhr = learned_target_hour
+            ziel_uhr_quelle = "gelernt"
+        else:
+            ziel_uhr = float(calc_cfg.target_uhr)
+            ziel_uhr_quelle = "konfiguriert"
 
     # Befund 11.12.2026: Eine (gelernte) Zielzeit hinter dem
     # Nachtsperren-Beginn macht die Vorheiz-Rechnung falsch - die
@@ -244,6 +257,11 @@ def evaluate_calculated_start(
             ziel_uhr = calcstart_wirksame_zielzeit(
                 float(etappen_ziel), nachtsperre_start, nachtsperre_ende
             )
+            # Etappen-Zielzeiten sind Konfiguration (CalcEtappeConfig.
+            # ziel_uhr bzw. der geerbte Default) - auch dann, wenn sie
+            # die oben gewaehlte gelernte Abendzeit ersetzt. Nur ohne
+            # Etappenziel bleibt die oben bestimmte Quelle maßgeblich.
+            ziel_uhr_quelle = "konfiguriert"
             etappen_hours = etappen_std
             if etappen_soll is not None:
                 calc_cfg = calc_cfg.model_copy(
@@ -299,6 +317,23 @@ def evaluate_calculated_start(
         _sehr_deutlich = (
             defizit_unten >= aktiv_defizit or temp_unten < _notfall_grenze
         )
+        # Hysterese fuer einen laufenden Fallback (Live-Befund 12.12.2026,
+        # 13:43 -> 13:54): Bei 9,1 K startete der Fallback, bei 7,9 K und
+        # unten 32,1 C endete er sofort wieder - eine 0,1-K-Kante, obwohl
+        # noch ein erhebliches Restdefizit bestand. Ein NEUER Start bleibt
+        # strikt an >= aktiv_defizit / Notfall-Grenze gebunden; laeuft der
+        # Fallback bereits (Kompressor an, diese Regel ist die Lauf-Regel),
+        # endet er erst bei Restdefizit <= mindestdef (Live-Config 1 K)
+        # bzw. sobald keine Quelle mehr freigegeben ist. So bleibt die
+        # 8-K-Schwelle gegen Dauerstarts bestehen, ohne einen begonnenen
+        # Ausgleich mitten im Defizit abzuwuergen.
+        _lauf_regel = str(lauf_start_regel or "")
+        _fallback_laeuft = bool(
+            kompressor_ein
+            and _lauf_regel == _name
+        )
+        if _fallback_laeuft and mindestdef > 0.0:
+            _sehr_deutlich = defizit_unten > mindestdef
         if _sehr_deutlich and (_quelle_ok or _netzfallback_ok):
             _quelle_label = _quelle_grund if _quelle_ok else "Netzfallback"
             result.einschalten = True
@@ -327,11 +362,14 @@ def evaluate_calculated_start(
                 f"(Defizit < {aktiv_defizit:.1f}K oder keine freigegebene Quelle); "
                 f"Abweichungs-Regel ist in der Config ggf. deaktiviert"
             )
+        _ziel_txt = (
+            f"{_uhr_text(ziel_uhr)} gelernt"
+            if ziel_uhr_quelle == "gelernt"
+            else f"{_uhr_text(ziel_uhr)} konfiguriert"
+        )
         result.grund = (
             f"CalcStart: Nach Zielzeit ({now_hour}:{now_minute:02d} > "
-            f"{_uhr_text(ziel_uhr)} gelernt"
-            + (f", konfiguriert {_target_uhr}:00" if learned_target_hour is not None else "")
-            + ")"
+            f"{_ziel_txt})"
             + hinweis
         )
         # #5: Auch nach der Zielzeit ein (kompaktes) Regel-Dict liefern, damit
