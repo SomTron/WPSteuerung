@@ -1591,24 +1591,38 @@ def debug_zapfvorhaltung(
 
         # Speichervolumen, Sollwert und Kaltwassertemperatur fuer die
         # Vorhaltungs-Rechnung (Konsistenz zur Regelung in pcl_pv).
+        # BUGFIX 12.12.2026 (Log 13:02): Hier stand ein FRISCHER
+        # WPSteuerungConfigManager je Aufruf. Dessen _last_mtime startet
+        # auf None -> die Datei gilt immer als "geaendert" -> load_config()
+        # loggte INFO "JSON-Config ... geladen". Die WebApp pollt diesen
+        # Endpunkt alle ~5 s: im Betriebslog stand dieselbe Zeile zweimal
+        # je Tick (zwei Manager) und verdrängte die echten Meldungen aus
+        # den 14-Tage-Logfenster - plus nutzloses Datei-Lesen alle 5 s.
+        # Die Live-Config liegt bereits im State (priority_config, vom
+        # 60-s-Check in state.update_config aktuell gehalten) - sie ist
+        # dieselbe Quelle wie die Regelung rechnet. Der Manager bleibt
+        # nur Fallback fuer States ohne priority_config (Tests/Simulation).
         vol_l = float(getattr(cfg, "speicher_volumen_l", 0.0) or 0.0)
         soll_c = 42.0
         kalt_c = float(getattr(cfg, "kaltwasser_c", 10.0) or 10.0)
+        fach_cfg = getattr(_control_state(), "priority_config", None)
         try:
             from priority_control import _speichervolumen_l
-            from json_config import WPSteuerungConfigManager
-            mgr = WPSteuerungConfigManager()
-            mgr.load_config()
+            if fach_cfg is None:
+                from json_config import WPSteuerungConfigManager
+                mgr = WPSteuerungConfigManager()
+                mgr.load_config()
+                fach_cfg = mgr.config
             soll_c = float(
-                getattr(mgr.config.abweichung, "solltemperatur_c", 42.0))
+                getattr(fach_cfg.abweichung, "solltemperatur_c", 42.0))
             # Das Volumen aus der Fachkonfiguration ist massgeblich.
-            fach_vol = _speichervolumen_l(mgr.config)
+            fach_vol = _speichervolumen_l(fach_cfg)
             if fach_vol:
                 vol_l = fach_vol
             # Kaltwasser aus EINER Quelle (boiler_modell) wie in pcl_pv -
             # sonst zeigt die Diagnose bei geaenderter Config einen anderen
             # (falschen) Vorhaltungs-Wert als die Regelung rechnet.
-            _bm = getattr(mgr.config, "boiler_modell", None)
+            _bm = getattr(fach_cfg, "boiler_modell", None)
             _kw = getattr(_bm, "kaltwasser_c", None)
             if isinstance(_kw, (int, float)) and not isinstance(_kw, bool):
                 kalt_c = float(_kw)
@@ -1657,12 +1671,16 @@ def debug_zapfvorhaltung(
         grenze = DEFAULT_BOILER_MAX_C
         grenze_Quelle = "default"
         try:
-            from json_config import WPSteuerungConfigManager
-            mgr = WPSteuerungConfigManager()
-            mgr.load_config()
-            grenze = float(
-                getattr(mgr.config.sicherheit, "max_temp_c", DEFAULT_BOILER_MAX_C))
-            grenze_Quelle = "config"
+            # Dieselbe Live-Config wie oben (kein zweiter Manager - der
+            # war die zweite "JSON-Config geladen"-Zeile je Poll, s.o.).
+            # fach_cfg ist oben gesetzt (Live-Config oder Fallback-Manager);
+            # fehlt sie (Fallback oben ist gescheitert), gilt der Default.
+            if fach_cfg is not None:
+                grenze = float(
+                    getattr(fach_cfg.sicherheit, "max_temp_c", DEFAULT_BOILER_MAX_C))
+                grenze_Quelle = "config"
+            else:
+                raise RuntimeError("keine Fach-Config verfuegbar")
         except Exception:
             logging.warning(
                 "Zapfvorhaltung: Boiler-Obergrenze konnte nicht aus der Config "

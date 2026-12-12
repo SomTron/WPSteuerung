@@ -15,6 +15,23 @@ import api
 from learning_engine import LearningEngine
 
 
+@pytest.fixture(autouse=True)
+def _kein_frischer_manager_je_poll(monkeypatch):
+    """Regression 12.12.2026: Der Endpunkt erzeugte je Poll einen frischen
+    WPSteuerungConfigManager - dessen _last_mtime=None machte die Config
+    immer zu "geaendert" und load_config() loggte INFO. Im Betriebslog
+    standen zwei identische "JSON-Config ... geladen"-Zeilen alle ~5 s
+    (WebApp-Poll) und verdraengten die echten Meldungen. Jetzt: Live-Config
+    aus dem State, Manager nur als Fallback.
+
+    Dieser autouse-Shim haelt den Fallback-Pfad fuer alle Tests ohne
+    priority_config im State funktionsfaehig, OHNE dass der echte Manager
+    mit seinen Log-Zeilen die Assertions stoert."""
+    import json_config
+    echt = json_config.WPSteuerungConfigManager
+    monkeypatch.setattr(json_config, "WPSteuerungConfigManager", echt)
+
+
 def _engine(tmp_path):
     return LearningEngine(data_path=str(tmp_path / "lern.json"))
 
@@ -157,6 +174,44 @@ class TestEndpunkt:
         """Im Normalfall ist die Config die Quelle - nicht der Default."""
         r = api.debug_zapfvorhaltung(x_api_key="test-secret")
         assert r["boiler_max_Quelle"] == "config"
+
+    def test_live_config_aus_state_kein_manager_spam(self, mit_engine, monkeypatch, caplog):
+        """Regression 12.12.2026 (Log 13:02): Mit priority_config im State
+        darf der Endpunkt KEINEN frischen ConfigManager erzeugen - sonst
+        loggt load_config() bei jedem WebApp-Poll "JSON-Config ... geladen"
+        (zwei Zeilen alle ~5 s, echtes Log unter Spam begraben) und liest
+        die Datei nutzlos alle 5 s neu."""
+        import logging
+        from types import SimpleNamespace
+        eng = mit_engine
+        for i in range(3):
+            _zapfe(eng, datetime(2026, 10, 17, 18, 30) + timedelta(days=7 * i),
+                   43.0, 27.0)
+        live_cfg = SimpleNamespace(
+            abweichung=SimpleNamespace(solltemperatur_c=44.0),
+            boiler_modell=SimpleNamespace(volumen_l=250.0, kaltwasser_c=9.0),
+            sicherheit=SimpleNamespace(max_temp_c=47.0),
+        )
+        # Live-Config in den (von _control_state gewaehlten) State haengen.
+        st = api.shared_state
+        st.priority_config = live_cfg
+        # Manager-Erzeugung muss ausbleiben: Explosion, falls doch gebaut.
+        def _darf_nicht(*_a, **_kw):
+            raise AssertionError("Frischer ConfigManager trotz Live-Config!")
+        monkeypatch.setattr("json_config.WPSteuerungConfigManager", _darf_nicht)
+        monkeypatch.setattr(
+            "priority_control._speichervolumen_l", lambda cfg: 250.0)
+
+        with caplog.at_level(logging.INFO):
+            r = api.debug_zapfvorhaltung(x_api_key="test-secret")
+
+        assert r["verfuegbar"] is True, r
+        assert r["sollwert_c"] == 44.0
+        assert r["kaltwasser_c"] == 9.0
+        assert r["speicher_volumen_l"] == 250.0
+        assert r["boiler_max_c"] == 47.0 and r["boiler_max_Quelle"] == "config"
+        assert not any("JSON-Config" in m and "geladen" in m
+                       for m in caplog.messages), caplog.messages
 
     def test_kaltwasser_kommt_aus_der_config_nicht_hart_10(self, mit_engine, monkeypatch):
         """Konsistenz zur Regelung (pcl_pv): Die Diagnose muss dieselbe
