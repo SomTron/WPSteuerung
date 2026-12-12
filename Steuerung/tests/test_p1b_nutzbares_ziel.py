@@ -4,7 +4,7 @@ Live-Fall 04.12. 19:00 Uhr: oben 42,9 C, mitte 17,1 C, unten 16,6 C -
 Fuehler-Ziel "oben erreicht" waere wahr, nutzbar aber nur ~30 l.
 """
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -78,6 +78,84 @@ def test_keine_verletzung_bei_volem_speicher(tmp_path):
         temp_dict={"unten": 44.0, "mittig": 46.0, "oben": 48.0},
     )
     assert len(eng.data.komfort_verletzungen) == 0
+
+
+class TestBlindeZeiten:
+    """Rueckwaerts lernen (12.12.2026): blinde Episoden getrennt zaehlen."""
+
+    def test_sperre_19_uhr_ist_blind_nicht_tag(self, tmp_path):
+        eng = _engine(tmp_path)
+        now = datetime.now().replace(hour=19, minute=30, second=0, microsecond=0)
+        eng._detect_komfort_verletzung(
+            now, t_oben=38.0, nachtsperre_aktiv=True,
+            temp_dict={"unten": 16.6, "mittig": 17.1, "oben": 38.0},
+        )
+        assert len(eng.data.komfort_verletzungen) == 0
+        assert len(eng.data.komfort_blind_episoden) == 1
+        assert eng.data.komfort_blind_episoden[0]["fenster"] == "Abend"
+        assert eng.data.komfort_blind_episoden[0]["art"] == "sperre"
+
+    def test_laufend_mittag_ist_blind_mittag(self, tmp_path):
+        eng = _engine(tmp_path)
+        now = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+        eng._detect_komfort_verletzung(
+            now, t_oben=38.0, nachtsperre_aktiv=False,
+            temp_dict={"unten": 30.0, "mittig": 35.0, "oben": 38.0},
+            kompressor_ein=True,
+        )
+        assert len(eng.data.komfort_verletzungen) == 0
+        assert len(eng.data.komfort_blind_episoden) == 1
+        assert eng.data.komfort_blind_episoden[0]["fenster"] == "Mittag"
+        assert eng.data.komfort_blind_episoden[0]["art"] == "laufend"
+
+    def test_cooldown_eine_episode(self, tmp_path):
+        eng = _engine(tmp_path)
+        base = datetime.now().replace(hour=19, minute=30, second=0, microsecond=0)
+        for m in range(10):
+            eng._detect_komfort_verletzung(
+                base + timedelta(minutes=m), t_oben=38.0,
+                nachtsperre_aktiv=True,
+                temp_dict={"unten": 16.6, "mittig": 17.1, "oben": 38.0},
+            )
+        assert len(eng.data.komfort_blind_episoden) == 1
+
+    def test_bonus_ab_schwelle_und_deckel(self, tmp_path):
+        eng = _engine(tmp_path)
+        jetzt = datetime.now()
+        def ep(fenster, tage=0):
+            return {"ts": (jetzt - timedelta(days=tage)).isoformat(
+                timespec="seconds"), "fenster": fenster, "art": "sperre",
+                "oben_c": 38.0, "volumen_l": 10.0, "detail": "x"}
+        eng.data.komfort_blind_episoden = [ep("Abend"), ep("Abend"), ep("Abend")]
+        # 3 Episoden, Schwelle 3 -> 3*15 = 45 -> Deckel 30.
+        assert eng.get_komfort_blind_bonus_min("Abend") == 30.0
+        assert eng.get_komfort_blind_bonus_min("Mittag") == 0.0
+        eng.data.komfort_blind_episoden = [ep("Abend")]
+        assert eng.get_komfort_blind_bonus_min("Abend") == 0.0
+
+    def test_deaktiviert_kein_bonus(self, tmp_path):
+        eng = _engine(tmp_path)
+        eng.data.config.comfort_blind_aktiv = False
+        jetzt = datetime.now()
+        eng.data.komfort_blind_episoden = [
+            {"ts": jetzt.isoformat(timespec="seconds"), "fenster": "Abend",
+             "art": "sperre", "oben_c": 38.0, "volumen_l": 10.0, "detail": "x"}
+            for _ in range(5)
+        ]
+        assert eng.get_komfort_blind_bonus_min("Abend") == 0.0
+
+    def test_startkorrektur_inkl_blind_bonus(self, tmp_path):
+        eng = _engine(tmp_path)
+        jetzt = datetime.now()
+        eng.data.komfort_blind_episoden = [
+            {"ts": (jetzt - timedelta(hours=i)).isoformat(timespec="seconds"),
+             "fenster": "Abend", "art": "sperre", "oben_c": 38.0,
+             "volumen_l": 10.0, "detail": "x"}
+            for i in range(3)
+        ]
+        # EWMA 0 + Bonus 30 (3*15=45 -> Deckel 30), hart gedeckelt 45.
+        assert eng.get_start_korrektur_min(0, "Abend") == pytest.approx(30.0)
+        assert eng.get_start_korrektur_min(0, "Mittag") == pytest.approx(0.0)
 
 
 def test_rueckfall_ohne_temp_dict(tmp_path):

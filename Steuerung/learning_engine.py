@@ -214,6 +214,25 @@ class LearningConfig:
     comfort_cooldown_min: int = 30
     comfort_bonus_schwellwert: int = 2
     comfort_bonus_vorlauf_h: float = 0.5
+    # ── Blinde Zeiten rückwärts lernen (12.12.2026) ──
+    # Die Tageszählung oben sieht nur "Kompressor aus + ausserhalb
+    # Nachtsperre". Die Offline-Auswertung der CSVs (Analyse/
+    # komfort_rueckwaerts.py, Sept.-Dez. 2026) fand die eigentlichen
+    # Unterversorgungen aber genau in den blinden Zeiten:
+    #   * Mittag/Nachmittag bei laufendem Kompressor (oben < 40 C
+    #     waehrend des Heizens, Volumen < 45 l in 5,7-7,6 % der Minuten)
+    #   * Duschen 19-22 Uhr in der Nachtsperre (3,4 % der Minuten
+    #     < 45 l nutzbar) - live wurde dort gar nichts gezaehlt.
+    # Diese Episoden werden getrennt gezaehlt (eigene Liste, s.
+    # LearningData.komfort_blind_episoden) und als begrenzter
+    # Zusatz-Vorlauf in die Start-Korrektur der betroffenen Etappe
+    # eingespeist (Mittag/Abend) - NICHT in PV-Regeln oder
+    # Sicherheitsgrenzen. Tagesgrenze/Cooldown der klassischen
+    # Zaehlung bleiben unveraendert (compat zu bestehenden Tests).
+    comfort_blind_aktiv: bool = True
+    comfort_blind_schwellwert: int = 3
+    comfort_blind_bonus_min: float = 15.0
+    comfort_blind_max_min: float = 30.0
 
     # ── Quellen-Attribution / Zu-frueh ──
     zu_frueh_fenster_min: int = 45
@@ -532,6 +551,16 @@ class LearningData:
     # werden beim Laden einmalig verworfen - siehe _migriere_stunden_abweichungen.
     version: int = 5
     komfort_verletzungen: List[str] = field(default_factory=list)
+    # Blinde-Zeiten-Episoden (rueckwaerts gelernt, 12.12.2026): Dicts
+    # {"ts": iso, "fenster": "Mittag"|"Abend", "art": "laufend"|"sperre",
+    #  "oben_c": float, "volumen_l": float}. Getrennt von
+    # komfort_verletzungen, damit Tagesgrenze/Morgen-Bonus unveraendert
+    # bleiben. Fehlt in alten Dateien -> Default leer (robuster Loader).
+    komfort_blind_episoden: List[Dict[str, Any]] = field(default_factory=list)
+    # Letzter Sample-Zeitpunkt einer blinden Episode ZUR ERKENNUNG
+    # (RAM-nahe Persistenz ueber dieses Feld): verhindert Doppelzaehlung
+    # derselben zusammenhaengenden Episode nach Neustart/Luecke.
+    komfort_blind_letzte_episode: str = ""
 
     # ── Baustein A: Quellen-Attribution ──
     runtime_by_quelle_sec: Dict[str, float] = field(default_factory=lambda: {
@@ -799,6 +828,10 @@ class LearningEngine:
         # verwirft ihn, das Ereignis ist dann verloren (unkritisch).
         self._pending_usage: Optional[Dict] = None
         self._komfort_grenz_c: float = self.data.config.comfort_grenz_c
+        # Blinde-Zeiten-Episoden (12.12.2026): RAM-Zeitstempel der
+        # letzten Episode - Luecken > cooldown trennen neue Episode.
+        self._blind_letzte_ts: Optional[datetime] = self._parse_ts(
+            str(getattr(self.data, "komfort_blind_letzte_episode", "") or ""))
         # Solar-Tracking (Attribution/Kalibrierung/Surplus-Profil)
         self._cycle_feedin_ws: float = 0.0   # Zeitintegral Einspeisung [Ws]
         self._cycle_soc_sum_ws: float = 0.0
@@ -1164,6 +1197,18 @@ class LearningEngine:
                 wert *= 0.5 ** (_tage / 30.0)
                 if abs(wert) < 0.5:
                     wert = 0.0
+        # Blinde Zeiten rueckwaerts lernen (12.12.2026): Unter-
+        # versorgungen bei laufendem Kompressor (11-19 Uhr) oder in
+        # der Sperre (19-22 Uhr) erzeugen einen begrenzten Zusatz-
+        # Vorlauf NUR fuer die betroffene Etappe. Gedeckelt auf
+        # comfort_blind_max_min (30) und auf start_korrektur_max_min.
+        try:
+            _blind = self.get_komfort_blind_bonus_min(etappe)
+        except Exception:  # noqa: BLE001 - Bonus darf Getter nie brechen
+            _blind = 0.0
+        if _blind > 0:
+            wert += _blind
+            wert = max(-max_min, min(max_min, wert))
         return round(wert, 1)
 
     @classmethod
@@ -1305,7 +1350,91 @@ class LearningEngine:
             spaeteste = min(spaet + nachlauf_h, 23.75)
             return round(frueheste, 2), round(spaeteste, 2)
 
-    def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=KOMFORT_GRENZ_DEFAULT_C, max_pro_tag=3, temp_dict=None):
+    @staticmethod
+    def _komfort_fenster(hour: int) -> Optional["tuple[str, str]"]:
+        """(etappe, art) fuer blinde Zeiten, sonst None.
+
+        Mittag 11-14 / Nachmittag 14-17 -> ("Mittag", "laufend");
+        Abend 17-19 -> ("Abend", "laufend"); Duschen 19-22 (Sperre)
+        -> ("Abend", "sperre"). Morgen/Nacht: keine blinde Episode
+        (die klassische Tageszaehlung deckt den Morgen ab, die Nacht
+        ist bewusst unbeheizt).
+        """
+        if 11 <= hour < 17:
+            return ("Mittag", "laufend")
+        if 17 <= hour < 19:
+            return ("Abend", "laufend")
+        if 19 <= hour < 22:
+            return ("Abend", "sperre")
+        return None
+
+    def _detect_blinde_episode(self, now, t_oben, fenster_art, grenz_c, temp_dict, volumen_l, schwelle_l):
+        """Zaehlt EINE zusammenhaengende blinde Episode (Cooldown-Trennung)."""
+        etappe, art = fenster_art
+        cooldown_s = max(0, int(getattr(self.data.config, "comfort_cooldown_min", 30))) * 60
+        if self._blind_letzte_ts is not None:
+            try:
+                delta = (to_naive(now) - self._blind_letzte_ts).total_seconds()
+            except (TypeError, ValueError):
+                delta = cooldown_s + 1
+            if delta < cooldown_s:
+                return
+        detail = (
+            f"nutzbar {volumen_l:.0f}l < {schwelle_l:.0f}l (oben {t_oben}C)"
+            if volumen_l is not None and schwelle_l is not None
+            else f"t_oben {t_oben:.1f}C"
+        )
+        ts_iso = now.isoformat(timespec="seconds")
+        self.data.komfort_blind_episoden.append({
+            "ts": ts_iso,
+            "fenster": etappe,
+            "art": art,
+            "oben_c": float(t_oben) if t_oben is not None else None,
+            "volumen_l": float(volumen_l) if volumen_l is not None else None,
+            "detail": detail,
+        })
+        max_e = int(getattr(self.data.config, "comfort_max_entries", 200) or 200)
+        if len(self.data.komfort_blind_episoden) > max_e:
+            self.data.komfort_blind_episoden = self.data.komfort_blind_episoden[-max_e:]
+        self.data.komfort_blind_letzte_episode = ts_iso
+        self._blind_letzte_ts = to_naive(now)
+        self._save(force=True)
+        logging.warning(
+            "KOMFORT-BLIND (%s/%s): %s um %s",
+            etappe, art, detail, ts_iso,
+        )
+
+    def get_komfort_blind_bonus_min(self, etappe: str, tage: int = 7) -> float:
+        """Begrenzter Zusatz-Vorlauf (Minuten) aus blinden Episoden.
+
+        Pro Episode im Fenster: +bonus_min, gedeckelt auf
+        comfort_blind_max_min. Erst ab comfort_blind_schwellwert
+        Episoden im Zeitraum (7 Tage) wirksam. Nur positiv (frueher) -
+        nie negativ, nie mehr als der Deckel der Start-Korrektur.
+        """
+        cfg = self.data.config
+        if not bool(getattr(cfg, "comfort_blind_aktiv", True)):
+            return 0.0
+        schwellwert = int(getattr(cfg, "comfort_blind_schwellwert", 3) or 3)
+        bonus = float(getattr(cfg, "comfort_blind_bonus_min", 15.0) or 0.0)
+        maxi = float(getattr(cfg, "comfort_blind_max_min", 30.0) or 0.0)
+        if bonus <= 0 or maxi <= 0:
+            return 0.0
+        grenze = to_naive(datetime.now() - timedelta(days=tage))
+        anzahl = 0
+        for e in getattr(self.data, "komfort_blind_episoden", []) or []:
+            if not isinstance(e, dict):
+                continue
+            if str(e.get("fenster", "")).lower() != str(etappe).lower():
+                continue
+            ts = self._parse_ts(e.get("ts"))
+            if ts is not None and ts >= grenze:
+                anzahl += 1
+        if anzahl < schwellwert:
+            return 0.0
+        return min(maxi, anzahl * bonus)
+
+    def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=KOMFORT_GRENZ_DEFAULT_C, max_pro_tag=3, temp_dict=None, kompressor_ein=False):
         """Prueft ob nutzbares Warmwasser unter die Komfort-Grenze gefallen ist
         und zaehlt die Verletzung (ausserhalb Nachtsperre, max. max_pro_tag).
 
@@ -1322,8 +1451,45 @@ class LearningEngine:
         Sperre zaehlte der 10-s-Takt dieselbe Verletzung dreimal in Folge
         (Nutzer-Log 28.09.2026, 18:43:18/28/37) - dreifache Warnung UND
         dreifache Verzerrung der Statistik (`verletzungen_7d` in api.py).
+
+        Blinde Zeiten (12.12.2026): Die klassische Tageszaehlung bleibt
+        unveraendert (Kompressor aus + ausserhalb Sperre). ZUSAETZLICH
+        werden Episoden in den blinden Fenstern gezaehlt
+        (``_detect_blinde_episode``): 11-19 Uhr bei laufendem
+        Kompressor und 19-22 Uhr in der Sperre - getrennt gespeichert,
+        eigener Bonus in ``get_start_korrektur_min``.
         """
-        if nachtsperre_aktiv:
+        try:
+            _stunde = int(now.hour)
+        except (AttributeError, TypeError, ValueError):
+            _stunde = -1
+        _fenster = self._komfort_fenster(_stunde) if _stunde >= 0 else None
+        # Blind nur, wenn die Situation wirklich blind ist:
+        #  * laufend: Kompressor laeuft 11-19 Uhr AUSSERHALB der
+        #    Sperre (in der Sperre waere laufend = Notfall/Legionelle)
+        #  * sperre: Kompressor aus IN der Sperre 19-22 Uhr (echte
+        #    Config-Sperre, nicht nur die Uhrzeit - mit Sperre ab
+        #    20 Uhr ist 19:30 normale Tageszaehlung, s. Tests).
+        _blind_zulaessig = bool(
+            getattr(self.data.config, "comfort_blind_aktiv", True)
+            and _fenster is not None
+            and (
+                (kompressor_ein and _fenster[1] == "laufend"
+                 and not nachtsperre_aktiv)
+                or (not kompressor_ein and nachtsperre_aktiv
+                    and _fenster[1] == "sperre")
+            )
+        )
+        # Klassische Tageszaehlung: weiterhin nur ausserhalb der Sperre
+        # und (ueber den Aufrufer in update) bei ausgeschaltetem
+        # Kompressor. Direkte Test-Aufrufe ohne kompressor_ein=False
+        # bleiben wie bisher kompatibel (Default False).
+        if nachtsperre_aktiv and not _blind_zulaessig:
+            return
+        if nachtsperre_aktiv and kompressor_ein:
+            # Mit Kompressor in der Sperre (Legionellen/Notfall) keine
+            # Tageszaehlung - und kein Blind-Signal (kein normales
+            # Duschen-Szenario).
             return
         _volumen = None
         if isinstance(temp_dict, dict):
@@ -1344,22 +1510,41 @@ class LearningEngine:
                 _volumen = float(_v)
             except Exception:
                 _volumen = None
+        # Schwelle: 15 % des Speichervolumens (300 l -> 45 l).
+        # Der Live-Fall 04.12. liefert exakt 30,0 l nutzbar bei
+        # oben 42,9 C - praktisch leer. Ein fast voller Speicher
+        # (40/41/38 C -> 195 l) waere dagegen keine Verletzung.
+        _schwelle_l = 0.15 * float(
+            getattr(self.data.config, "speicher_volumen_l", 300.0) or 300.0
+        )
+        _verletzung = False
+        _detail = ""
         if _volumen is not None:
-            # Nutzbares Volumen leer, obwohl oben warm sein kann.
-            # Schwelle: 15 % des Speichervolumens (300 l -> 45 l).
-            # Der Live-Fall 04.12. liefert exakt 30,0 l nutzbar bei
-            # oben 42,9 C - praktisch leer. Ein fast voller Speicher
-            # (40/41/38 C -> 195 l) waere dagegen keine Verletzung.
-            _schwelle_l = 0.15 * float(
-                getattr(self.data.config, "speicher_volumen_l", 300.0) or 300.0
-            )
-            if _volumen >= _schwelle_l:
-                return
-            _detail = f"nutzbar {_volumen:.0f}l < {_schwelle_l:.0f}l (oben {t_oben}C)"
+            if _volumen < _schwelle_l:
+                _verletzung = True
+                _detail = f"nutzbar {_volumen:.0f}l < {_schwelle_l:.0f}l (oben {t_oben}C)"
         else:
-            if t_oben is None or t_oben >= grenz_c:
-                return
-            _detail = f"t_oben {t_oben:.1f}C"
+            if t_oben is not None and t_oben < grenz_c:
+                _verletzung = True
+                _detail = f"t_oben {t_oben:.1f}C"
+        if not _verletzung:
+            return
+        # Blinde Episode (getrennt): laufender Kompressor 11-19 Uhr
+        # oder Sperre 19-22 Uhr (Kompressor aus). Die klassische
+        # Tageszaehlung unten laeuft fuer diese Faelle NICHT.
+        if _blind_zulaessig and _fenster is not None:
+            self._detect_blinde_episode(
+                now, t_oben, _fenster, grenz_c, temp_dict,
+                _volumen, _schwelle_l if _volumen is not None else None,
+            )
+            return
+        if nachtsperre_aktiv:
+            return
+        if kompressor_ein:
+            # Laufender Kompressor ausserhalb der blinden Fenster
+            # (z. B. Morgen): keine Tageszaehlung (bisheriges
+            # Verhalten via update()).
+            return
         heute_mitternacht = to_naive(
             now.replace(hour=0, minute=0, second=0, microsecond=0))
         heute_count = sum(
@@ -1966,6 +2151,19 @@ class LearningEngine:
             "learned_morning_window": list(m_fenster) if (m_fenster := self.get_learned_morning_window()) else None,
             "komfort_verletzungen_7d": self.get_komfort_verletzung_rate(tage=7),
             "komfort_verletzungen_1d": self.get_komfort_verletzung_rate(tage=1),
+            # Blinde Zeiten (12.12.2026): Episoden bei laufendem
+            # Kompressor / in der Sperre - getrennt ausgewiesen, damit
+            # die Tages-KPI ehrlich bleibt.
+            "komfort_blind_episoden_7d": sum(
+                1 for e in (getattr(self.data, "komfort_blind_episoden", []) or [])
+                if isinstance(e, dict)
+                and (ts := self._parse_ts(e.get("ts"))) is not None
+                and ts >= to_naive(datetime.now() - timedelta(days=7))
+            ),
+            "komfort_blind_bonus_min": {
+                "Mittag": self.get_komfort_blind_bonus_min("Mittag"),
+                "Abend": self.get_komfort_blind_bonus_min("Abend"),
+            },
             # Baustein A+B + Surplus-Profil
             "forecast_ratio": self.get_forecast_ratio(),
             "forecast_ratio_samples": self.data.forecast_ratio_samples,
@@ -2391,9 +2589,12 @@ class LearningEngine:
             )
 
         self._last_compressor_state = compressor_is_on
-        # Komfort-Verletzung erkennen (Punkt B)
+        # Komfort-Verletzung erkennen (Punkt B) + blinde Zeiten
+        # (rueckwaerts gelernt, 12.12.2026): klassisch nur bei
+        # ausgeschaltetem Kompressor, zusaetzlich blinde Episoden
+        # (laufend 11-19 Uhr / Sperre 19-22 Uhr) getrennt gezaehlt.
         t_oben_aktuell = temp_dict.get("oben")
-        if not compressor_is_on and t_oben_aktuell is not None:
+        if t_oben_aktuell is not None:
             h = now.hour
             # Konsistenz: Nachtsperre aus der Config (sicherheit.*),
             # vom Aufrufer uebergeben. Fallback 19-8 fuer Aufrufer ohne
@@ -2407,6 +2608,7 @@ class LearningEngine:
             self._detect_komfort_verletzung(
                 now, t_oben_aktuell, nachtsperre_aktiv=nachtsperre,
                 grenz_c=self._komfort_grenz_c, temp_dict=temp_dict,
+                kompressor_ein=compressor_is_on,
             )
 
         # Kopie der Temperaturen speichern (nicht die Referenz auf
