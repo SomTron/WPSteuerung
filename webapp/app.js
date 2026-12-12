@@ -131,7 +131,10 @@
         // 1.10.54: Keine Inline-style-Attribute mehr (Utility-Klassen +
         // hidden; dynamische Balkenhoehen per data-bh/data-bp + CSSOM) -
         // Voraussetzung fuer die strikte CSP ohne 'unsafe-inline'.
-        const APP_VERSION = '1.10.55';
+        // 1.10.56: Heizraten-Trend in der Lernkarte (letzte N zaehlfaehige
+        // Zyklen vs. vorherige N/Basis, Pfeil + %) - macht eine
+        // Verschlechterung sichtbar, die der EWMA verschleiert.
+        const APP_VERSION = '1.10.56';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1782,8 +1785,28 @@
                     const alle = lrn.heat_rates || {};
                     // Altbestand "transition" als Fallback fuer Fruehling/Herbst.
                     const hr = alle[p[0]] || alle['transition'] || {};
+                    // Heizraten-Trend (12/2026): letzte N zaehlfaehige Zyklen
+                    // vs. vorherige N/Basis - macht Verschlechterung sichtbar,
+                    // die der EWMA allein verschleiert. Rot bei Warn-Episode.
+                    const trend = ((lrn.heizraten_trend || {}).je_saison || {})[p[0]];
+                    let trendTxt = '';
+                    if (trend) {
+                        const aend = Number(trend.aenderung_prozent || 0);
+                        const vorzeichen = aend > 0 ? '+' : '';
+                        trendTxt = ' · Trend ' + (trend.pfeil || '') + ' ' + vorzeichen
+                            + aend.toFixed(0) + '% (' + Number(trend.mittel_aktuell).toFixed(2)
+                            + ' vs. ' + Number(trend.referenz).toFixed(2) + ' °C/h)';
+                    }
                     setText(p[1], (hr.avg != null ? Number(hr.avg).toFixed(2) + ' °C/h' : NO_DATA) +
-                        ' (n=' + (hr.count ?? 0) + ')');
+                        ' (n=' + (hr.count ?? 0) + ')' + trendTxt);
+                    const rateEl = document.getElementById(p[1]);
+                    if (rateEl && trend && trend.warn_aktiv) {
+                        rateEl.classList.add('u-color-warn');
+                        rateEl.title = 'Heizrate verschlechtert (letzte Zyklen vs. Referenz) - Verdampfer/Filter pruefen?';
+                    } else if (rateEl) {
+                        rateEl.classList.remove('u-color-warn');
+                        rateEl.removeAttribute('title');
+                    }
                 });
                                 setText('learn-counts', (lrn.total_cycles ?? 0) + ' Heizzyklen / ' + (lrn.total_usage_events ?? 0) + ' Zapfungen');
             }

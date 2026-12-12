@@ -56,6 +56,9 @@ def _learning_summary(source):
             "lernstand",
             # Erweiterte Lern-Diagnose (Alter, Residuen, Faktor-Saettigung).
             "lernstand_drift",
+            # Heizraten-Trend/Verlauf (letzte N vs. vorherige N/Basis,
+            # Snapshots, aktive Verschlechterungs-Warnungen).
+            "heizraten_trend",
         )
         if key in info
     }

@@ -114,6 +114,21 @@ class LearningConfig:
     # fallender Temperatur, ein 1215-min-"Zyklus" mit 0,0 C/h). Bei alpha=0,1
     # senkt ein solcher Eintrag das Lernmittel um 10 %.
     heating_rate_min_anstieg_k: float = 0.5
+    # ── Heizraten-Trend / Verschlechterungs-Fruehwarnung (12/2026) ──
+    # Vergleicht die letzten N zaehlfaehigen Zyklen (ohne Zapfung, >=30 min)
+    # mit den N davor und mit einer persistierten Basis (erste N Zyklen je
+    # Saison). Faellt die Rate um >= Warn-Schwelle, wird EINMAL je Episode
+    # gewarnt (Log = Telegram) und die Warnung bleibt im Lern-Drift sichtbar,
+    # bis sie sich auf die Erholungs-Schwelle erholt hat (Hysterese gegen
+    # Flackern). Woechentliche Snapshots der gelernten Raten ueberleben die
+    # 50-Zyklen-Grenze und machen Langzeit-Vergleiche moeglich.
+    heizrate_trend_aktiv: bool = True
+    heizrate_trend_fenster_n: int = 10
+    heizrate_trend_min_n: int = 5
+    heizrate_warn_abfall_prozent: float = 20.0
+    heizrate_warn_erholung_prozent: float = 15.0
+    heizrate_snapshot_tage: int = 7
+    heizrate_snapshot_max: int = 104
 
     # ── Zielzeit (Zapfverhalten) ──
     target_hour_ewma_alpha: float = 0.15
@@ -643,6 +658,18 @@ class LearningData:
     tages_akk_mess_secs: float = 0.0
     kalibriert_datum: str = ""
     pending_zu_frueh: List[Dict[str, Any]] = field(default_factory=list)
+
+    # ── Heizraten-Verlauf (12/2026) ──
+    # Basis: Mittel der ersten heizrate_trend_fenster_n zaehlfaehigen Zyklen
+    # je Saison (persistiert, sobald genug da sind) - ueberlebt die
+    # 50-Zyklen-Rotation der cycles und erlaubt den Langzeit-Vergleich
+    # "erste 10 vs. letzte 10" auch nach Monaten. Snapshots: woechentliche
+    # Kopien der gelernten EWMA-Raten je Saison (max heizrate_snapshot_max).
+    # Warnzustand: aktive Verschlechterungs-Episode je Saison (Hysterese) -
+    # einmalige Log-Meldung beim Ausloesen, dauerhafte Anzeige im Drift.
+    heizraten_baseline: Dict[str, Any] = field(default_factory=dict)
+    heizraten_snapshots: List[Dict[str, Any]] = field(default_factory=list)
+    heizrate_warnstatus: Dict[str, Any] = field(default_factory=dict)
 
 
 def _get_season(month: int) -> str:
@@ -1664,6 +1691,26 @@ class LearningEngine:
                               and not isinstance(avg_m, bool) else None),
                 "count_mitte": count_m,
             }
+            # Trend (letzte N vs. vorherige N zaehlfaehige Zyklen + Basis):
+            # macht eine Verschlechterung/Verbesserung sichtbar, die der
+            # EWMA allein verschleiert (er folgt der Drift ja gerade hinterher).
+            try:
+                _trend = self._heizrate_trend_fuer(season)
+            except Exception:
+                _trend = None
+            if _trend is not None:
+                raten_details[season]["trend"] = _trend
+                _warn_saison = (getattr(self.data, "heizrate_warnstatus", {})
+                                or {}).get(season)
+                if isinstance(_warn_saison, dict) and _warn_saison.get("aktiv"):
+                    warnungen.append(
+                        f"Heizrate {season} verschlechtert: "
+                        f"letzte {_trend['n_aktuell']} Zyklen "
+                        f"{_trend['mittel_aktuell']:.2f} C/h vs. "
+                        f"Referenz {_trend['referenz']:.2f} C/h "
+                        f"({_trend['aenderung_prozent']:+.0f} %) - "
+                        f"Filter/Verdampfer pruefen?"
+                    )
             if count >= min_samples and avg <= 0:
                 warnungen.append(
                     f"Heizrate {season} <= 0 trotz {count} Samples"
@@ -1779,6 +1826,245 @@ class LearningEngine:
             pass
         return {"warnungen": warnungen, "anzahl": len(warnungen),
                 "details": details}
+
+    # ── Heizraten-Trend / Verlauf / Fruehwarnung (12/2026) ─────
+    # Teil 1: zaehlfaehige Raten + Trend je Saison (Snapshot/Warnung: Teil 2).
+
+    def _zaehlfaehige_raten(self, season: Optional[str] = None) -> List[float]:
+        """Raten (C/h, unten) der zaehlfaehigen Zyklen - chronologisch.
+
+        Nur Zyklen mit ``zaehlfaehig=True`` (Sensoren ok, >=30 min, Anstieg,
+        keine plausible Zapfung waehrend des Laufs - gesetzt in
+        ``_finalize_cycle``). Altbestand ohne das Feld zaehlt NICHT (er
+        mischt Kurzlauf-Kunstwerte wie 0,03/16,53 C/h ein); ohne ein
+        einziges markiertes Feld kein Trend (lieber keine Aussage).
+        """
+        alle = [z for z in (self.data.cycles or []) if isinstance(z, dict)]
+        markiert = [z for z in alle if z.get("zaehlfaehig")]
+        if not markiert:
+            return []
+        raten: List[float] = []
+        for z in markiert:
+            if season is not None and z.get("season") not in (None, season):
+                continue
+            try:
+                r = float(z.get("rate_unten_c_h") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if r > 0:
+                raten.append(r)
+        return raten
+
+    def _heizrate_trend_fuer(self, season: str) -> Optional[Dict[str, Any]]:
+        """Trend je Saison: letzte N vs. Referenz (vorherige N oder Basis).
+
+        Rueckgabe None, solange zu wenige zaehlfaehige Zyklen vorliegen
+        (keine Fehlalarm-Aussage aus 2 Zyklen). Felder: mittel_aktuell,
+        mittel_vorher (letzte N davor), referenz (vorherige N, sonst
+        persistierte Basis), basis, aenderung_prozent (negativ = schlechter),
+        pfeil ('^'/'v'/'='), n_aktuell/n_vorher, warn_aktiv.
+        """
+        cfg = self.data.config
+        if not getattr(cfg, "heizrate_trend_aktiv", True):
+            return None
+        try:
+            fenster_n = int(getattr(cfg, "heizrate_trend_fenster_n", 10) or 10)
+            min_n = int(getattr(cfg, "heizrate_trend_min_n", 5) or 5)
+        except (TypeError, ValueError):
+            fenster_n, min_n = 10, 5
+        fenster_n = max(1, fenster_n)
+        min_n = max(1, min_n)
+        raten = self._zaehlfaehige_raten(season)
+        if len(raten) < min_n:
+            return None
+        aktuell = raten[-fenster_n:]
+        vorher = raten[-2 * fenster_n:-fenster_n] if len(raten) > fenster_n else []
+        mittel_aktuell = sum(aktuell) / len(aktuell)
+        mittel_vorher = (sum(vorher) / len(vorher)) if vorher else None
+        basis_raw = ((getattr(self.data, "heizraten_baseline", {}) or {})
+                     .get(season))
+        basis: Optional[float] = None
+        if isinstance(basis_raw, dict):
+            try:
+                b = float(basis_raw.get("mittel") or 0.0)
+                basis = b if b > 0 else None
+            except (TypeError, ValueError):
+                basis = None
+        referenz = mittel_vorher if mittel_vorher else basis
+        if not referenz or referenz <= 0:
+            return None
+        aenderung = (mittel_aktuell - referenz) / referenz * 100.0
+        if aenderung > 5.0:
+            pfeil = "^"
+        elif aenderung < -5.0:
+            pfeil = "v"
+        else:
+            pfeil = "="
+        warn = (getattr(self.data, "heizrate_warnstatus", {}) or {}).get(season)
+        return {
+            "mittel_aktuell": round(mittel_aktuell, 2),
+            "mittel_vorher": (round(mittel_vorher, 2)
+                              if mittel_vorher is not None else None),
+            "n_aktuell": len(aktuell),
+            "n_vorher": len(vorher),
+            "referenz": round(referenz, 2),
+            "referenz_art": "vorherige" if mittel_vorher else "basis",
+            "basis": round(basis, 2) if basis else None,
+            "aenderung_prozent": round(aenderung, 1),
+            "pfeil": pfeil,
+            "warn_aktiv": bool(isinstance(warn, dict) and warn.get("aktiv")),
+        }
+
+    def get_heizraten_trend(self) -> Dict[str, Any]:
+        """Trend + Verlauf + Warnstatus je Saison - fuer API/UI.
+
+        Pendant zu ``get_lernstand_drift``: der Drift-Detailblock traegt den
+        Trend je Saison; hier kompakt als Top-Level fuer die WebApp-Karte.
+        """
+        jahreszeiten = ("winter", "fruehling", "summer", "herbst")
+        out: Dict[str, Any] = {}
+        for saison in jahreszeiten:
+            try:
+                trend = self._heizrate_trend_fuer(saison)
+            except Exception:
+                trend = None
+            if trend is not None:
+                out[saison] = trend
+        snaps = getattr(self.data, "heizraten_snapshots", None) or []
+        return {
+            "je_saison": out,
+            # (Basis/Snapshot/Warnung: siehe Teil-2-Methoden unten.)
+            "snapshots_anzahl": len(snaps),
+            "letzter_snapshot": snaps[-1] if snaps else None,
+            "warnungen_aktiv": {
+                s: w for s, w in
+                (getattr(self.data, "heizrate_warnstatus", {}) or {}).items()
+                if isinstance(w, dict) and w.get("aktiv")
+            },
+        }
+
+    def _aktualisiere_heizrate_basis_und_snapshot(
+            self, end: datetime, season: str) -> None:
+        """Basis setzen (erste N) + woechentlichen Snapshot festhalten.
+
+        Laeuft nur bei zaehlwert-Zyklen (Aufrufer-Gate). ``_save`` uebernimmt
+        der Aufrufer (``_finalize_cycle`` speichert danach mit force=True).
+        """
+        try:
+            cfg = self.data.config
+            if not getattr(cfg, "heizrate_trend_aktiv", True):
+                return
+            fenster_n = max(1, int(getattr(
+                cfg, "heizrate_trend_fenster_n", 10) or 10))
+            tage = max(1, int(getattr(cfg, "heizrate_snapshot_tage", 7) or 7))
+            max_snap = max(1, int(getattr(
+                cfg, "heizrate_snapshot_max", 104) or 104))
+        except (TypeError, ValueError):
+            return
+        # Basis: Mittel der ersten fenster_n zaehlfaehigen Zyklen je Saison.
+        # Einmal gesetzt, nie mehr anfassen - sonst laeuft die Referenz der
+        # Drift hinterher und der Langzeit-Vergleich wird wertlos.
+        basis_dict = getattr(self.data, "heizraten_baseline", None)
+        if not isinstance(basis_dict, dict):
+            basis_dict = {}
+            self.data.heizraten_baseline = basis_dict
+        if season not in basis_dict:
+            raten = self._zaehlfaehige_raten(season)
+            if len(raten) >= fenster_n:
+                basis_dict[season] = {
+                    "mittel": round(sum(raten[:fenster_n]) / fenster_n, 2),
+                    "n": fenster_n,
+                    "gesetzt_am": end.isoformat(timespec="seconds"),
+                }
+        # Snapshot: hoechstens einer je Intervall (Tagesvergleich ueber ts).
+        snaps = getattr(self.data, "heizraten_snapshots", None)
+        if not isinstance(snaps, list):
+            snaps = []
+            self.data.heizraten_snapshots = snaps
+        faellig = True
+        if snaps:
+            letzter = self._parse_ts(str(snaps[-1].get("ts") or ""))
+            if letzter is not None:
+                faellig = (to_naive(end) - letzter).total_seconds() >= tage * 86400.0
+        if faellig:
+            raten_snapshot: Dict[str, Any] = {}
+            for saison, hr in (self.data.heat_rates or {}).items():
+                try:
+                    avg = float(hr.get("avg", 0.0) or 0.0)
+                    cnt = int(hr.get("count", 0) or 0)
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if avg > 0 and cnt > 0:
+                    raten_snapshot[saison] = {"avg": round(avg, 2), "count": cnt}
+            if raten_snapshot:
+                snaps.append({
+                    "ts": end.isoformat(timespec="seconds"),
+                    "raten": raten_snapshot,
+                })
+                if len(snaps) > max_snap:
+                    del snaps[:-max_snap]
+
+    def _pruefe_heizrate_warnung(self, season: str) -> None:
+        """Hysterese-Fruehwarnung: einmal je Episode laut ins Log (= Telegram).
+
+        Ausloeser: Trend-Aenderung <= -Warn-Schwelle (Default -20 %) gegen
+        die Referenz (vorherige N, sonst Basis). Erholung: Aenderung steigt
+        auf > -Erholungs-Schwelle (Default -15 %) - erst dann wird die
+        Episode geschlossen (kein Flackern um die Schwelle). Zustand wird
+        persistiert; die Anzeige steht dauerhaft im Lern-Drift.
+        """
+        try:
+            cfg = self.data.config
+            if not getattr(cfg, "heizrate_trend_aktiv", True):
+                return
+            warn_ab = abs(float(getattr(
+                cfg, "heizrate_warn_abfall_prozent", 20.0) or 20.0))
+            erholung = abs(float(getattr(
+                cfg, "heizrate_warn_erholung_prozent", 15.0) or 15.0))
+        except (TypeError, ValueError):
+            return
+        try:
+            trend = self._heizrate_trend_fuer(season)
+        except Exception:
+            trend = None
+        if trend is None:
+            return
+        status_dict = getattr(self.data, "heizrate_warnstatus", None)
+        if not isinstance(status_dict, dict):
+            status_dict = {}
+            self.data.heizrate_warnstatus = status_dict
+        zustand = status_dict.get(season)
+        aktiv = bool(isinstance(zustand, dict) and zustand.get("aktiv"))
+        aenderung = float(trend["aenderung_prozent"])
+        if not aktiv and aenderung <= -warn_ab:
+            status_dict[season] = {
+                "aktiv": True,
+                "seit": datetime.now().isoformat(timespec="seconds"),
+                "aenderung_prozent": trend["aenderung_prozent"],
+                "mittel_aktuell": trend["mittel_aktuell"],
+                "referenz": trend["referenz"],
+            }
+            logging.warning(
+                "Heizrate %s VERSCHLECHTERT: letzte %d Zyklen mitteln %.2f C/h "
+                "gegen Referenz %.2f C/h (%+.0f %%) - moegliche Ursachen: "
+                "verschmutzter Verdampfer/Filter, Kaeltemittel, Sensor. "
+                "Bitte pruefen (die Warnung bleibt sichtbar, bis sich die "
+                "Rate erholt).",
+                season, trend["n_aktuell"], trend["mittel_aktuell"],
+                trend["referenz"], aenderung,
+            )
+        elif aktiv and aenderung > -erholung:
+            status_dict[season] = {"aktiv": False}
+            logging.info(
+                "Heizrate %s erholt: %+.0f %% gegen Referenz %.2f C/h - "
+                "Verschlechterungs-Warnung zurueckgenommen.",
+                season, aenderung, trend["referenz"],
+            )
+        elif aktiv and isinstance(zustand, dict):
+            # Fortgeschriebener Stand fuer die Anzeige, KEINE neue Meldung.
+            zustand["aenderung_prozent"] = trend["aenderung_prozent"]
+            zustand["mittel_aktuell"] = trend["mittel_aktuell"]
+            zustand["referenz"] = trend["referenz"]
 
     @staticmethod
     def _saison_von_datum(tag: str) -> str:
@@ -2171,6 +2457,10 @@ class LearningEngine:
             "forecast_ratio": self.get_forecast_ratio(),
             "forecast_ratio_samples": self.data.forecast_ratio_samples,
             "lernstand_drift": self.get_lernstand_drift(),
+            # Heizraten-Trend/Verlauf (12/2026): je Saison letzte N vs.
+            # vorherige N/Basis, Snapshot-Zahl, aktive Warnungen - fuer die
+            # WebApp-Lernkarte ("verschlechtert sich die Heizung?").
+            "heizraten_trend": self.get_heizraten_trend(),
             "forecast_hourly_deviations": self.get_forecast_hourly_deviations(),
             # BUGFIX (21.10.2026): Die Tages-Haushaltsbilanz fuer die
             # WebApp. Ausgewiesen wird sie je Wochentag (Median der
@@ -3106,6 +3396,16 @@ class LearningEngine:
             if zaehlwert:
                 self._kalibriere_speichermodell(
                     start, end, self._cycle_start_temps or {}, temp_dict)
+        except Exception:
+            pass
+        # Heizraten-Verlauf (12/2026): Basis/Snapshot + Verschlechterungs-
+        # Fruehwarnung (Hysterese) NACH dem EWMA-Update, nur bei zaehlwert-
+        # Zyklen (gleiche Gates wie die Rate selbst). Fehler hier duerfen den
+        # Abschluss nie brechen - die _save unten persistiert alles zusammen.
+        try:
+            if zaehlwert:
+                self._aktualisiere_heizrate_basis_und_snapshot(end, season)
+                self._pruefe_heizrate_warnung(season)
         except Exception:
             pass
 
