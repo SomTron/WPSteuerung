@@ -349,7 +349,9 @@
                 .filter(Boolean);
             bewahren.forEach(function (knoten) { knoten.remove(); });
             el.innerHTML = html;
-            bewahren.forEach(function (knoten) { el.appendChild(knoten); });
+            // Urspruengliche Reihenfolge aus index.html wiederherstellen
+            // (Fehlerpanel + Fehlerkarten stehen vor den dynamischen Karten).
+            if (bewahren.length) el.prepend(...bewahren);
             lastAppHtml = html;
             return true;
         }

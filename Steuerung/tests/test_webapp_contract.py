@@ -38,7 +38,7 @@ def test_statische_fehlerkarten_ueberleben_renderapp():
     for karte in ("'error-panel'", "'card-last-error'", "'card-error-history'"):
         assert karte in text, f"{karte} wird nicht bewahrt"
     assert "knoten.remove()" in text
-    assert "el.appendChild(knoten)" in text
+    assert "el.prepend(...bewahren)" in text
 
 
 def test_kein_html_entity_in_textcontentLetzteZapfung():
