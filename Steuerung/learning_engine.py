@@ -1305,17 +1305,61 @@ class LearningEngine:
             spaeteste = min(spaet + nachlauf_h, 23.75)
             return round(frueheste, 2), round(spaeteste, 2)
 
-    def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=KOMFORT_GRENZ_DEFAULT_C, max_pro_tag=3):
-        """Prueft ob t_oben unter die Komfort-Grenze gefallen ist und
-        zaehlt die Verletzung (ausserhalb Nachtsperre, max. max_pro_tag).
+    def _detect_komfort_verletzung(self, now, t_oben, nachtsperre_aktiv, grenz_c=KOMFORT_GRENZ_DEFAULT_C, max_pro_tag=3, temp_dict=None):
+        """Prueft ob nutzbares Warmwasser unter die Komfort-Grenze gefallen ist
+        und zaehlt die Verletzung (ausserhalb Nachtsperre, max. max_pro_tag).
+
+        P1b (Befund 11.12.2026): Geprueft wurde frueher nur `oben`.
+        Bei geschichtetem Speicher (oben 42,9 C, mitte 17,1 C,
+        unten 16,6 C am 04.12. um 19:00 Uhr) war `oben` warm, nutzbar
+        aber fast nichts. Jetzt zaehlt das nutzbare Volumen
+        (>= grenz_c, Boiler-Modell) - mit Rueckfall aufs alte
+        `oben`-Verhalten, wenn keine Fühler vorliegen. Sind
+        Fühler da, aber das Volumen nicht berechenbar, gilt die
+        alte Logik (oben < grenz_c) als Verletzung.
 
         Entprellung: Eine anhaltende Kuehlphase ist EIN Ereignis. Ohne die
         Sperre zaehlte der 10-s-Takt dieselbe Verletzung dreimal in Folge
         (Nutzer-Log 28.09.2026, 18:43:18/28/37) - dreifache Warnung UND
         dreifache Verzerrung der Statistik (`verletzungen_7d` in api.py).
         """
-        if t_oben is None or t_oben >= grenz_c or nachtsperre_aktiv:
+        if nachtsperre_aktiv:
             return
+        _volumen = None
+        if isinstance(temp_dict, dict):
+            try:
+                from boiler_modell import schaetze_warmwasser
+
+                _v, _anteil = schaetze_warmwasser(
+                    {
+                        "unten": temp_dict.get("unten"),
+                        "mittig": temp_dict.get("mittig"),
+                        "oben": temp_dict.get("oben"),
+                    },
+                    volumen_l=float(
+                        getattr(self.data.config, "speicher_volumen_l", 300.0) or 300.0
+                    ),
+                    nutztemp_c=float(grenz_c),
+                )
+                _volumen = float(_v)
+            except Exception:
+                _volumen = None
+        if _volumen is not None:
+            # Nutzbares Volumen leer, obwohl oben warm sein kann.
+            # Schwelle: 15 % des Speichervolumens (300 l -> 45 l).
+            # Der Live-Fall 04.12. liefert exakt 30,0 l nutzbar bei
+            # oben 42,9 C - praktisch leer. Ein fast voller Speicher
+            # (40/41/38 C -> 195 l) waere dagegen keine Verletzung.
+            _schwelle_l = 0.15 * float(
+                getattr(self.data.config, "speicher_volumen_l", 300.0) or 300.0
+            )
+            if _volumen >= _schwelle_l:
+                return
+            _detail = f"nutzbar {_volumen:.0f}l < {_schwelle_l:.0f}l (oben {t_oben}C)"
+        else:
+            if t_oben is None or t_oben >= grenz_c:
+                return
+            _detail = f"t_oben {t_oben:.1f}C"
         heute_mitternacht = to_naive(
             now.replace(hour=0, minute=0, second=0, microsecond=0))
         heute_count = sum(
@@ -1341,7 +1385,7 @@ class LearningEngine:
         if len(self.data.komfort_verletzungen) > self.data.config.comfort_max_entries:
             self.data.komfort_verletzungen = self.data.komfort_verletzungen[-self.data.config.comfort_max_entries:]
         self._save()
-        logging.warning(f"KOMFORT-VERLETZUNG: t_oben {t_oben:.1f}C < {grenz_c}C um {ts}")
+        logging.warning(f"KOMFORT-VERLETZUNG: {_detail} um {ts}")
 
     def get_komfort_verletzung_rate(self, tage=7) -> int:
         """Gibt Anzahl Komfort-Verletzungen der letzten tage zurueck."""
@@ -2362,7 +2406,7 @@ class LearningEngine:
                 nachtsperre = h >= _ns_start or h < _ns_ende
             self._detect_komfort_verletzung(
                 now, t_oben_aktuell, nachtsperre_aktiv=nachtsperre,
-                grenz_c=self._komfort_grenz_c,
+                grenz_c=self._komfort_grenz_c, temp_dict=temp_dict,
             )
 
         # Kopie der Temperaturen speichern (nicht die Referenz auf

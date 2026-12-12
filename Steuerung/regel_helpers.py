@@ -9,7 +9,7 @@ from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Optional, Dict, Tuple, List
 
-from constants import DEFAULT_BOILER_MAX_C
+from constants import DEFAULT_BOILER_MAX_C, DEFAULT_SPEICHER_VOLUMEN_L
 from json_config import ForecastConfig
 from rule_types import RegelErgebnis
 
@@ -560,6 +560,38 @@ def _etappen_heizzeit_h(
     if feld not in ("unten", "mitte", "oben"):
         return None
 
+    # P1b (Befund 11.12.2026): Optionales nutzbares-Volumen-Ziel.
+    # Zaehlt die berechnete Warmwassermenge >= nutztemp_c
+    # (Boiler-Modell) statt nur den Einzelfuehler. Live-Fall
+    # 04.12. 19:00 Uhr: oben 42,9 C, mitte 17,1 C, unten 16,6 C -
+    # Fuehler-Ziel "oben erreicht" waere wahr, nutzbar waeren aber
+    # nur ~30 l. None = altes Verhalten (Fuehler-Ziel).
+    _nutz_vol_ziel = getattr(etappe, "nutzbares_volumen_l", None)
+    nutz_vol_ziel = None
+    if isinstance(_nutz_vol_ziel, (int, float)) and not isinstance(_nutz_vol_ziel, bool):
+        nutz_vol_ziel = float(_nutz_vol_ziel)
+    _nutztemp_c = 40.0
+    _volumen_l = float(DEFAULT_SPEICHER_VOLUMEN_L)
+
+    def _ziel_erfuellt(temps: Dict[str, float]) -> bool:
+        if nutz_vol_ziel is None:
+            return bool(temps[feld] >= ziel)
+        try:
+            from boiler_modell import schaetze_warmwasser
+
+            liter, _anteil = schaetze_warmwasser(
+                {
+                    "unten": temps.get("unten"),
+                    "mittig": temps.get("mitte"),
+                    "oben": temps.get("oben"),
+                },
+                volumen_l=_volumen_l,
+                nutztemp_c=_nutztemp_c,
+            )
+            return bool(float(liter) >= nutz_vol_ziel)
+        except Exception:
+            return bool(temps[feld] >= ziel)
+
     # #2/#4: Der Parameter ist Teil des Cache-Keys (saisonale Modelle koennen
     # sich unterscheiden).
     schluessel = (
@@ -569,13 +601,14 @@ def _etappen_heizzeit_h(
         int(monat) if monat is not None else -1,
         round(_faktor, 3),
         str(boiler_max_fuehler or "unten"),
+        nutz_vol_ziel,
     )
     zwischen = _ETAPPEN_CACHE.get(schluessel)
     if zwischen is not None:
         return zwischen
 
     speicher = Speicher(parameter, start_unten=unten, start_mitte=mitte, start_oben=oben)  # type: ignore[arg-type]
-    if speicher.temperaturen[feld] >= ziel:
+    if _ziel_erfuellt(speicher.temperaturen):
         ergebnis: Tuple[float, bool] = (0.0, True)
     else:
         minuten = 0.0
@@ -583,7 +616,7 @@ def _etappen_heizzeit_h(
         while minuten < max_h * 60.0:
             speicher.schritt(schritt_min * 60.0, kompressor_ein=True)
             minuten += schritt_min
-            if speicher.temperaturen[feld] >= ziel:
+            if _ziel_erfuellt(speicher.temperaturen):
                 ergebnis = (minuten / 60.0, True)
                 break
             # Boiler-Max am PRODUKTIVEN Referenzfuehler pruefen

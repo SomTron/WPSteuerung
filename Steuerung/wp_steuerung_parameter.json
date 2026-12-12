@@ -161,6 +161,7 @@
         "name": "Abend",
         "solltemperatur_c": 42.0,
         "temperaturfuehler": "unten",
+        "nutzbares_volumen_l": 120.0,
         "puffer_h": 0.5,
         "netz_fallback_ab_uhr": 16
       }

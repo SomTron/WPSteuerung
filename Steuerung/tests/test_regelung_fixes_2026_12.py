@@ -24,7 +24,13 @@ def _cfg() -> WPSteuerungConfig:
         os.path.dirname(__file__), "..", "wp_steuerung_parameter.json"
     )
     with open(pfad, encoding="utf-8") as datei:
-        return WPSteuerungConfig(**json.load(datei))
+        cfg = WPSteuerungConfig(**json.load(datei))
+    # P1b: Die Live-Abend-Etappe hat nutzbares_volumen_l=120. Diese
+    # Regressionen pruefen Netz-Fallback/Stale mit dem FUEHLER-Ziel -
+    # darum hier explizit ohne Volumen-Ziel (Feld auf None).
+    for _et in cfg.calculated_start.etappen:
+        object.__setattr__(_et, "nutzbares_volumen_l", None)
+    return cfg
 
 
 def _ergebnis(truke, override_entfernen=False):

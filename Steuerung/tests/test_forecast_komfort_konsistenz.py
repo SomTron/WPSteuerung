@@ -26,8 +26,11 @@ class TestNachtsperreAusConfig:
         eng = _engine(tmp_path)
         # Config-Sperre 20-6: um 19:30 ist es noch erlaubt zu zaehlen,
         # um 19:30 mit alter Hartlogik (19-8) waere sie unterdrueckt.
+        # P1b: Geprueft wird das nutzbare Volumen (>= 40 C) - mit
+        # unten 35 / mittig 36 / oben 38 ist der Speicher praktisch
+        # leer (alte oben-Logik: 38 < Grenze 40 ebenfalls Verletzung).
         eng.update(datetime(2026, 10, 15, 19, 30),
-                   {"unten": 40.0, "mittig": 41.0, "oben": 38.0}, False,
+                   {"unten": 35.0, "mittig": 36.0, "oben": 38.0}, False,
                    nachtsperre_start=20, nachtsperre_ende=6)
         assert len(eng.data.komfort_verletzungen) == 1
 

@@ -29,6 +29,11 @@ _CFG = WPSteuerungConfig(
     )
 )
 CALC = _CFG.calculated_start
+# P1b: Die Live-Abend-Etappe hat nutzbares_volumen_l=120. Diese
+# Regressionen pruefen das FUEHLER-Ziel (Notfall-Mindestdefizit) -
+# darum hier explizit ohne Volumen-Ziel (Feld auf None zurueckgesetzt).
+for _et in CALC.etappen:
+    object.__setattr__(_et, "nutzbares_volumen_l", None)
 
 # Gelernte Abend-Zielzeit 18:37; der Aufruf erfolgt um 18:37.
 ZIEL = 18.62

@@ -1019,6 +1019,19 @@ class CalcEtappeConfig(BaseModel):
     temperaturfuehler: str = Field(
         default="unten", description="'unten', 'mitte' oder 'oben'"
     )
+    # P1b (Befund 11.12.2026): Optional nutzbares Warmwasser-Volumen
+    # (>= nutztemp_c, Boiler-Modell) als Etappenziel statt nur Fuehlerwert.
+    # Grund: Am Abend war oben heiss, unten/mitte kalt (04.12. 19:00 Uhr:
+    # oben 42,9 / mitte 17,1 / unten 16,6 C) - die Zapf-Garantie braucht
+    # nutzbare ENERGIE ueber die Schichtung, nicht einen Einzelfuehler.
+    # None = altes Fuehler-Ziel (solltemperatur_c am temperaturfuehler).
+    nutzbares_volumen_l: Optional[float] = Field(
+        default=None,
+        description=(
+            "Optionales Ziel: nutzbares Warmwasser >= nutztemp_c in "
+            "Litern (Boiler-Modell). None = Fuehler-Ziel wie bisher."
+        ),
+    )
     puffer_h: float = Field(
         default=0.5,
         description="Sicherheitszuschlag auf die berechnete Heizzeit (h)",
@@ -1039,6 +1052,10 @@ class CalcEtappeConfig(BaseModel):
             raise ValueError("etappe: solltemperatur_c ausserhalb 20-65 C")
         if self.temperaturfuehler not in ("unten", "mitte", "oben"):
             raise ValueError("etappe: temperaturfuehler muss unten/mitte/oben sein")
+        if self.nutzbares_volumen_l is not None and not (
+            0.0 <= self.nutzbares_volumen_l <= 1000.0
+        ):
+            raise ValueError("etappe: nutzbares_volumen_l ausserhalb 0-1000 l")
         if not (0.0 <= self.puffer_h <= 6.0):
             raise ValueError("etappe: puffer_h ausserhalb 0-6 h")
         if self.netz_fallback_ab_uhr is not None and not (

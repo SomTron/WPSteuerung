@@ -46,6 +46,11 @@ _CFG = WPSteuerungConfig(
     )
 )
 CALC = _CFG.calculated_start
+# P1b: Die Live-Abend-Etappe hat nutzbares_volumen_l=120. Diese
+# Zielzeit-Regressionen pruefen das FUEHLER-Ziel - darum explizit
+# ohne Volumen-Ziel (Feld auf None zurueckgesetzt).
+for _et in CALC.etappen:
+    object.__setattr__(_et, "nutzbares_volumen_l", None)
 
 # 40 C: unter Ziel, aber weit vom tmax entfernt - reine Pufferentscheidung
 TEMPS = {"unten": 40.0, "mittig": 40.0, "oben": 46.0}
