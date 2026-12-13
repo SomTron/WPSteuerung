@@ -59,6 +59,20 @@ def test_kein_notfall_bei_warmem_speicher():
     assert "Nach Zielzeit" in e.grund, e.grund
 
 
+def test_notfall_mittag_misst_mitte_nicht_unten():
+    """Audit 13.12.2026: Der Notfall-Mindestdefizit-Guard (buffer<0) muss
+    den ETAPPEN-Fuehler messen. Vorher: harter Vergleich gegen "unten" -
+    ein kalter Unterbau (31,4 C) loeste den Notfall-Start der Mittag-
+    Etappe aus, obwohl "mitte" (47,7 C) das Soll (40 C) laengst erreicht
+    hatte. Jetzt gilt der Guard an _fb_temp (mitte)."""
+    temps = {"unten": 31.4, "mittig": 47.7, "oben": 48.2}
+    e = pc.evaluate_calculated_start(
+        CALC, temps, 18, 19,
+        name_override="CalcStart-Mittag", target_uhr_override=12,
+        etappen_filter=["mittag"], feedin_watt=0.0, soc=15.0)
+    assert e.einschalten is not True, e.grund
+
+
 def test_notfall_bleibt_bei_echtem_defizit():
     """Deutlich kaltes Wasser unten -> Zapfgarantie bleibt wirksam."""
     temps = {"unten": 30.0, "mittig": 48.0, "oben": 48.0}

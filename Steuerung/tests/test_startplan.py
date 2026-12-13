@@ -333,6 +333,46 @@ def test_startplan_nur_wenn_kompressor_aus(caplog):
     assert "16:20" in z
 
 
+def test_startplan_waehlt_abend_wenn_mittag_vergangen(caplog):
+    """Live-Befund 13.12.2026, 18:11: Die Startplan-Zeile nahm die erste
+    CalcStart-Regel (Mittag, 12:00) und meldete abends einen sinnlosen
+    "naechster Start 12:00". Jetzt gewinnt die erste Regel mit Plan in
+    der Zukunft; sonst die Abend-Regel."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import priority_control_logic as pcl
+
+    class E:
+        def __init__(self, name, ziel):
+            self.name = name
+            self.grund = "x"
+            self.regel_dict = {
+                "planned_start_hour": ziel,
+                "spaetester_start_hour": ziel,
+                "target_hour": ziel,
+                "hours_needed": 0.0,
+                "time_left_hours": 0.0,
+                "nach_zielzeit": True,
+            }
+
+    mittag = E("CalcStart-Mittag", 12.0)
+    abend = E("CalcStart-Abend", 17.0)
+
+    state = SimpleNamespace(
+        control=SimpleNamespace(kompressor_ein=False, active_rule_sensor=None)
+    )
+    pcl._last_heizplan_log = None
+    with caplog.at_level(logging.INFO, logger="root"):
+        pcl._logge_heizplan(
+            state, mittag, [mittag, abend], 40.0, "unten", 42.0, 3.0,
+            datetime(2026, 12, 13, 18, 11),
+        )
+    z = caplog.records[0].getMessage()
+    assert "17:00" in z, z
+    assert "12:00" not in z, z
+
+
 def test_fmt_uhrzeit_uebersteht_unsinnige_werte():
     import priority_control_logic as pcl
     assert pcl._fmt_uhrzeit(None) == "?"

@@ -820,10 +820,17 @@ def evaluate_calculated_start(
     netz_soll = float(getattr(calc_cfg, "netz_solltemperatur_c", 0.0) or 0.0)
     if not quelle_ok and netz_soll > 0.0:
         min_defizit = float(getattr(calc_cfg, "netz_einschalten_ab_k", 1.0))
-        # Bedarf NUR fuer das reduzierte Ziel (unten bzw. mitte, der kältere zählt).
-        std_n = max(0.0, netz_soll - float(temp_unten))
-        if temp_mitte is not None:
-            std_n = max(std_n, netz_soll - float(temp_mitte))
+        # Bedarf NUR fuer das reduzierte Ziel am ETAPPEN-Fuehler
+        # (Audit 13.12.2026: vorher max(unten, mitte) - ein kalter
+        # Unterbau loeste den Netz-Start auch fuer die Mittag-Etappe aus,
+        # deren Ziel (mitte) laengst erreicht war). Ohne Etappe bleibt
+        # der kaeltere der beiden Fuehler massgeblich.
+        if etappen_filter:
+            std_n = max(0.0, netz_soll - float(_fb_temp))
+        else:
+            std_n = max(0.0, netz_soll - float(temp_unten))
+            if temp_mitte is not None:
+                std_n = max(std_n, netz_soll - float(temp_mitte))
         stunden_n = std_n / max(heizrate_unten, 0.1)
         if std_n < min_defizit:
             # Reduzierter Soll praktisch erreicht: Netzstrom für <1 K lohnt nicht.
@@ -865,7 +872,14 @@ def evaluate_calculated_start(
             and temp_mitte is not None
             and temp_oben >= calc_cfg.solltemperatur_c
             and temp_mitte >= calc_cfg.solltemperatur_c
-            and diff_unten < mindestdef
+            and (
+                # Audit 13.12.2026: Auch hier den ETAPPEN-Fuehler messen
+                # (Mittag=mitte), nicht hart "unten" - sonst loest ein
+                # kalter Unterbau einen Notfall-Start aus, obwohl das
+                # Etappenziel (mitte) laengst erreicht ist.
+                (_fb_temp >= calc_cfg.solltemperatur_c)
+                if etappen_filter else (diff_unten < mindestdef)
+            )
         ):
             result.einschalten = None
             result.grund = (

@@ -221,7 +221,26 @@ def _logge_heizplan(
         return
 
     # Kompressor aus: den berechneten naechsten Start melden.
-    calc = next((e for e in (alle_ergebnisse or []) if e.name.startswith("CalcStart")), None)
+    # Audit 13.12.2026: Die erste CalcStart-Regel ist die Mittag-Etappe -
+    # ihre 12:00-Zielzeit ist abends laengst vorbei und die Zeile meldete
+    # einen sinnlosen "Start 12:00" um 18:11. Jetzt gewinnt die erste
+    # Regel mit einem Plan in der ZUKUNFT; gibt es keine, die Abend-Regel
+    # (naechster relevanter Start) - ihr vergangener Plan bleibt sichtbar,
+    # aber als Abend-Ziel gekennzeichet statt als "naechster Start".
+    _cs = [e for e in (alle_ergebnisse or []) if e.name.startswith("CalcStart")]
+    _jetzt_h = None
+    try:
+        _jetzt_h = float(jetzt_naiv.hour) + float(jetzt_naiv.minute) / 60.0
+    except Exception:
+        _jetzt_h = None
+    calc = None
+    for _e in _cs:
+        _p = (_e.regel_dict or {}).get("planned_start_hour")
+        if _p is not None and (_jetzt_h is None or float(_p) >= _jetzt_h):
+            calc = _e
+            break
+    if calc is None:
+        calc = next((e for e in _cs if e.name.endswith("Abend")), None) or (_cs[0] if _cs else None)
     plan = (calc.regel_dict or {}) if calc is not None else {}
     geplant = plan.get("planned_start_hour")
     if geplant is None:
