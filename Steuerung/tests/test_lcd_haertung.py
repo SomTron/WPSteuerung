@@ -37,10 +37,14 @@ def _state():
 @pytest.fixture(autouse=True)
 def _lcd_zustand_zuruecksetzen(monkeypatch):
     monkeypatch.setattr(main, "_lcd_fehler_zaehler", 0)
+    monkeypatch.setattr(main, "_lcd_fehler_fenster_start_mono", None)
     monkeypatch.setattr(main, "_lcd_pause_bis_mono", None)
+    monkeypatch.setattr(main, "_lcd_warnung_zuletzt_mono", None)
     monkeypatch.setattr(main, "LCD_WRITE_TIMEOUT_SEC", 0.3)
     monkeypatch.setattr(main, "LCD_FEHLER_BIS_PAUSE", 3)
     monkeypatch.setattr(main, "LCD_PAUSE_NACH_FEHLERN_SEC", 300)
+    monkeypatch.setattr(main, "LCD_FEHLER_FENSTER_SEC", 600)
+    monkeypatch.setattr(main, "LCD_WARNUNG_DROSSEL_SEC", 300)
     yield
     # Haengende Test-Threads loesen; Lock freigeben, damit Folge-Tests sauber sind.
     if main._lcd_schreib_lock.locked():
@@ -108,15 +112,63 @@ async def test_lcd_pause_nach_drei_fehlern(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_lcd_erfolg_setzt_fehlerzaehler_zurueck(monkeypatch, tmp_path):
-    """Erfolgreicher Write (True/None) loescht die Fehlerhistorie."""
+    """Erfolgreicher Write (True/None) loescht die Fehlerhistorie NICHT mehr.
+
+    Regression 13.12.2026: Sporadische I2C-Haenger (15:16/15:23) fallen
+    einzeln aus, dazwischen schreibt das Display normal. Der alte Code
+    nullte den Zaehler bei jedem Erfolg - die Pause griff nie und jede
+    Haenger-Warnung kam ungedrosselt. Jetzt: Fehlerzaehler im Fenster,
+    Erfolg laesst ihn stehen (nur das Fenster-Fenster laeuft ab)."""
     def ok(*_args):
         return True
 
     _log_umgebung(monkeypatch, tmp_path, ok)
     monkeypatch.setattr(main, "_lcd_fehler_zaehler", 2)
+    monkeypatch.setattr(main, "_lcd_fehler_fenster_start_mono", 0.0)
     await main.log_system_state(_state())
-    assert main._lcd_fehler_zaehler == 0
+    # Erfolg darf die Historie nicht loeschen (Fenster laeuft noch).
+    assert main._lcd_fehler_zaehler == 2
     assert main._lcd_pause_bis_mono is None
+
+
+@pytest.mark.asyncio
+async def test_lcd_sporadische_fehler_pausieren_trotz_erfolge(monkeypatch, tmp_path):
+    """Haenger, Erfolg, Haenger, Erfolg, Haenger -> Pause (Fix 13.12.)."""
+    zustand = {"n": 0}
+
+    def flaky(*_args):
+        zustand["n"] += 1
+        # Pattern: fail, ok, fail, ok, fail -> 3 Fehler im Fenster.
+        return zustand["n"] % 2 == 0
+
+    _log_umgebung(monkeypatch, tmp_path, flaky)
+    for _ in range(5):
+        await main.log_system_state(_state())
+    assert main._lcd_pause_bis_mono is not None
+
+
+@pytest.mark.asyncio
+async def test_lcd_timeout_warnung_wird_gedrosselt(monkeypatch, tmp_path, caplog):
+    """Zwei Haenger hintereinander -> nur eine Timeout-Warnung im Log."""
+    import logging as _logging
+
+    freigabe = threading.Event()
+
+    def haengend(*_args):
+        freigabe.wait(timeout=30)
+        return True
+
+    _log_umgebung(monkeypatch, tmp_path, haengend)
+    monkeypatch.setattr(main, "LCD_WRITE_TIMEOUT_SEC", 0.05)
+    try:
+        with caplog.at_level(_logging.WARNING):
+            await main.log_system_state(_state())
+            await main.log_system_state(_state())
+    finally:
+        freigabe.set()
+    treffer = [r for r in caplog.records
+               if "LCD-Write nach" in r.getMessage()]
+    assert len(treffer) == 1, [r.getMessage() for r in caplog.records]
 
 
 @pytest.mark.asyncio

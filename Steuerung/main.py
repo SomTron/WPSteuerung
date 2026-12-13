@@ -123,6 +123,8 @@ from constants import (
     LCD_WRITE_TIMEOUT_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
     LCD_PAUSE_NACH_FEHLERN_SEC,  # noqa: F401
     LCD_FEHLER_BIS_PAUSE,  # noqa: F401
+    LCD_FEHLER_FENSTER_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
+    LCD_WARNUNG_DROSSEL_SEC,  # noqa: F401
 )
 
 # Global objects
@@ -1869,21 +1871,46 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
 # LCD_PAUSE_NACH_FEHLERN_SEC ausgesetzt statt die Schleife zu belasten.
 _lcd_schreib_lock = threading.Lock()
 _lcd_fehler_zaehler = 0
+_lcd_fehler_fenster_start_mono: float | None = None
 _lcd_pause_bis_mono: float | None = None
+_lcd_warnung_zuletzt_mono: float | None = None
+
+
+def _lcd_warnung_darf(state, schluessel: str) -> bool:
+    """Warn-Drossel: gleichartige LCD-Warnungen hoechstens 1x je Intervall.
+
+    Ein sporadischer I2C-Haenger schreibt sonst alle paar Minuten dieselbe
+    Warnung ins Log (Befund 13.12.2026). Der Zaehler/Fenster bleibt davon
+    unberuehrt - nur das Log wird ruhig. Der Schluessel bleibt fuer
+    spaetere Trennung (timeout/fehler) reserviert.
+    """
+    global _lcd_warnung_zuletzt_mono
+    jetzt = _state_monotonic(state)
+    if (_lcd_warnung_zuletzt_mono is not None
+            and jetzt - _lcd_warnung_zuletzt_mono < LCD_WARNUNG_DROSSEL_SEC):
+        return False
+    _lcd_warnung_zuletzt_mono = jetzt
+    return True
 
 
 def _lcd_fehler_vermerken(state) -> None:
-    """Fehler/Timeout zaehlen; ab der Schwelle das LCD zeitweise pausieren."""
-    global _lcd_fehler_zaehler, _lcd_pause_bis_mono
+    """Fehler/Timeout im Fenster zaehlen; ab der Schwelle das LCD pausieren."""
+    global _lcd_fehler_zaehler, _lcd_pause_bis_mono, _lcd_fehler_fenster_start_mono
+    jetzt = _state_monotonic(state)
+    if (_lcd_fehler_fenster_start_mono is None
+            or jetzt - _lcd_fehler_fenster_start_mono > LCD_FEHLER_FENSTER_SEC):
+        _lcd_fehler_fenster_start_mono = jetzt
+        _lcd_fehler_zaehler = 0
     _lcd_fehler_zaehler += 1
     if _lcd_fehler_zaehler >= LCD_FEHLER_BIS_PAUSE:
-        _lcd_pause_bis_mono = _state_monotonic(state) + LCD_PAUSE_NACH_FEHLERN_SEC
+        _lcd_pause_bis_mono = jetzt + LCD_PAUSE_NACH_FEHLERN_SEC
         logging.warning(
             "LCD nach %d Fehlversuchen fuer %ds pausiert - Anzeige aus, "
             "Regelung/Logging laufen weiter",
             _lcd_fehler_zaehler, LCD_PAUSE_NACH_FEHLERN_SEC,
         )
         _lcd_fehler_zaehler = 0
+        _lcd_fehler_fenster_start_mono = None
 
 
 async def _schreibe_lcd_sicher(state, zeilen) -> None:
@@ -1931,20 +1958,23 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
             timeout=LCD_WRITE_TIMEOUT_SEC,
         )
     except asyncio.TimeoutError:
-        logging.warning(
-            "LCD-Write nach %.1fs nicht fertig (I2C haengt?) - "
-            "Anzeige uebersprungen, CSV/Regelung laufen weiter",
-            LCD_WRITE_TIMEOUT_SEC,
-        )
+        if _lcd_warnung_darf(state, "timeout"):
+            logging.warning(
+                "LCD-Write nach %.1fs nicht fertig (I2C haengt?) - "
+                "Anzeige uebersprungen, CSV/Regelung laufen weiter",
+                LCD_WRITE_TIMEOUT_SEC,
+            )
         _lcd_fehler_vermerken(state)
         return
     if "fehler" in ausgang:
-        logging.error("LCD-Write fehlgeschlagen: %s", ausgang["fehler"])
+        if _lcd_warnung_darf(state, "fehler"):
+            logging.error("LCD-Write fehlgeschlagen: %s", ausgang["fehler"])
         _lcd_fehler_vermerken(state)
     elif ausgang.get("ergebnis") is False:
         _lcd_fehler_vermerken(state)
-    else:
-        _lcd_fehler_zaehler = 0
+    # Erfolg loescht das Fehlerfenster NICHT mehr: sonst setzt ein einzelner
+    # erfolgreicher Write die Haenger-Historie zurueck und die Pause greift
+    # bei sporadischen Haengern nie (Befund 13.12.2026).
 
 
 async def log_system_state(state):

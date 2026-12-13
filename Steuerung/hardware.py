@@ -1,5 +1,7 @@
 import logging
 import asyncio
+import time
+
 from hardware_interface import HardwareInterface
 
 try:
@@ -105,6 +107,9 @@ class HardwareManager(HardwareInterface):
             except Exception as e:
                 if attempt < 2:
                     logging.warning(f"LCD Schreibfehler (Versuch {attempt+1}/3): {e}")
+                    # Kurze Pause: Ein sofortiger Voll-Rewrite auf einem
+                    # haengenden Bus verlaengert den Timeout nur.
+                    time.sleep(0.05)
                 else:
                     logging.error(f"LCD Schreibfehler final fehlgeschlagen: {e}")
         return False

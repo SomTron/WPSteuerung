@@ -209,6 +209,13 @@ RELAY_OFF_STATE: int = 0
 LCD_WRITE_TIMEOUT_SEC: float = 2.0
 LCD_PAUSE_NACH_FEHLERN_SEC: int = 300
 LCD_FEHLER_BIS_PAUSE: int = 3
+# Sporadische I2C-Haenger (Befund 13.12.2026, 15:16/15:23) fallen einzeln
+# aus, dazwischen schreibt das Display normal - der alte Zaehler wurde bei
+# JEDEM Erfolg genullt, sodass die Pause nie griff und jede Haenger-Warnung
+# ungedrosselt im Log landete. Fehler zaehlen jetzt in einem Fenster;
+# die Warnung selbst wird auf LCD_WARNUNG_DROSSEL_SEC gedrosselt.
+LCD_FEHLER_FENSTER_SEC: int = 600
+LCD_WARNUNG_DROSSEL_SEC: int = 300
 
 # --- Network / API ---
 # ACHTUNG: Das sind die DEFAULT-Werte. Tatsaechlich verwendet wird

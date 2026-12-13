@@ -149,7 +149,10 @@
         // 1.10.59 (12/2026): CalcStart-Mittag wie Abend - Lernkarte zeigt
         // zusaetzlich die gelernte Mittags-Zapfzeit (Band 11-17 Uhr) und
         // ihre wirksame Zielzeit (Zapfzeit -1h, sonst Rueckfall 12:00).
-        const APP_VERSION = '1.10.59';
+        // 1.10.60 (13.12.2026): Health-Timeout 10 s (der SD-Check im
+        // Health-Endpunkt darf die 5-s-Deadline nicht reißen - Befund
+        // 13.12.2026, WebApp-Meldung "Health-API Zeitueberschreitung").
+        const APP_VERSION = '1.10.60';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -174,7 +177,7 @@
         // localStorage.setItem('wp_api_key', 'DEIN_KEY');
         const NO_DATA = '—';
         const HEALTH_INTERVAL_MS = 30000;
-        const HEALTH_TIMEOUT_MS = 5000;
+        const HEALTH_TIMEOUT_MS = 10000;
         const ANALYSIS_INTERVAL_MS = 300000;
         const ANALYSIS_TIMEOUT_MS = 5000;
         const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);

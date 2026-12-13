@@ -42,7 +42,9 @@
 // (1.10.58) - Huelle neu laden.
 // v37 (12.12.2026): CalcStart-Mittag wie Abend gelernt (Mittags-Zapfzeit
 // in der Lernkarte, 1.10.59) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v37';
+// v38 (13.12.2026): Health-Timeout 10 s gegen SD-Check-Dauer (1.10.60) -
+// Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v38';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

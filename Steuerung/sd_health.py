@@ -57,16 +57,39 @@ _KERNEL_FEHLER = [
 
 
 def _dmesg_lesen() -> List[str]:
-    """Liest dmesg. Gibt [] zurueck, wenn es nicht lesbar ist (z. B. Windows)."""
+    """Liest dmesg - hart auf 2 s begrenzt. [] bei jedem Problem.
+
+    Der Health-Endpunkt laeuft mit 5-s-Client-Deadline (WebApp); ein
+    blockierendes ``open("/dev/kmsg").read()`` wartet endlos auf neue
+    Kernel-Nachrichten und ein ``dmesg`` mit 10 s Timeout sprengt die
+    Deadline immer. Beides loeste den Health-Timeout der WebApp aus
+    (Befund 13.12.2026). Darum: kmsg non-blocking und dmesg mit 2 s.
+    """
     try:
-        with open("/dev/kmsg", "r", encoding="utf-8", errors="replace") as f:
-            return f.read().splitlines()
-    except OSError:
+        import fcntl
+        fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            teile: List[bytes] = []
+            gesamt = 0
+            while gesamt < 512 * 1024:
+                try:
+                    block = os.read(fd, 65536)
+                except BlockingIOError:
+                    break
+                if not block:
+                    break
+                teile.append(block)
+                gesamt += len(block)
+            if teile:
+                return b"".join(teile).decode("utf-8", "replace").splitlines()
+        finally:
+            os.close(fd)
+    except (OSError, ImportError):
         pass
     try:
         import subprocess
         res = subprocess.run(
-            ["dmesg", "--time-format=iso"], capture_output=True, timeout=10
+            ["dmesg", "--time-format=iso"], capture_output=True, timeout=2
         )
         if res.returncode == 0:
             return res.stdout.decode("utf-8", "replace").splitlines()

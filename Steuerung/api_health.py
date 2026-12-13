@@ -33,6 +33,11 @@ def _sd_karten_status() -> dict:
         if jetzt - _SD_HEALTH_CACHE["zeit"] < _SD_HEALTH_TTL_SEC:
             return dict(_SD_HEALTH_CACHE["status"])
     status = {"sd_ok": True, "hinweise": [], "unbekannt": True}
+    # Vorab stempeln: Parallele /health-Aufrufe sehen den Platzhalter und
+    # starten keine eigene (teure) Pruefung - sonst rechnen mehrere
+    # Requests gleichzeitig an dmesg/Schreibtest und reissen die Deadline.
+    _SD_HEALTH_CACHE["zeit"] = jetzt
+    _SD_HEALTH_CACHE["status"] = status
     try:
         import sd_health
         status = sd_health.pruefe(
