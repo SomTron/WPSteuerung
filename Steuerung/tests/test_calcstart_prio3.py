@@ -12,7 +12,7 @@
    gelernter Zielzeit); die Abweichungs-Regel ist in der ausgelieferten
    Config deaktiviert.
 """
-from json_config import CalculatedStartConfig
+from json_config import CalcEtappeConfig, CalculatedStartConfig
 from priority_control import evaluate_calculated_start
 
 
@@ -138,6 +138,34 @@ class TestNachZielzeitFallback:
             kompressor_ein=True, lauf_start_regel="CalcStart-Mittag")
         assert laufend.einschalten is True, laufend.grund
         assert "begrenzter Fallback" in laufend.grund, laufend.grund
+
+    def test_mittag_fallback_misst_mitte_nicht_unten(self):
+        """Live-Befund 13.12.2026, 18:19: CalcStart-Mittag startete, weil
+        "unten" 31,4 C (8,2 K unter dem Mittag-Soll 40 C) lag - obwohl
+        "mitte" (47,7 C) das Mittagsziel laengst erfuellt hatte. Der
+        Nach-Zielzeit-Fallback muss den Etappen-Fuehler (Mittag="mitte")
+        messen, nicht pauschal "unten"."""
+        cfg = _cfg(
+            netz_fallback_erlaubt=True,
+            etappen=[CalcEtappeConfig(
+                name="Mittag", ziel_uhr=12.0, solltemperatur_c=40.0,
+                temperaturfuehler="mitte", netz_fallback_ab_uhr=10)],
+        )
+        # mitte auf Soll (47,7 >= 40), unten kalt (31,4): kein Start.
+        r = evaluate_calculated_start(
+            cfg, {"unten": 31.4, "mittig": 47.7, "oben": 48.2}, 18, 19,
+            name_override="CalcStart-Mittag", target_uhr_override=12,
+            etappen_filter=["mittag"], feedin_watt=0.0, soc=15.0)
+        assert r.einschalten is not True, r.grund
+        assert "Nach Zielzeit" in r.grund, r.grund
+
+        # mitte kalt (31,8, 8,2 K unter Soll 40): Start mit "mitte" im Text.
+        r2 = evaluate_calculated_start(
+            cfg, {"unten": 31.4, "mittig": 31.8, "oben": 48.2}, 18, 19,
+            name_override="CalcStart-Mittag", target_uhr_override=12,
+            etappen_filter=["mittag"], feedin_watt=0.0, soc=15.0)
+        assert r2.einschalten is True, r2.grund
+        assert "mitte 8.2K" in r2.grund, r2.grund
 
     def test_kleines_defizit_startet_nicht(self):
         cfg = _cfg(netz_fallback_erlaubt=True)

@@ -362,6 +362,25 @@ def evaluate_calculated_start(
     # Damit das "unten" am Abend warm bleibt, muss der Speicher VOR der
     # Zapfung um genau diesen Betrag wärmer sein.
     #
+    # Fühler des Nach-Zielzeit-Fallbacks: die Etappen-Temperaturfuehler-
+    # Zuordnung (Mittag=mitte, Abend=unten) gilt auch hier. Bisher mass der
+    # Fallback immer "unten" gegen das Etappen-Soll - bei der Mittag-Etappe
+    # (Soll 40 C an "mitte") loeste ein kalter Unterbau (unten 31,8 C um
+    # 18:19) den Start aus, obwohl mitte (47,7 C) das Mittagsziel laengst
+    # erfuellt hatte (Live-Befund 13.12.2026). Ausserhalb einer Etappe gilt
+    # wie bisher "unten".
+    _fb_fuehler = "unten"
+    _fb_temp = temp_unten
+    if etappen_filter:
+        for _et in getattr(calc_cfg, "etappen", []) or []:
+            if str(getattr(_et, "name", "")).strip().lower() == str(etappen_filter[0]).lower():
+                _fb_fuehler = str(getattr(_et, "temperaturfuehler", "unten") or "unten").strip().lower()
+                break
+        if _fb_fuehler == "mitte":
+            _fb_temp = temp_mitte if temp_mitte is not None else temp_unten
+        elif _fb_fuehler == "oben":
+            _fb_temp = temp_oben if temp_oben is not None else temp_unten
+
     # Noch vor Zielzeit?
     if current_time >= ziel_uhr:
         # Nach Zielzeit ist der Fahrplan erfuellt - bewusst kein genereller
@@ -371,7 +390,7 @@ def evaluate_calculated_start(
         # aktiviertem Netzfallback greift unten ein begrenzter Fallback.
         # Die Abweichungs-Regel ist in der ausgelieferten Config
         # deaktiviert und kann diese Luecke sonst nicht schliessen.
-        defizit_unten = max(0.0, calc_cfg.solltemperatur_c - temp_unten)
+        defizit_unten = max(0.0, calc_cfg.solltemperatur_c - _fb_temp)
         mindestdef = float(getattr(calc_cfg, "notfall_mindestdefizit_k", 0.0) or 0.0)
         # Prio 3: Begrenzter Fallback statt nur Hinweistext. Die
         # Abweichungs-Regel ist in der ausgelieferten Config deaktiviert,
@@ -401,7 +420,7 @@ def evaluate_calculated_start(
         aktiv_defizit = max(mindestdef, 8.0)
         _notfall_grenze = float(getattr(calc_cfg, "notfall_unten_c", 32.0))
         _sehr_deutlich = (
-            defizit_unten >= aktiv_defizit or temp_unten < _notfall_grenze
+            defizit_unten >= aktiv_defizit or _fb_temp < _notfall_grenze
         )
         # Hysterese fuer einen laufenden Fallback (Live-Befund 12.12.2026,
         # 13:43 -> 13:54): Bei 9,1 K startete der Fallback, bei 7,9 K und
@@ -424,7 +443,7 @@ def evaluate_calculated_start(
             _quelle_label = _quelle_grund if _quelle_ok else "Netzfallback"
             result.einschalten = True
             result.grund = (
-                f"CalcStart: Nach Zielzeit, aber unten {defizit_unten:.1f}K "
+                f"CalcStart: Nach Zielzeit, aber {_fb_fuehler} {defizit_unten:.1f}K "
                 f"unter Soll {calc_cfg.solltemperatur_c:.0f}C -> EIN "
                 f"(begrenzter Fallback; Quelle: {_quelle_label})"
             )
@@ -449,7 +468,7 @@ def evaluate_calculated_start(
         hinweis = ""
         if mindestdef > 0.0 and defizit_unten >= mindestdef:
             hinweis = (
-                f" | unten {defizit_unten:.1f}K unter "
+                f" | {_fb_fuehler} {defizit_unten:.1f}K unter "
                 f"{calc_cfg.solltemperatur_c:.0f}C: kein Nach-Zielzeit-Fallback "
                 f"(Defizit < {aktiv_defizit:.1f}K oder keine freigegebene Quelle); "
                 f"Abweichungs-Regel ist in der Config ggf. deaktiviert"

@@ -660,12 +660,13 @@ Konfigurationsschlüsseln.
      Abzug). Liegt sie hinter dem Nachtsperren-Beginn, kappt
      `calcstart_wirksame_zielzeit` sie auf den Sperrenbeginn.
      `current_time >= wirksame Zielzeit` → inaktiv („Nach Zielzeit”) –
-     **Ausnahme Prio 3:** Bei sehr deutlichem Unten-Defizit (≥ 8 K oder
-     unter `notfall_unten_c`) **und** freigegebener Quelle / Netzfallback
-     startet ein begrenzter Fallback („begrenzter Fallback”). Kleine
-     Restdefizite bleiben ohne Start (keine Dauerstarts bei falsch
-     gelernter Zielzeit; die Abweichungs-Regel ist in der ausgelieferten
-     Config deaktiviert). Im `regel_dict`/Grundtext bleiben
+     **Ausnahme Prio 3:** Bei sehr deutlichem Defizit am Etappen-Fühler
+     (≥ 8 K oder unter `notfall_unten_c`; Mittag misst `mitte`, Abend
+     `unten`) **und** freigegebener Quelle / Netzfallback startet ein
+     begrenzter Fallback („begrenzter Fallback”). Kleine Restdefizite
+     bleiben ohne Start (keine Dauerstarts bei falsch gelernter
+     Zielzeit; die Abweichungs-Regel ist in der ausgelieferten Config
+     deaktiviert). Im `regel_dict`/Grundtext bleiben
      `learned_zapf_hour` und `ziel_vorlauf_h` sichtbar.
   6. **Temperatur-Differenz:** `diff = max(0, soll - ist)` für unten/mittig/oben;
      `diff_gesamt` muss > 0 sein, sonst `AUS`.
