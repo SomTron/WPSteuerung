@@ -189,6 +189,27 @@ def _logge_heizplan(
         # Die Ausschaltgrenze der aktiven Regel ist genau das Ziel, das der
         # Lauf erreichen soll (Notfallschutz 38 C, PV 48 C, ...).
         regel_txt = f", {regel_name}" if gewinner is not None else ""
+        # CalcStart (Review 14.12.2026): Das Ziel des Laufs ist das ETAPPEN-
+        # Ziel (Soll am Etappen-Fuehler, z. B. Mittag 40 C an "mitte"), nicht
+        # die Boiler-Max-Sicherheitsgrenze (tmax 48 C). Die Engine-Ausschalt-
+        # grenze lieferte im Log "unten 24.3C -> 48.0C, erreicht ca. 13:44" -
+        # obwohl die Mittags-Etappe (150 l ab 40 C) um 12:00 erreicht sein
+        # soll. Rein diagnostische Prognose - das Regelverhalten aendert sich
+        # nicht.
+        if str(regel_name).startswith("CalcStart"):
+            _et = (getattr(gewinner, "regel_dict", None) or {}).get("etappen") or []
+            _dr = next(
+                (e for e in _et if isinstance(e, dict) and e.get("dringendste")),
+                None,
+            ) or next((e for e in _et if isinstance(e, dict)), None)
+            if _dr:
+                try:
+                    if _dr.get("solltemperatur_c") is not None:
+                        ziel_c = float(_dr["solltemperatur_c"])
+                    if _dr.get("temperaturfuehler"):
+                        sensor_name = str(_dr["temperaturfuehler"])
+                except (TypeError, ValueError):
+                    pass
         if regelfuehler is None or ziel_c is None:
             logging.info(
                 f"Heizplan (WP laeuft{regel_txt}): Zieldaten unvollstaendig - "

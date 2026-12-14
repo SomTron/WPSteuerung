@@ -219,7 +219,7 @@ class TestEtappenspezifischesSoll:
                 return 0.0
         return _Fake()
 
-    def _hole(self, monkeypatch, lauf_regel, etappen):
+    def _hole(self, monkeypatch, lauf_regel, etappen, feld="calcstart_soll_c"):
         from types import SimpleNamespace
         from datetime import datetime
         from json_config import WPSteuerungConfig
@@ -239,7 +239,7 @@ class TestEtappenspezifischesSoll:
         pcl_pv._hole_gelernte_werte(
             state, eng, {"unten": 30.0, "mittig": 35.0, "oben": 40.0},
             cfg, 0.0, None, None, 10.0, datetime(2026, 10, 15, 10, 0), None)
-        return eng.kwargs["calcstart_soll_c"]
+        return eng.kwargs.get(feld)
 
     def test_etappensoll_wird_verwendet(self, monkeypatch):
         et = [CalcEtappeConfig(name="Mittag", ziel_uhr=13.0,
@@ -252,6 +252,22 @@ class TestEtappenspezifischesSoll:
                                solltemperatur_c=40.0, temperaturfuehler="mitte")]
         # Andere Regel -> kein Etappensoll -> Basis (42).
         assert self._hole(monkeypatch, "CalcStart-Abend", et) == 42.0
+
+    def test_etappen_ziel_erreicht_die_lernengine(self, monkeypatch):
+        """Review 14.12.2026: Die Lernengine misst die Start-Korrektur am
+        Nutzvolumen-Ziel der Etappe (nicht an "alle drei Fuehler >= Soll").
+        Dafuer muss das Ziel mit Volumen/Nutztemperatur durchgereicht werden."""
+        et = [CalcEtappeConfig(name="Mittag", ziel_uhr=13.0,
+                               solltemperatur_c=40.0, temperaturfuehler="mitte",
+                               nutzbares_volumen_l=150.0)]
+        ziel = self._hole(monkeypatch, "CalcStart-Mittag", et, feld="calcstart_ziel")
+        assert ziel is not None, "calcstart_ziel fehlt beim update()-Aufruf"
+        assert ziel["nutzvolumen_l"] == 150.0
+        assert ziel["fuehler"] == "mitte"
+        assert ziel["volumen_l"] == 300.0
+        assert ziel["nutztemp_c"] == 40.0
+        # Ohne Etappenzuordnung bleibt das Ziel aus (altes Verhalten).
+        assert self._hole(monkeypatch, "Abweichung", et, feld="calcstart_ziel") is None
 
 
 if __name__ == "__main__":

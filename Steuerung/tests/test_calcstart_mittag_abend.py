@@ -167,6 +167,37 @@ def test_ohne_vorlauf_gilt_die_zapfzeit_selb():
     assert e.regel_dict["ziel_vorlauf_h"] == 0.0, e.grund
 
 
+def test_gelernte_zielzeit_gilt_auch_im_etappenplan():
+    """Review 14.12.2026: Der Etappenplan (Anzeige) rechnete mit der
+    KONFIGURIERTEN Etappen-Zielzeit (18:00), waehrend die Regel mit der
+    gelernten Zapfzeit minus Vorlauf entschied (17:30). Die WebApp zeigte
+    dann "Start ... -> 18:00 (gelernt)" und einen zu grossen Puffer. Jetzt
+    gilt dieselbe Zielzeit fuer Anzeige und Entscheidung."""
+    abend = _calc("CalcStart-Abend", CALC.target_uhr, gelernt=18.5)
+    assert abend.regel_dict["target_hour"] == 17.5, abend.grund
+    et = abend.regel_dict["etappen"][0]
+    assert et["ziel_uhr"] == 17.5, et
+    # Start/Puffer werden mit derselben Zielzeit gerechnet.
+    assert et["start_uhr"] == round(
+        17.5 - et["hours_needed"] - et.get("dip_aufschlag_h", 0.0)
+        - et.get("start_korrektur_h", 0.0), 2), et
+
+    # Ohne verlaessliche Lernung bleibt es bei der konfigurierten 18:00.
+    ohne = _calc("CalcStart-Abend", CALC.target_uhr, gelernt=None)
+    assert ohne.regel_dict["target_hour"] == 18.0
+    assert ohne.regel_dict["etappen"][0]["ziel_uhr"] == 18.0
+
+    # Mittag symmetrisch: Zapfzeit 13:30 -> wirksam 12:30.
+    mittag = pc.evaluate_calculated_start(
+        CALC, TEMPS, 9, 57, learned_target_hour=18.5,
+        learned_mittag_target_hour=13.5,
+        name_override="CalcStart-Mittag",
+        target_uhr_override=CALC.target_mittag_uhr,
+        etappen_filter=["mittag"], **MIT_PV)
+    assert mittag.regel_dict["target_hour"] == 12.5, mittag.grund
+    assert mittag.regel_dict["etappen"][0]["ziel_uhr"] == 12.5
+
+
 def test_ohne_etappenfilter_bleibt_der_plan_vollstaendig():
     """Aufrufer ohne Etappen-Zuordnung sehen weiterhin alle Etappen."""
     e = pc.evaluate_calculated_start(

@@ -272,6 +272,30 @@ def evaluate_calculated_start(
     # bewertet (Mittag <-> "Mittag", Abend <-> "Abend").
     etappen_plan: List[Dict] = []
     etappen_hours: Optional[float] = None
+    # Wirksame Zielzeit VOR dem Etappenplan bestimmen (Review 14.12.2026):
+    # Bei einer Einzel-Etappen-Regel (etappen_filter) muessen Anzeige und
+    # Entscheidung dieselbe Zielzeit sehen. Vorher rechnete der Plan mit der
+    # KONFIGURIERTEN Etappen-Zielzeit (18:00), waehrend die Regel mit der
+    # GELERNTEN Zapfzeit minus Vorlauf (17:30) entschied - die WebApp zeigte
+    # "Start ... -> 18:00 (gelernt)" und einen zu grossen Puffer.
+    _etappen_ziel_override: Optional[float] = None
+    if etappen_filter:
+        _et_eigene_ziel = None
+        for _et in getattr(calc_cfg, "etappen", []) or []:
+            if (str(getattr(_et, "name", "")).strip().lower()
+                    == str(etappen_filter[0]).lower()
+                    and getattr(_et, "ziel_uhr", None) is not None):
+                _et_eigene_ziel = float(_et.ziel_uhr)
+                break
+        if _wirksame_zapfzeit is not None and ziel_uhr_quelle == "gelernt":
+            _et_roh = max(0.0, float(_wirksame_zapfzeit) - _ziel_vorlauf_h)
+        elif _et_eigene_ziel is not None:
+            _et_roh = _et_eigene_ziel
+        else:
+            _et_roh = float(ziel_uhr)
+        _etappen_ziel_override = calcstart_wirksame_zielzeit(
+            _et_roh, nachtsperre_start, nachtsperre_ende
+        )
     if getattr(calc_cfg, "etappen", None):
         etappen_ziel, etappen_soll, etappen_std, etappen_plan = _etappen_plan(
             calc_cfg, temp_dict, current_time, ziel_uhr,
@@ -295,6 +319,7 @@ def evaluate_calculated_start(
             boiler_max_fuehler=str(boiler_max_fuehler or "unten"),
             volumen_l=boiler_volumen_l,
             nutztemp_c=boiler_nutztemp_c,
+            ziel_uhr_override=_etappen_ziel_override,
         )
         if etappen_ziel is not None:
             # Hat die gefilterte Etappe eine EIGENE ziel_uhr (Live-Config:

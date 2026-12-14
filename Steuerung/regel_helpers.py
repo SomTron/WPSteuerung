@@ -674,6 +674,7 @@ def _etappen_plan(
     boiler_max_fuehler: str = "unten",
     volumen_l: Optional[float] = None,
     nutztemp_c: Optional[float] = None,
+    ziel_uhr_override: Optional[float] = None,
 ) -> Tuple[Optional[float], Optional[float], Optional[float], List[Dict[str, object]]]:
     """Dringendste Etappe bestimmen.
 
@@ -715,8 +716,18 @@ def _etappen_plan(
         name = str(getattr(etappe, "name", "Etappe") or "Etappe").strip().lower()
         if etappen_filter is not None and name not in etappen_filter:
             continue
-        ziel = (float(etappe.ziel_uhr) if getattr(etappe, "ziel_uhr", None) is not None
-                else float(ziel_uhr_default))
+        if ziel_uhr_override is not None:
+            # Einzel-Etappen-Regel (CalcStart-Mittag/-Abend): Der Aufrufer hat
+            # die wirksame Zielzeit bereits bestimmt (gelernte Zapfzeit minus
+            # Vorlauf bzw. Etappen-Zielzeit). Sie gilt auch fuer die Anzeige -
+            # vorher rechnete der Plan mit der KONFIGURIERTEN Etappen-Zielzeit
+            # (18:00), waehrend die Regel mit der GELERNTEN (17:30) entschied
+            # (Review 14.12.2026).
+            ziel = float(ziel_uhr_override)
+        elif getattr(etappe, "ziel_uhr", None) is not None:
+            ziel = float(etappe.ziel_uhr)
+        else:
+            ziel = float(ziel_uhr_default)
         try:
             erg = _etappen_heizzeit_h(temp_dict, etappe, parameter=parameter,
                                       boiler_max_c=boiler_max_c, monat=monat,

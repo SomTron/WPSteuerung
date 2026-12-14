@@ -904,9 +904,17 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     # der berechnete naechste Start. Bewusst hier: erst jetzt sind
     # Regelfuehler, Zielgrenze und Heizrate bekannt.
     try:
+        # Beschriftung des Regelfuehlers (Review 14.12.2026): "mitte" fehlte
+        # in der Zuordnung - die Heizplan-Zeile zeigte fuer eine Regel auf
+        # "mitte" (z. B. CalcStart-Mittag) den Text "unten". Das explizite
+        # Feld des Gewinners hat Vorrang vor dem gespeicherten Spiegel.
+        _sensor_roh = str(
+            getattr(gewinner, "temperaturfuehler", None)
+            or getattr(state.control, "active_rule_sensor", "") or ""
+        ).strip().lower()
         sensor_txt = {
-            "unten": "unten", "mittig": "mittig", "oben": "oben",
-        }.get(str(getattr(state.control, "active_rule_sensor", "")).lower(), "unten")
+            "unten": "unten", "mitte": "mitte", "mittig": "mittig", "oben": "oben",
+        }.get(_sensor_roh, "unten")
         ziel_c = None
         if gewinner is not None:
             ziel_c = _extract_ausschaltpunkt(gewinner, effektive_config)

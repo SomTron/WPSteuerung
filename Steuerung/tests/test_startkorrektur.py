@@ -697,6 +697,50 @@ class TestEtappen:
         assert eng.get_start_korrektur_min(0, "Abend") == pytest.approx(0.0)
 
 
+class TestEtappenNutzvolumen:
+    """Review 14.12.2026: Konfigurierte Etappen enden am NUTZVOLUMEN
+    (Abend 120 l ab 40 C), nicht an "alle drei Fuehler >= Soll". Der alte
+    Vergleich min(alle drei) >= Soll wertete jeden planmaessig beendeten Lauf
+    als Ziel-Verfehlung (unten ist am Etappenende regulaer kuehler als 41 C)
+    und trieb die Korrektur bis an den +45-min-Anschlag ("+43min" im Log)."""
+
+    _ZIEL = {"nutzvolumen_l": 120.0, "fuehler": "unten",
+             "volumen_l": 300.0, "nutztemp_c": 40.0}
+
+    @staticmethod
+    def _lauf(eng, start, end_temps, soll, regel, ziel):
+        tup = {"unten": end_temps[0], "mittig": end_temps[1], "oben": end_temps[2]}
+        eng.update(start, {"unten": 30.0, "mittig": 30.0, "oben": 40.0}, True,
+                   calcstart_soll_c=soll, lauf_start_regel=regel,
+                   calcstart_ziel=ziel)
+        eng.update(start + timedelta(minutes=90), tup, False,
+                   calcstart_soll_c=soll, calcstart_ziel=ziel)
+
+    def test_gedecktes_nutzvolumen_ist_planmaessig(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Ziel gedeckt (120 l ab 40 C), unten 37,5 C < Soll 42 C.
+        for tag in _nacheinander(_WERKTAG, 5, wochenende=False):
+            self._lauf(eng, tag, (37.5, 38.0, 48.0), 42.0, "CalcStart-Abend",
+                       self._ZIEL)
+        assert eng.get_start_korrektur_min(3, "Abend") == pytest.approx(0.0)
+
+    def test_verfehltes_nutzvolumen_zaehlt_noch(self, tmp_path):
+        eng = _engine(tmp_path)
+        # Nur ~30 l (unten 30 / mittig 32 / oben 36): Volumen verfehlt.
+        for tag in _nacheinander(_WERKTAG, 3, wochenende=False):
+            self._lauf(eng, tag, (30.0, 32.0, 36.0), 42.0, "CalcStart-Abend",
+                       self._ZIEL)
+        assert eng.get_start_korrektur_min(3, "Abend") > 0.0
+
+    def test_ohne_etappenziel_gilt_die_alte_messung(self, tmp_path):
+        """Alte Aufrufer (ohne calcstart_ziel) verhalten sich unveraendert."""
+        eng = _engine(tmp_path)
+        for tag in _nacheinander(_WERKTAG, 3, wochenende=False):
+            self._lauf(eng, tag, (37.5, 38.0, 48.0), 42.0, "CalcStart-Abend",
+                       None)
+        assert eng.get_start_korrektur_min(3, "Abend") > 0.0
+
+
 class TestConfigValidatoren:
     """#4: LearningConfig__post_init__ klemmt Fehlkonfiguration."""
 

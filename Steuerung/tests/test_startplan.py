@@ -373,6 +373,41 @@ def test_startplan_waehlt_abend_wenn_mittag_vergangen(caplog):
     assert "12:00" not in z, z
 
 
+def test_heizplan_nennt_fuer_calcstart_das_etappenziel(caplog):
+    """Review 14.12.2026: Im laufenden CalcStart-Zyklus zeigte die
+    Heizplan-Zeile die Boiler-Max-Grenze (tmax 48 C) und den falschen
+    Fuehler ("unten" statt "mitte") - "unten 24.3C -> 48.0C, erreicht ca.
+    13:44" trotz Mittags-Etappe (150 l ab 40 C um 12:00). Jetzt: Soll der
+    dringendsten Etappe am Etappen-Fuehler."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import priority_control_logic as pcl
+
+    class E:
+        name = "CalcStart-Mittag"
+        grund = "x"
+        temperaturfuehler = "mitte"
+        regel_dict = {"etappen": [{
+            "name": "Mittag", "solltemperatur_c": 40.0,
+            "temperaturfuehler": "mitte", "dringendste": True,
+        }]}
+
+    state = SimpleNamespace(
+        control=SimpleNamespace(kompressor_ein=True, active_rule_sensor="Unbekannt")
+    )
+    pcl._last_heizplan_log = None
+    with caplog.at_level(logging.INFO, logger="root"):
+        pcl._logge_heizplan(
+            state, E(), [E()], 24.9, "unten", 48.0, 5.6,
+            datetime(2026, 12, 14, 9, 30),
+        )
+    z = caplog.records[0].getMessage()
+    assert z.startswith("Heizplan (WP laeuft, CalcStart-Mittag)"), z
+    assert "mitte" in z and "40.0C" in z, z
+    assert "48.0C" not in z, z
+
+
 def test_fmt_uhrzeit_uebersteht_unsinnige_werte():
     import priority_control_logic as pcl
     assert pcl._fmt_uhrzeit(None) == "?"

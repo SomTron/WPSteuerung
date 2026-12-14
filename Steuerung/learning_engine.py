@@ -869,6 +869,9 @@ class LearningEngine:
         # Start-Regel des laufenden Zyklus (fuer die Start-Korrektur: nur
         # CalcStart-Laeufe zaehlen, keine Legionellen-/PV-/Netz-Laeufe).
         self._cycle_start_regel: Optional[str] = None
+        # Zielkriterium des laufenden Zyklus (Etappen-Nutzvolumen, Review
+        # 14.12.2026) - siehe _vermerke_startkorrektur.
+        self._cycle_calcstart_ziel: Optional[Dict[str, Any]] = None
         self._last_temps: Optional[Dict[str, Optional[float]]] = None
         self._last_temp_time: Optional[datetime] = None
         # Laufender Zapfungs-Vorgang (max. Abfall/Flanke werden verfolgt,
@@ -2754,6 +2757,7 @@ class LearningEngine:
         lauf_start_regel: Optional[str] = None,
         kaltwasser_c: Optional[float] = None,
         speicher_volumen_l: Optional[float] = None,
+        calcstart_ziel: Optional[Dict[str, Any]] = None,
     ):
         """
         Wird jeden Regelzyklus aufgerufen.
@@ -3042,12 +3046,20 @@ class LearningEngine:
             }
             # Start-Regel beim Zyklus-Start festhalten (nur CalcStart zaehlt).
             self._cycle_start_regel = lauf_start_regel
+            # Etappen-Ziel (Nutzvolumen) fuer die Start-Korrektur festhalten -
+            # beim Zyklus-Ende ist der Lauf-Kontext ggf. schon gewechselt.
+            self._cycle_calcstart_ziel = (
+                calcstart_ziel if isinstance(calcstart_ziel, dict) else None
+            )
             self._cycle_feedin_ws = 0.0
             self._cycle_soc_sum_ws = 0.0
             self._cycle_secs = 0.0
 
         elif not compressor_is_on and self._last_compressor_state and self._cycle_start_time is not None:
-            self._finalize_cycle(now, temp_dict, calcstart_soll_c=calcstart_soll_c)
+            self._finalize_cycle(
+                now, temp_dict, calcstart_soll_c=calcstart_soll_c,
+                calcstart_ziel=self._cycle_calcstart_ziel,
+            )
 
         # Zapfung erkennen (nur bei ausgeschaltetem Kompressor)
         if not compressor_is_on:
@@ -3344,7 +3356,8 @@ class LearningEngine:
             delta_ist, delta_sim, neu, self.data.speicher_leistung_samples)
 
     def _finalize_cycle(self, now: datetime, temp_dict: Dict[str, Optional[float]],
-                        calcstart_soll_c: Optional[float] = None):
+                        calcstart_soll_c: Optional[float] = None,
+                        calcstart_ziel: Optional[Dict[str, Any]] = None):
         """Wertet einen abgeschlossenen Heizzyklus aus."""
         if self._cycle_start_time is None or self._cycle_start_temps is None:
             return
@@ -3592,12 +3605,14 @@ class LearningEngine:
 
         # Start-Korrektur: Ziel-Verfehlung / Zu-frueh zaehlen (nicht lernend).
         self._vermerke_startkorrektur(
-            now, start, temp_dict, calcstart_soll_c=calcstart_soll_c
+            now, start, temp_dict, calcstart_soll_c=calcstart_soll_c,
+            calcstart_ziel=calcstart_ziel,
         )
 
         self._cycle_start_time = None
         self._cycle_start_temps = None
         self._cycle_start_regel = None
+        self._cycle_calcstart_ziel = None
 
     # ── Start-Korrektur (Ziel-Verfehlung / Zu-frueh) ───────
 
@@ -3634,7 +3649,8 @@ class LearningEngine:
 
     def _vermerke_startkorrektur(self, now: datetime, start: datetime,
                                  temp_dict: Dict[str, Optional[float]],
-                                 calcstart_soll_c: Optional[float] = None):
+                                 calcstart_soll_c: Optional[float] = None,
+                                 calcstart_ziel: Optional[Dict[str, Any]] = None):
         """EWMA-Start-Korrektur je Tagtyp UND Etappe (Mittag/Abend).
 
         Aus der Temperaturabweichung am Zyklus-Ende wird ueber die gelernte
@@ -3642,6 +3658,9 @@ class LearningEngine:
         DREI Fuehler gehen ein (der kaelteste entscheidet). Nur CalcStart-Laeufe
         zaehlen; die Etappe wird aus dem Regelnamen abgeleitet. Nach
         Inaktivitaet oder Saisonwechsel wird zurueckgesetzt (#2).
+
+        Fuer konfigurierte Etappen gilt das ETAPPEN-Ziel (Nutzvolumen, z. B.
+        Abend 120 l ab 40 C) - siehe unten (Review 14.12.2026).
         """
         cfg = self.data.config
         if not getattr(cfg, "start_korrektur_aktiv", True):
@@ -3692,8 +3711,40 @@ class LearningEngine:
         if rate <= 0.0:
             return
 
+        # Etappen-Ziel (Review 14.12.2026): Konfigurierte Etappen beenden den
+        # Lauf an ihrem NUTZVOLUMEN. Vergleicht man danach min(alle drei) mit
+        # dem Soll, ist jeder planmaessige Lauf eine "Ziel-Verfehlung" (unten
+        # ist am Etappenende regulaer kuehler als 41 C) - die Korrektur lief
+        # bis an den +45-min-Anschlag (Betriebslog 13.12.2026: "+43min").
+        # Deckt der Lauf das Nutzvolumen, war er planmaessig (beob = 0).
+        _ziel_met: Optional[bool] = None
+        if isinstance(calcstart_ziel, dict):
+            try:
+                _nv = float(calcstart_ziel.get("nutzvolumen_l") or 0.0)
+            except (TypeError, ValueError):
+                _nv = 0.0
+            if _nv > 0.0:
+                try:
+                    from boiler_modell import schaetze_warmwasser
+                    _gv = float(
+                        calcstart_ziel.get("volumen_l")
+                        or DEFAULT_SPEICHER_VOLUMEN_L)
+                    _gt = float(calcstart_ziel.get("nutztemp_c") or 40.0)
+                    _liter, _ = schaetze_warmwasser(
+                        {"unten": temp_dict.get("unten"),
+                         "mittig": temp_dict.get("mittig"),
+                         "oben": temp_dict.get("oben")},
+                        volumen_l=_gv, nutztemp_c=_gt,
+                    )
+                    _ziel_met = float(_liter) >= _nv
+                except Exception:
+                    _ziel_met = None
+
         # Beobachtung (Minuten): + = zu spaet (Start frueher), - = zu frueh.
-        if min_sensor < soll - toleranz:
+        if _ziel_met is True:
+            beob = 0.0
+            grund = "im Zielbereich"
+        elif min_sensor < soll - toleranz:
             deficit_k = (soll - toleranz) - min_sensor
             beob = deficit_k / rate * 60.0
             grund = "Ziel-Verfehlung"

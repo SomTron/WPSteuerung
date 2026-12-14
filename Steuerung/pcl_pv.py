@@ -344,12 +344,32 @@ def _hole_gelernte_werte(
     # systematisch daneben. Die Zuordnung erfolgt ueber den Regelnamen
     # ("CalcStart-Mittag" -> Etappe "Mittag").
     _lauf_regel = (getattr(state.control, "_lauf_start_regel", None) or "")
+    # Zielkriterium der Etappe (Review 14.12.2026): Konfigurierte Etappen
+    # enden an ihrem NUTZVOLUMEN (Mittag 150 l, Abend 120 l ab 40 C), nicht
+    # an "alle drei Fuehler >= Soll". Die Lernengine muss das wissen, sonst
+    # wertet sie jeden planmaessig beendeten Lauf als Ziel-Verfehlung
+    # (unten ist am Etappenende regulaer kuehler als 41 C) und treibt die
+    # Start-Korrektur bis an den +45-min-Anschlag (Betriebslog "+43min").
+    _calc_ziel = None
     if _lauf_regel:
         for _et in getattr(effektive_config.calculated_start, "etappen", None) or []:
             _ename = str(getattr(_et, "name", "") or "").strip().lower()
             if _ename and _ename in _lauf_regel.lower():
                 _calc_soll_basis = float(
                     getattr(_et, "solltemperatur_c", _calc_soll_basis))
+                _nv = getattr(_et, "nutzbares_volumen_l", None)
+                if (
+                    isinstance(_nv, (int, float))
+                    and not isinstance(_nv, bool)
+                    and float(_nv) > 0.0
+                ):
+                    _calc_ziel = {
+                        "nutzvolumen_l": float(_nv),
+                        "fuehler": str(getattr(_et, "temperaturfuehler", "") or ""),
+                        "volumen_l": float(_vol_l or 0.0),
+                        "nutztemp_c": float(
+                            getattr(_bm, "nutztemp_c", None) or 40.0),
+                    }
                 break
     # #1: Soll INKL. Vorhaltung - Grundlage der Ziel-Verfehlungsmessung.
     _calc_soll_eff = (_calc_soll_basis + max(0.0, zapf_vorhaltung_k)) or None
@@ -401,6 +421,8 @@ def _hole_gelernte_werte(
         # Grundlage, um am Zyklus-Ende zu werten, ob das Ziel (alle drei
         # Fuehler) erreicht wurde (#1). Ohne ihn bleibt die Korrektur neutral.
         calcstart_soll_c=_calc_soll_eff,
+        # Etappen-Ziel (Nutzvolumen) fuer die Start-Korrektur - siehe oben.
+        calcstart_ziel=_calc_ziel,
         # Start-Regel des laufenden Zyklus - nur CalcStart-Laeufe zaehlen fuer
         # die Start-Korrektur (keine Legionellen-/PV-/Netz-Laeufe).
         lauf_start_regel=getattr(state.control, "_lauf_start_regel", None),
