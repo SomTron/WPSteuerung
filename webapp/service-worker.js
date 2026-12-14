@@ -44,7 +44,9 @@
 // in der Lernkarte, 1.10.59) - Huelle neu laden.
 // v38 (13.12.2026): Health-Timeout 10 s gegen SD-Check-Dauer (1.10.60) -
 // Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v38';
+// v39 (14.12.2026): Analyse-Timeout 12 s, eigene Poll-Timer fuer
+// Health/Analyse/Fehler (1.10.61) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v39';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

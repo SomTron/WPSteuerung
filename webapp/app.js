@@ -152,7 +152,12 @@
         // 1.10.60 (13.12.2026): Health-Timeout 10 s (der SD-Check im
         // Health-Endpunkt darf die 5-s-Deadline nicht reißen - Befund
         // 13.12.2026, WebApp-Meldung "Health-API Zeitueberschreitung").
-        const APP_VERSION = '1.10.60';
+        // 1.10.61 (14.12.2026): Analyse-Timeout 12 s; Health/Analyse/
+        // Fehler laufen ueber eigene Timer statt nur nach erfolgreichem
+        // Statusabruf (Befund 14.12.2026, 10:00-10:03: alle vier Abrufe
+        // timeouteten gleichzeitig - ein haengender Statusabruf riss
+        // die anderen Polls mit, weil fetchStatus sie startete).
+        const APP_VERSION = '1.10.61';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -179,7 +184,7 @@
         const HEALTH_INTERVAL_MS = 30000;
         const HEALTH_TIMEOUT_MS = 10000;
         const ANALYSIS_INTERVAL_MS = 300000;
-        const ANALYSIS_TIMEOUT_MS = 5000;
+        const ANALYSIS_TIMEOUT_MS = 12000;
         const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
         const valueOrDash = (value) => value === null || value === undefined || value === '' ? NO_DATA : value;
 
@@ -407,6 +412,8 @@
         let healthRequestActive = false;
         let analysisRequestActive = false;
         let analysisPollTimer = null;
+        let healthPollTimer = null;
+        let errorPollTimer = null;
 
         function formatAge(seconds) {
             if (!Number.isFinite(seconds)) return NO_DATA;
@@ -2979,6 +2986,35 @@
             fontLink.addEventListener('load', function () { fontLink.media = 'all'; });
         })();
 
+        // Eigene Poll-Schleifen fuer Health/Analyse/Fehler (1.10.61):
+        // Bisher wurden fetchHealth/fetchAnalysis/fetchErrors NUR nach
+        // erfolgreichem fetchStatus im selben Aufruf gestartet. Haengt
+        // /status (z. B. SD-Stall um 10:03 am 14.12.2026), timeouteten
+        // dadurch alle drei anderen Abrufe gleich mit - obwohl ihre
+        // Routen Sekunden auparavant noch schnell antworteten. Jetzt
+        // laufen sie auf eigenen Timern; fetchStatus ruft sie weiter
+        // opportun (sofort nach Erfolg), aber sie haengen nicht mehr
+        // an dessen Erfolg.
+        function startHealthPolling(delay = HEALTH_INTERVAL_MS) {
+            window.clearTimeout(healthPollTimer);
+            healthPollTimer = window.setTimeout(async () => {
+                if (!document.hidden && navigator.onLine) {
+                    try { await fetchHealth(true); } catch (e) { /* gemeldet */ }
+                }
+                startHealthPolling();
+            }, delay);
+        }
+
+        function startErrorPolling(delay = ERROR_INTERVAL_MS) {
+            window.clearTimeout(errorPollTimer);
+            errorPollTimer = window.setTimeout(async () => {
+                if (!document.hidden && navigator.onLine) {
+                    try { await fetchErrors(true); } catch (e) { /* gemeldet */ }
+                }
+                startErrorPolling();
+            }, delay);
+        }
+
         function startAnalysisPolling(delay = ANALYSIS_INTERVAL_MS) {
             window.clearTimeout(analysisPollTimer);
             // Gleiches Muster wie startStatusPolling: ohne finally kann ein
@@ -3070,6 +3106,8 @@
 
             startStatusPolling();
             startAnalysisPolling();
+            startHealthPolling();
+            startErrorPolling();
 
             // Fehlerhistorie: Karten-Button oeffnet/schliesst die Liste.
             const btnHisto = document.getElementById('btn-error-history');

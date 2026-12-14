@@ -24,32 +24,69 @@ _SD_HEALTH_CACHE: dict = {"zeit": None, "status": None}
 _SD_HEALTH_TTL_SEC = 300.0
 
 
+import threading as _threading
+
+_SD_PRUEFUNG_LAUEFT: bool = False
+_SD_PRUEFUNG_LOCK = _threading.Lock()
+
+
+def _sd_pruefung_im_hintergrund() -> None:
+    """SD-Pruefung in einem Hintergrund-Thread (Single-Flight).
+
+    Live-Befund 14.12.2026, 10:00-10:03: Alle vier WebApp-Abrufe
+    (Analyse/Health/Errors/Status) timeouteten gleichzeitig. Der
+    SD-Check laeuft mit dmesg (bis 2 s) + fsync-Schreibtest synchron
+    im /health-Request - der erste Aufrufer nach TTL-Ablauf wartet
+    die volle Pruefung ab, und haengt die SD-Karte, haengt der
+    Request mit. Jetzt: Platzhalter sofort, Pruefung im Hintergrund;
+    der Cache wird erst vom Hintergrund-Thread aktualisiert.
+    """
+    global _SD_PRUEFUNG_LAUEFT
+    with _SD_PRUEFUNG_LOCK:
+        if _SD_PRUEFUNG_LAUEFT:
+            return
+        _SD_PRUEFUNG_LAUEFT = True
+
+    def _job() -> None:
+        global _SD_PRUEFUNG_LAUEFT
+        try:
+            import sd_health
+            status = sd_health.pruefe(
+                os.path.dirname(api.HEIZUNGSDATEN_CSV) or ".",
+                api.HEIZUNGSDATEN_CSV,
+            )
+        except Exception as exc:
+            status = {"sd_ok": True, "hinweise": [], "unbekannt": True,
+                      "fehler": f"{type(exc).__name__}: {exc}"}
+        import time as _time
+        _SD_HEALTH_CACHE["zeit"] = _time.time()
+        _SD_HEALTH_CACHE["status"] = status
+        with _SD_PRUEFUNG_LOCK:
+            _SD_PRUEFUNG_LAUEFT = False
+
+    try:
+        _threading.Thread(target=_job, name="sd-health", daemon=True).start()
+    except Exception:
+        with _SD_PRUEFUNG_LOCK:
+            _SD_PRUEFUNG_LAUEFT = False
+        logging.debug("SD-Health-Hintergrundthread nicht startbar", exc_info=True)
+
+
 def _sd_karten_status() -> dict:
-    """Liefert den SD-Karten-Status (gecacht)."""
+    """Liefert den SD-Karten-Status (gecacht, nie synchron geprueft)."""
     import time
 
     jetzt = time.time()
     if _SD_HEALTH_CACHE["zeit"] is not None:
         if jetzt - _SD_HEALTH_CACHE["zeit"] < _SD_HEALTH_TTL_SEC:
             return dict(_SD_HEALTH_CACHE["status"])
-    status = {"sd_ok": True, "hinweise": [], "unbekannt": True}
-    # Vorab stempeln: Parallele /health-Aufrufe sehen den Platzhalter und
-    # starten keine eigene (teure) Pruefung - sonst rechnen mehrere
-    # Requests gleichzeitig an dmesg/Schreibtest und reissen die Deadline.
+    # Kalt/abgelaufen: Platzhalter sofort liefern und die Pruefung im
+    # Hintergrund anstossen (stale-while-revalidate wie bei /status).
     _SD_HEALTH_CACHE["zeit"] = jetzt
-    _SD_HEALTH_CACHE["status"] = status
-    try:
-        import sd_health
-        status = sd_health.pruefe(
-            os.path.dirname(api.HEIZUNGSDATEN_CSV) or ".",
-            api.HEIZUNGSDATEN_CSV,
-        )
-    except Exception as exc:
-        status = {"sd_ok": True, "hinweise": [], "unbekannt": True,
-                  "fehler": f"{type(exc).__name__}: {exc}"}
-    _SD_HEALTH_CACHE["zeit"] = jetzt
-    _SD_HEALTH_CACHE["status"] = status
-    return status
+    _sd_pruefung_im_hintergrund()
+    status = _SD_HEALTH_CACHE.get("status") or {
+        "sd_ok": True, "hinweise": [], "unbekannt": True}
+    return dict(status)
 
 
 def _versions_kennung() -> str:
@@ -237,8 +274,49 @@ def _read_error_tail(max_bytes: int = ERROR_TAIL_BYTES) -> list:
     return _parse_fehlerzeilen(text)
 
 
+_ERROR_REFRESH_LAUEFT: bool = False
+_ERROR_REFRESH_LOCK = _threading.Lock()
+
+
+def _fehler_refresh_starten() -> None:
+    """Liest den Fehlerlog-Tail im Hintergrund (Single-Flight).
+
+    Wie der SD-Check (Befund 14.12.2026): Der 512-KB-Tail-Read darf
+    den /errors-Request nicht aufhalten - die WebApp bricht sonst ab,
+    obwohl ein gueltiger Cache-Stand vorhanden waere.
+    """
+    global _ERROR_REFRESH_LAUEFT
+    with _ERROR_REFRESH_LOCK:
+        if _ERROR_REFRESH_LAUEFT:
+            return
+        _ERROR_REFRESH_LAUEFT = True
+
+    def _job() -> None:
+        global _ERROR_REFRESH_LAUEFT
+        try:
+            eintraege = _read_error_tail()
+        except Exception as exc:  # Diagnose darf die API nie ausfallen lassen
+            logging.warning("Fehlerlog nicht lesbar: %s", exc)
+            eintraege = []
+        api._ERROR_CACHE["eintraege"] = eintraege
+        api._ERROR_CACHE["zeit"] = datetime.now()
+        with _ERROR_REFRESH_LOCK:
+            _ERROR_REFRESH_LAUEFT = False
+
+    try:
+        _threading.Thread(target=_job, name="fehlerlog-tail", daemon=True).start()
+    except Exception:
+        with _ERROR_REFRESH_LOCK:
+            _ERROR_REFRESH_LAUEFT = False
+        logging.debug("Fehlerlog-Refresh nicht startbar", exc_info=True)
+
+
 def fehler_historie(limit: int = 100, nur_ab_warnung: bool = True):
-    """Strukturierte Fehlerhistorie fuer die WebApp (neueste zuerst)."""
+    """Strukturierte Fehlerhistorie fuer die WebApp (neueste zuerst).
+
+    Stale-while-revalidate: Der Request liest nur den Cache und stoesst
+    bei kaltem/abgelaufenem Stand den Refresh im Hintergrund an - er
+    wartet nie auf den SD-Read."""
     jetzt = datetime.now()
     cache = api._ERROR_CACHE
     eintraege = cache.get("eintraege")
@@ -248,13 +326,8 @@ def fehler_historie(limit: int = 100, nur_ab_warnung: bool = True):
         or geholt is None
         or (jetzt - geholt).total_seconds() > ERROR_CACHE_TTL_SEC
     ):
-        try:
-            eintraege = _read_error_tail()
-        except Exception as exc:  # Diagnose darf die API nie ausfallen lassen
-            logging.warning("Fehlerlog nicht lesbar: %s", exc)
-            eintraege = []
-        cache["eintraege"] = eintraege
-        cache["zeit"] = jetzt
+        _fehler_refresh_starten()
+        eintraege = cache.get("eintraege") or []
 
     if nur_ab_warnung:
         eintraege = [e for e in eintraege if _STUFEN_RANG.get(e["level"], 0) >= 30]

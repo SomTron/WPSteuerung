@@ -581,13 +581,34 @@ def test_fehlerstufen_sind_kompakt():
     assert api._fehler_einstufung("INFO") == "info"
 
 
+def _historie_warten(monkeypatch, **kw):
+    """Stoesst den Hintergrund-Refresh an (1. Aufruf, stale-while-
+    revalidate, Befund 14.12.2026), wartet auf die Cache-Fuellung und
+    liefert den naechsten fehler_historie-Aufruf mit frischen Daten."""
+    import time
+
+    from datetime import datetime, timedelta
+
+    api.fehler_historie(**kw)  # Refresh anstossen (liefert ggf. leer)
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        cache = getattr(api, "_ERROR_CACHE", {})
+        if cache.get("eintraege") is not None:
+            break
+        time.sleep(0.02)
+    # TTL abgelaufen markieren, damit der naechste Aufruf den frischen
+    # Stand aus dem Cache liefert statt erneut zu refreshen.
+    cache["zeit"] = datetime.now() - timedelta(seconds=999)
+    return api.fehler_historie(**kw)
+
+
 def test_fehler_historie_liefert_letzten_fehler_und_anzahl(tmp_path, monkeypatch):
     log = tmp_path / "error.log"
     log.write_text(FEHLERLOG, encoding="utf-8")
     monkeypatch.setattr(api, "ERROR_LOG_DATEI", str(log))
     monkeypatch.setattr(api, "_ERROR_CACHE", {"zeit": None, "eintraege": None})
 
-    daten = api.fehler_historie(limit=10, nur_ab_warnung=True)
+    daten = _historie_warten(monkeypatch, limit=10, nur_ab_warnung=True)
 
     assert daten["anzahl"] == 3          # WARNING/ERROR/CRITICAL, ohne INFO
     assert daten["letzter_fehler"]["level"] == "CRITICAL"
@@ -605,7 +626,7 @@ def test_fehler_historie_begrenzt_die_anzahl(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "ERROR_LOG_DATEI", str(log))
     monkeypatch.setattr(api, "_ERROR_CACHE", {"zeit": None, "eintraege": None})
 
-    assert api.fehler_historie(limit=5)["anzahl"] == 5
+    assert _historie_warten(monkeypatch, limit=5)["anzahl"] == 5
 
 
 def test_fehler_historie_ueberlebt_fehlende_datei(tmp_path, monkeypatch):
@@ -632,7 +653,7 @@ def test_fehler_historie_sieht_die_generationen_ohne_aktive_datei(tmp_path, monk
     monkeypatch.setattr(api, "ERROR_LOG_DATEI", str(log))
     monkeypatch.setattr(api, "_ERROR_CACHE", {"zeit": None, "eintraege": None})
 
-    daten = api.fehler_historie(limit=10, nur_ab_warnung=False)
+    daten = _historie_warten(monkeypatch, limit=10, nur_ab_warnung=False)
 
     assert daten["anzahl"] == 1, "der Fehler aus der Generation fehlt"
     assert "Gestern passiert" in daten["eintraege"][0]["message"]
@@ -648,7 +669,7 @@ def test_fehler_historie_liest_aktive_und_generation(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "ERROR_LOG_DATEI", str(log))
     monkeypatch.setattr(api, "_ERROR_CACHE", {"zeit": None, "eintraege": None})
 
-    daten = api.fehler_historie(limit=10, nur_ab_warnung=False)
+    daten = _historie_warten(monkeypatch, limit=10, nur_ab_warnung=False)
 
     assert daten["anzahl"] == 2
     nachrichten = [e["message"] for e in daten["eintraege"]]
@@ -676,7 +697,7 @@ def test_fehler_historie_meldet_den_abgedeckten_zeitraum(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "ERROR_LOG_DATEI", str(log))
     monkeypatch.setattr(api, "_ERROR_CACHE", {"zeit": None, "eintraege": None})
 
-    daten = api.fehler_historie(limit=10)
+    daten = _historie_warten(monkeypatch, limit=10)
     assert daten["vollstaendig"] is False
     assert daten["zeitraum_von"] is not None
     assert daten["zeitraum_bis"] is not None
@@ -830,3 +851,55 @@ def test_api_doku_schalter_nur_explizit_aktiv(monkeypatch):
         assert _auswertung(wert) is False, wert
     monkeypatch.setenv("WPS_API_DOCS", "1")
     assert _auswertung(os.environ.get("WPS_API_DOCS")) is True
+
+
+def test_sd_karten_status_blockiert_nicht_bei_kaltem_cache(monkeypatch):
+    """Live-Befund 14.12.2026: /health timeoutete, weil der erste
+    Aufrufer nach TTL-Ablauf die volle SD-Pruefung (dmesg + fsync)
+    synchron im Request abwartete. Jetzt liefert der Request sofort
+    den Platzhalter und die Pruefung laeuft im Hintergrund."""
+    import sys
+    import threading
+    import time
+    import types
+
+    import api_health
+
+    freigabe = threading.Event()
+
+    def langsame_pruefung(*_a, **_kw):
+        freigabe.wait(timeout=30)
+        return {"sd_ok": True, "hinweise": [], "unbekannt": False}
+
+    fake = types.ModuleType("sd_health")
+    fake.pruefe = langsame_pruefung
+    monkeypatch.setitem(sys.modules, "sd_health", fake)
+    monkeypatch.setattr(api_health, "_SD_HEALTH_CACHE",
+                        {"zeit": None, "status": None})
+    monkeypatch.setattr(api_health, "_SD_PRUEFUNG_LAUEFT", False)
+
+    start = time.monotonic()
+    status = api_health._sd_karten_status()
+    dauer = time.monotonic() - start
+    assert dauer < 1.0, f"Request hat {dauer:.2f}s geblockt statt sofort zu antworten"
+    assert status["unbekannt"] is True
+    freigabe.set()
+    for _ in range(100):
+        time.sleep(0.05)
+        current = api_health._SD_HEALTH_CACHE.get("status") or {}
+        if current.get("unbekannt") is False:
+            break
+    assert api_health._SD_HEALTH_CACHE["status"]["unbekannt"] is False
+
+
+def test_webapp_eigene_poll_timer_und_analyse_timeout():
+    """1.10.61: Health/Analyse/Fehler laufen auf eigenen Timern; der
+    Analyse-Timeout ist auf 12 s angehoben (vorher 5 s - der engste
+    aller Abrufe, Befund 14.12.2026)."""
+    wurzel = pathlib.Path(__file__).resolve().parents[2]
+    app = (wurzel / "webapp" / "app.js").read_text(encoding="utf-8")
+    assert "const ANALYSIS_TIMEOUT_MS = 12000" in app
+    assert "function startHealthPolling" in app
+    assert "function startErrorPolling" in app
+    assert "startHealthPolling();" in app
+    assert "startErrorPolling();" in app
