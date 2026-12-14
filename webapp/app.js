@@ -157,7 +157,17 @@
         // Statusabruf (Befund 14.12.2026, 10:00-10:03: alle vier Abrufe
         // timeouteten gleichzeitig - ein haengender Statusabruf riss
         // die anderen Polls mit, weil fetchStatus sie startete).
-        const APP_VERSION = '1.10.61';
+        // 1.10.62 (14.12.2026): WebApp-Review-Befunde behoben:
+        // "Unten"-Kurve war nach dem ersten Poll gruen statt orange
+        // (Object.values ueber ein Objekt mit doppeltem Farbwert), die
+        // Temperaturbalken-Farblogik setzte in beiden Zweigen is-warning
+        // (is-ok fehlte im CSS), /history/regeln lief ohne Abbruch/Timeout,
+        // fetchHealth-Force umging den Laufend-Guard, das Polling-Stopp
+        // nach 1 h Hintergrund galt nur fuers Status-Polling, /control
+        // hatte keinen Timeout, und das Zoom-Plugin braucht Hammer.js
+        // (vendor/hammer.min.js) fuer Pan/Pinch - die fruehere
+        // Chart.register-Zeile zeigte auf einen Namen, den es nicht gibt.
+        const APP_VERSION = '1.10.62';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -684,7 +694,11 @@
         }
 
         async function fetchHealth(force = false) {
-            if (!force && (healthRequestActive || Date.now() - healthLastCheckedAt < HEALTH_INTERVAL_MS)) return;
+            // Reihenfolge wie fetchErrors/fetchAnalysis: ein laufender Abruf
+            // blockt auch force - sonst koennten zwei Health-Antworten
+            // ueberholen und die aeltere den neueren Stand ueberschreiben.
+            if (healthRequestActive) return;
+            if (!force && (Date.now() - healthLastCheckedAt < HEALTH_INTERVAL_MS)) return;
             healthRequestActive = true;
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
@@ -937,7 +951,12 @@
                 try {
                     const respR = await fetch(`${API_BASE}/history/regeln?hours=${hours}&limit=1000&v=${Date.now()}`, {
                         headers: apiHeaders(),
-                        cache: 'no-store'
+                        cache: 'no-store',
+                        // Ohne signal lief dieser Aufruf am HISTORY_TIMEOUT_MS
+                        // vorbei: bei haengender Route (SD-Stall) blieb
+                        // loadHistory stehen, nachdem der Chart bereits
+                        // zerstoert war (Review 14.12.2026).
+                        signal: controller.signal
                     });
                     if (!respR.ok) {
                         throw new Error(await responseError(respR, 'Regelhistorie nicht verfügbar'));
@@ -950,7 +969,15 @@
                             return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
                         });
                     }
-                } catch (e) { console.warn('Regel-Historie nicht verfuegbar:', e); }
+                } catch (e) {
+                    // Abbruch (Zeitfensterwechsel oder Timeout) ist kein Fehler.
+                    if (!e || e.name !== 'AbortError') {
+                        console.warn('Regel-Historie nicht verfuegbar:', e);
+                    }
+                }
+                // Neuer Zeitfenster-Wunsch hat diesen Aufruf abgebrochen:
+                // dann nicht mit halben Daten (ohne Regel-Overlay) weiterbauen.
+                if (historyAbortController !== controller) return;
 
                 const namenZuIdx = new Map();
                 const idxZuFarbe = [];
@@ -1042,14 +1069,20 @@
             if (!statusData || !chart) return;
             const activeSensor = (statusData.mode.active_rule_sensor || '').toLowerCase();
             const sensorMap = { 'oben': 0, 'mittig': 1, 'mitte': 1, 'unten': 2 };
-            const sensorColors = { 'oben': '#00d4ff', 'mittig': '#51cf66', 'mitte': '#51cf66', 'unten': '#ffa94d' };
+            // Dataset-Reihenfolge in createChart(): 0 Oben, 1 Mitte, 2 Unten.
+            // Frueher stand hier eine Object.values-Zeile ueber das Farb-
+            // Objekt - das hat aber VIER Schluessel (mittig UND mitte zeigen
+            // auf denselben Farbwert). Index 2 traf damit "mitte" und faerbte
+            // die Unten-Kurve (samt Legende) gruen statt orange (Review
+            // 14.12.2026).
+            const sensorReihenFarben = ['#00d4ff', '#51cf66', '#ffa94d'];
             const sensorColorsBright = { 'oben': '#33e0ff', 'mittig': '#7adf85', 'mitte': '#7adf85', 'unten': '#ffb870' };
 
             // Alle Boiler-Sensoren zuruecksetzen (gedimmt)
             for (let i = 0; i <= 2; i++) {
                 chart.data.datasets[i].borderWidth = 1.5;
                 chart.data.datasets[i].pointRadius = 0;
-                chart.data.datasets[i].borderColor = Object.values(sensorColors)[i];
+                chart.data.datasets[i].borderColor = sensorReihenFarben[i];
                 chart.data.datasets[i].order = 2;
             }
 
@@ -1117,10 +1150,14 @@
                             + 'sichtbar, der Temperaturverlauf fehlt.');
                         return;
                     }
-                    // Zoom-Plugin registrieren
-                    if (typeof Chart.register === 'function') {
-                        try { Chart.register(chartjsPluginZoom); } catch(e) {}
-                    }
+                    // Zoom-Plugin: registriert sich beim Laden selbst
+                    // (chartjs-plugin-zoom.min.js endet mit
+                    // Chart.register(J); das UMD-Global heisst "ChartZoom").
+                    // Hier stand frueher eine Chart.register-Zeile auf einen
+                    // globalen Namen, den es nicht gibt - der ReferenceError
+                    // verschwand im leeren catch (Review 14.12.2026).
+                    // Pan/Pinch brauchen Hammer.js, das index.html VOR dem
+                    // Plugin laedt (vendor/hammer.min.js).
                     hideChartUnavailable();
                     if (chart) chart.destroy();
                     chart = new Chart(ctx, {
@@ -1276,9 +1313,14 @@
         }
 
         async function sendControl(command, params = {}) {
+            // Timeout (Review 14.12.2026): ohne Abbruch blieb ein haengender
+            // /control-Aufruf stumm - der Nutzer dachte, er haette geschaltet.
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
             try {
                 const response = await fetch(`${API_BASE}/control?ts=${Date.now()}`, {
                     method: 'POST',
+                    signal: controller.signal,
                     headers: apiHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ command, params })
                 });
@@ -1306,18 +1348,23 @@
                 }
                 await fetchStatus();
             } catch (error) {
+                const fehlerText = error.name === 'AbortError'
+                    ? 'Zeitüberschreitung - Befehl nicht bestätigt'
+                    : (error.message || 'Unbekannter API-Fehler');
                 console.error('Fehler beim Senden des Befehls:', error);
                 // Ins Steuerungs-Log (1.10.29): Ein gescheiterter Befehl ist
                 // die wichtigste Fehlerklasse ueberhaupt - der Nutzer denkt,
                 // er haette geschaltet, und es ist nichts passiert.
-                meldeAnServer('Steuerbefehl: ' + (error.message || 'Unbekannter API-Fehler'), 'befehl');
-                showControlFeedback(error.message || 'Unbekannter API-Fehler', true);
+                meldeAnServer('Steuerbefehl: ' + fehlerText, 'befehl');
+                showControlFeedback(fehlerText, true);
                 const errorPanel = document.getElementById('error-panel');
                 const errorMsg = document.getElementById('error-message');
                 if (errorPanel && errorMsg) {
-                    errorMsg.textContent = error.message || 'Unbekannter API-Fehler';
+                    errorMsg.textContent = fehlerText;
                     errorPanel.hidden = false;
                 }
+            } finally {
+                clearTimeout(timeoutId);
             }
         }
 
@@ -1380,10 +1427,12 @@
                 const pct = Math.max(0, Math.min(100, ((wert - minC) / (maxC - minC)) * 100));
                 balken.style.width = pct.toFixed(1) + '%';
                 // Farbe: nah am Ziel -> gruen, darueber -> orange, weit weg -> blau.
+                // Frueher setzten BEIDE Zweige is-warning, eine is-ok-Klasse
+                // gab es im CSS nicht (Review 14.12.2026).
                 balken.className = 'temp-bar-fill';
                 if (ziel !== null) {
                     if (wert >= ziel) balken.classList.add('is-warning');
-                    else if (wert >= ziel - 3.0) balken.classList.add('is-warning');
+                    else if (wert >= ziel - 3.0) balken.classList.add('is-ok');
                 }
             };
 
@@ -1531,7 +1580,7 @@
                         let etappenHtml = '';
                         if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
                         else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
-                        else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
+                        else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | Sensor: ' + (r.sensor || 'mitte') + ' | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
                         else if (r.typ === 'abweichung') detail = 'Sensor: ' + r.sensor + ' | Soll ' + r.soll + 'C | +' + r.ein + 'K / -' + r.aus + 'K';
                         else if (r.typ === 'wochenende') detail = 'Aktiv: ' + (r.aktiv ? 'Ja' : 'Nein') + ' | Fruehestens ' + r.fruehestens_uhr + ' Uhr';
                         else if (r.typ === 'forecast') detail = 'Vorheiz ' + r.vorheiz_c + 'C | max ' + r.max_c + 'C | schlecht<=' + r.schlecht_wmq + ' | gut>=' + r.gut_wmq + ' Wh/qm';
@@ -2596,12 +2645,12 @@
                             <div class="card-title">Aktive Regel</div>
                         </div>
                         <div class="temp-display">
-                            <span class="temp-value u-rule-name-large" id="rule-name">${mode.active_rule || 'Keine'}</span>
+                            <span class="temp-value u-rule-name-large" id="rule-name">${escapeHtml(mode.active_rule || 'Keine')}</span>
                         </div>
-                        <div class="info-row"><span class="info-label">Gewünschte Regel</span><span class="info-value" id="rule-requested">${mode.requested_rule || '—'}</span></div>
-                        <div class="info-row"><span class="info-label">Quelle beim Start</span><span class="info-value" id="rule-source">${mode.source_at_start || mode.effective_source || '—'}</span></div>
-                        <div class="info-row"><span class="info-label">Aktuell verfügbare Quelle</span><span class="info-value" id="rule-source-current">${mode.source_current || mode.effective_source || '—'}</span></div>
-                        <div class="info-row"><span class="info-label">Fuehler</span><span class="info-value" id="rule-sensor">${mode.active_rule_sensor || ''}</span></div>
+                        <div class="info-row"><span class="info-label">Gewünschte Regel</span><span class="info-value" id="rule-requested">${escapeHtml(mode.requested_rule || '—')}</span></div>
+                        <div class="info-row"><span class="info-label">Quelle beim Start</span><span class="info-value" id="rule-source">${escapeHtml(mode.source_at_start || mode.effective_source || '—')}</span></div>
+                        <div class="info-row"><span class="info-label">Aktuell verfügbare Quelle</span><span class="info-value" id="rule-source-current">${escapeHtml(mode.source_current || mode.effective_source || '—')}</span></div>
+                        <div class="info-row"><span class="info-label">Fuehler</span><span class="info-value" id="rule-sensor">${escapeHtml(mode.active_rule_sensor || '')}</span></div>
                         <div class="info-row"><span class="info-label">Entscheidung</span><span class="info-value" id="rule-decision"></span></div>
                         <div class="info-row"><span class="info-label">Einschaltpunkt</span><span class="info-value"><span id="setpoint-ein">${setpoints?.einschaltpunkt ?? NO_DATA}</span> °C</span></div>
                         <div class="info-row"><span class="info-label">Ausschaltpunkt</span><span class="info-value"><span id="setpoint-aus">${setpoints?.ausschaltpunkt ?? NO_DATA}</span> °C</span></div>
@@ -2626,7 +2675,7 @@
                             <div class="card-icon blue">🎛️</div>
                             <div class="card-title">Betriebsmodi</div>
                         </div>
-                        <div class="info-row"><span class="info-label">Modus</span><span class="info-value" id="mode-current">${mode.current || 'Normal'}</span></div>
+                        <div class="info-row"><span class="info-label">Modus</span><span class="info-value" id="mode-current">${escapeHtml(mode.current || 'Normal')}</span></div>
                         <div class="toggle-switch" data-action="toggle-mode" data-mode="bademodus" data-active="${mode.bath_active ? 'true' : 'false'}" role="switch" tabindex="0" aria-checked="${mode.bath_active ? 'true' : 'false'}" aria-label="Bademodus umschalten">
                             <span class="toggle-label">Bademodus</span>
                             <div class="switch ${mode.bath_active ? 'active' : ''}" id="switch-bath"></div>
@@ -2649,8 +2698,8 @@
                         <div class="info-row u-secondary-08" id="sommer-info">${mode.sommer_modus_aktiv ? 'Temp-Offset: ' + mode.sommer_modus_offset_c + '°C (' + mode.sommer_modus_tage_ueber + '/' + mode.sommer_modus_benoetigte + ' Tage) | PV-Überschuss erst ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W' : 'Inaktiv (PV-Überschuss ab ' + (mode.pv_ueberschuss_schwelle_w ?? '?') + ' W)'}</div>
                         </div>
                         <!-- Legionellenprophylaxe-Planung (aus state.legionellen_planned_*) -->
-                        <div class="info-row"><span class="info-label">🦠 Legionellen</span><span class="info-value" id="legionellen-info">${(statusData.legionellen && statusData.legionellen.aktiv) ? '🔄 aktiv (Ziel ' + (statusData.legionellen.target_temp_c ?? '60') + '°C)' : (statusData.legionellen && statusData.legionellen.planned_day ? '⏰ geplant: ' + statusData.legionellen.planned_day + ' ' + (statusData.legionellen.planned_time || '') : (statusData.legionellen && statusData.legionellen.last_done ? '✓ KW ' + statusData.legionellen.last_done.split('-')[1] : '— keine Planung'))}</span></div>
-                        <div class="info-row u-secondary-075" id="legionellen-detail">${(statusData.legionellen && statusData.legionellen.aktiv) ? '' : (statusData.legionellen && statusData.legionellen.planned_reason ? ('Start am besten Forecast-Tag · ' + statusData.legionellen.planned_reason) : '')}</div>
+                        <div class="info-row"><span class="info-label">🦠 Legionellen</span><span class="info-value" id="legionellen-info">${(statusData.legionellen && statusData.legionellen.aktiv) ? '🔄 aktiv (Ziel ' + (statusData.legionellen.target_temp_c ?? '60') + '°C)' : (statusData.legionellen && statusData.legionellen.planned_day ? '⏰ geplant: ' + escapeHtml(statusData.legionellen.planned_day) + ' ' + escapeHtml(statusData.legionellen.planned_time || '') : (statusData.legionellen && statusData.legionellen.last_done ? '✓ KW ' + escapeHtml(statusData.legionellen.last_done.split('-')[1] || '') : '— keine Planung'))}</span></div>
+                        <div class="info-row u-secondary-075" id="legionellen-detail">${(statusData.legionellen && statusData.legionellen.aktiv) ? '' : (statusData.legionellen && statusData.legionellen.planned_reason ? ('Start am besten Forecast-Tag · ' + escapeHtml(statusData.legionellen.planned_reason)) : '')}</div>
                         <!-- Wochenendprognose (BUGFIX 21.10.2026): die Tagesprognose der kommenden
                              Tage. Sie entscheidet, welcher der drei Tage Freitag/Samstag/Sonntag
                              fuer die Legionellenprophylaxe gewaehlt wird - nach UEBERSCHUSS
@@ -2882,7 +2931,10 @@
 
                 // ===== Zoom / Horizontal / Fullscreen Funktionen =====
         function resetChartZoom() {
-            if (chart) {
+            // Nur aufrufen, wenn das Zoom-Plugin den Chart wirklich erweitert
+            // hat - sonst wirft chart.resetZoom() einen TypeError in die
+            // Fehlerleiste (Review 14.12.2026).
+            if (chart && typeof chart.resetZoom === 'function') {
                 chart.resetZoom();
             }
         }
@@ -2995,8 +3047,20 @@
         // laufen sie auf eigenen Timern; fetchStatus ruft sie weiter
         // opportun (sofort nach Erfolg), aber sie haengen nicht mehr
         // an dessen Erfolg.
+        // Backlog-Punkt 3 gilt auch fuer die eigenen Timer (1.10.61): nach > 1 h
+        // verstecktem Tab beenden sich Health-/Fehler-/Analyse-Polling genauso
+        // wie das Status-Polling. Vorher weckten sie den Browser alle 30 s /
+        // 60 s / 5 min weiter auf, ohne einen Request zu machen (Review
+        // 14.12.2026). Gestartet werden sie beim Sichtbarwerden bzw. online
+        // erneut (visibilitychange, online-Handler).
+        function pollingImHintergrundBeendet() {
+            return document.hidden && hiddenSince !== null
+                && (Date.now() - hiddenSince) >= HIDDEN_STOP_AFTER_MS;
+        }
+
         function startHealthPolling(delay = HEALTH_INTERVAL_MS) {
             window.clearTimeout(healthPollTimer);
+            if (pollingImHintergrundBeendet()) { healthPollTimer = null; return; }
             healthPollTimer = window.setTimeout(async () => {
                 if (!document.hidden && navigator.onLine) {
                     try { await fetchHealth(true); } catch (e) { /* gemeldet */ }
@@ -3007,6 +3071,7 @@
 
         function startErrorPolling(delay = ERROR_INTERVAL_MS) {
             window.clearTimeout(errorPollTimer);
+            if (pollingImHintergrundBeendet()) { errorPollTimer = null; return; }
             errorPollTimer = window.setTimeout(async () => {
                 if (!document.hidden && navigator.onLine) {
                     try { await fetchErrors(true); } catch (e) { /* gemeldet */ }
@@ -3017,6 +3082,7 @@
 
         function startAnalysisPolling(delay = ANALYSIS_INTERVAL_MS) {
             window.clearTimeout(analysisPollTimer);
+            if (pollingImHintergrundBeendet()) { analysisPollTimer = null; return; }
             // Gleiches Muster wie startStatusPolling: ohne finally kann ein
             // Fehler in fetchAnalysis die Schleife beenden - die Analysekarte
             // bliebe dann bei ihrem letzten Stand stehen.
@@ -3141,6 +3207,10 @@
                 fetchStatus();
                 startStatusPolling();
                 startAnalysisPolling();
+                // Nach > 1 h Hintergrund waren auch diese Timer beendet
+                // (pollingImHintergrundBeendet) - hier wieder anlaufen lassen.
+                startHealthPolling();
+                startErrorPolling();
                 fetchErrors();
             }
         });
@@ -3148,6 +3218,8 @@
             fetchStatus();
             startStatusPolling();
             startAnalysisPolling();
+            startHealthPolling();
+            startErrorPolling();
             fetchErrors(true);
         });
         window.addEventListener('offline', () => {

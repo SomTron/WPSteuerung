@@ -46,6 +46,14 @@
         geladen".
     -->
     <script src="vendor/chart.umd.min.js" defer></script>
+    <!--
+        Hammer.js MUSS vor dem Zoom-Plugin stehen: das Plugin liest beim Laden
+        window.Hammer und bindet nur dann Pan/Pinch (`a.default && U(...)`).
+        Ohne Hammer bleibt nur Rad-/Drag-Zoom; Ziehen und Pinch waeren trotz
+        Ankuendigung in der Chart-Leiste wirkungslos (Review 14.12.2026).
+        defer-Skripte laufen in Dokument-Reihenfolge.
+    -->
+    <script src="vendor/hammer.min.js" defer></script>
     <script src="vendor/chartjs-plugin-zoom.min.js" defer></script>
     <link rel="stylesheet" href="app.css">
 </head>

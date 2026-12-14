@@ -122,6 +122,11 @@ def serve_favicon():
 _VENDOR_FILES = {
     "chart.umd.min.js": "application/javascript",
     "chartjs-plugin-zoom.min.js": "application/javascript",
+    # Hammer.js (Review 14.12.2026): Pflicht-Abhaengigkeit des Zoom-Plugins
+    # fuer Pan/Pinch. Ohne Hammer ueberspringt das Plugin den Hammer-Zweig
+    # (`a.default && U(...)`) - Ziehen und Pinch waren wirkungslos, obwohl
+    # die WebApp beides ankuendigt. Muss VOR dem Plugin geladen werden.
+    "hammer.min.js": "application/javascript",
 }
 
 
@@ -146,6 +151,12 @@ def serve_chart_js():
 def serve_chart_zoom_js():
     """chartjs-plugin-zoom lokal - ohne CDN-Abhaengigkeit."""
     return _serve_vendor("chartjs-plugin-zoom.min.js")
+
+
+@router.api_route("/vendor/hammer.min.js", methods=["GET", "HEAD"])
+def serve_hammer_js():
+    """Hammer.js lokal - Pan/Pinch fuer chartjs-plugin-zoom."""
+    return _serve_vendor("hammer.min.js")
 
 
 @router.api_route("/vendor/chart.umd.js.map", methods=["GET", "HEAD"])

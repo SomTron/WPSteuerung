@@ -520,6 +520,7 @@ def test_vendor_bibliotheken_werden_ausgeliefert():
         "/vendor/chartjs-plugin-zoom.min.js": (
             "serve_chart_zoom_js", "application/javascript",
         ),
+        "/vendor/hammer.min.js": ("serve_hammer_js", "application/javascript"),
     }
     vorhanden = {getattr(route, "path", ""): route for route in api.app.routes}
     for pfad, (name, mime) in erwartet.items():
@@ -544,6 +545,8 @@ def test_vendor_pfade_sind_vom_rate_limit_ausgenommen():
         "/vendor/chart.umd.min.js") == api._APP_SHELL_LIMIT
     assert middleware._get_limit_for_path(
         "/vendor/chartjs-plugin-zoom.min.js") == api._APP_SHELL_LIMIT
+    assert middleware._get_limit_for_path(
+        "/vendor/hammer.min.js") == api._APP_SHELL_LIMIT
 
 
 FEHLERLOG = """\

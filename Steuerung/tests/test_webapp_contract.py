@@ -565,7 +565,7 @@ def test_keine_blockierenden_cdn_skripte_im_head():
 def test_chart_bibliothek_liegt_lokal_vor():
     """Die lokalen Vendor-Dateien muessen im Repo liegen und referenziert sein."""
     html = ((WEBAPP / "index.html").read_text(encoding="utf-8") + (WEBAPP / "app.js").read_text(encoding="utf-8") + (WEBAPP / "app.css").read_text(encoding="utf-8"))
-    for datei in ("chart.umd.min.js", "chartjs-plugin-zoom.min.js"):
+    for datei in ("chart.umd.min.js", "hammer.min.js", "chartjs-plugin-zoom.min.js"):
         assert (WEBAPP / "vendor" / datei).is_file(), (
             f"webapp/vendor/{datei} fehlt - ohne die Datei gibt es keinen Chart"
         )
@@ -843,5 +843,125 @@ def test_service_worker_aktualisiert_huelle_im_hintergrund():
     # Frueheres cache-first-Muster darf nicht wiederkommen.
     assert "if (cached) return cached;" not in worker
     assert re.search(r"const CACHE_NAME = 'wp-webapp-shell-v\d+'", worker)
+
+
+# --- Review 14.12.2026: WebApp-Befunde -------------------------------------
+
+def _funktionsblock(quelle, signatur):
+    """Quelltext einer Funktion ab `signatur` bis zur schliessenden Klammer.
+
+    Die Klammerbilanz zaehlt verschachtelte Aufrufe mit; die Rumpf-Klammer
+    wird ausserhalb der Parameterklammer gesucht (wichtig bei
+    Default-Parametern wie `params = {}`).
+    """
+    start = quelle.index(signatur)
+    i = start + len(signatur)
+    paren = 0
+    while i < len(quelle):
+        z = quelle[i]
+        if z == "(":
+            paren += 1
+        elif z == ")":
+            paren -= 1
+        elif z == "{" and paren == 0:
+            break
+        i += 1
+    depth = 0
+    for j in range(i, len(quelle)):
+        if quelle[j] == "{":
+            depth += 1
+        elif quelle[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return quelle[start:j + 1]
+    raise AssertionError(f"Ende von {signatur} nicht gefunden")
+
+
+def test_zoom_plugin_braucht_hammer_vor_dem_plugin():
+    """Review 14.12.2026: chartjs-plugin-zoom bindet Pan/Pinch nur, wenn beim
+    Laden window.Hammer existiert (`a.default && U(...)`). Ohne Hammer waren
+    "Ziehen pan" und Pinch wirkungslos, obwohl die Chart-Leiste beides
+    ankuendigt. Ausserdem stand in app.js eine Chart.register-Zeile auf einen
+    globalen Namen, den es nicht gibt - das UMD-Global heisst ChartZoom, und
+    das Plugin registriert sich beim Laden selbst."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    assert (WEBAPP / "vendor" / "hammer.min.js").is_file(), "vendor/hammer.min.js fehlt"
+    assert 'src="vendor/hammer.min.js"' in html
+    assert html.index("vendor/hammer.min.js") < html.index(
+        "vendor/chartjs-plugin-zoom.min.js"), (
+        "Hammer.js muss VOR dem Zoom-Plugin geladen werden")
+    assert "Chart.register(chartjsPluginZoom)" not in app_js
+    assert "typeof chart.resetZoom === 'function'" in app_js
+
+
+def test_untensensor_kurve_behaelt_ihre_farbe():
+    """Review 14.12.2026: highlightActiveSensor setzte die Dataset-Farbe per
+    Object.values(sensorColors)[i]. Das Objekt hat VIER Schluessel (mittig und
+    mitte doppelt) - Index 2 traf "mitte" und faerbte die Unten-Kurve samt
+    Legende gruen statt orange."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert "Object.values(sensorColors)" not in app_js
+    assert "const sensorReihenFarben = ['#00d4ff', '#51cf66', '#ffa94d'];" in app_js
+    assert "borderColor = sensorReihenFarben[i];" in app_js
+
+
+def test_temperaturbalken_hat_gruene_naehe_klasse():
+    """Review 14.12.2026: updateTemperaturBalken setzte in BEIDEN Zweigen
+    is-warning; eine is-ok-Klasse fuer "nah am Ziel" fehlte im CSS."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    css = (WEBAPP / "app.css").read_text(encoding="utf-8")
+    assert "else if (wert >= ziel - 3.0) balken.classList.add('is-ok');" in app_js
+    assert ".temp-bar-fill.is-ok" in css
+
+
+def test_regelhistorie_wird_mit_abgebrochen():
+    """Review 14.12.2026: /history/regeln lief ohne signal. Der
+    HISTORY_TIMEOUT_MS deckte den Aufruf nicht ab; bei haengender Route blieb
+    loadHistory stehen, nachdem der Chart schon zerstoert war."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    block = _funktionsblock(app_js, "async function loadHistory(hours)")
+    idx = block.index("/history/regeln")
+    assert "signal: controller.signal" in block[idx:idx + 600], (
+        "Der Regel-Historie-Abruf muss am selben AbortController haengen")
+    assert "if (historyAbortController !== controller) return;" in block
+
+
+def test_health_abruf_blockt_auch_force_wenn_er_laeuft():
+    """Review 14.12.2026: fetchHealth umging mit force=true den Laufend-Guard
+    (fetchErrors/fetchAnalysis tun das nicht) - zwei parallele Antworten
+    konnten ueberholen."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    block = _funktionsblock(app_js, "async function fetchHealth(force = false)")
+    assert block.index("if (healthRequestActive) return;") < block.index("if (!force")
+
+
+def test_hintergrund_stopp_gilt_auch_fuer_health_fehler_analyse():
+    """Review 14.12.2026: nach > 1 h verstecktem Tab stoppte nur das
+    Status-Polling - Health (30 s), Fehler (60 s) und Analyse (5 min) weckten
+    den Browser weiter auf, ohne etwas zu tun."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert "function pollingImHintergrundBeendet()" in app_js
+    for signatur in ("function startHealthPolling", "function startErrorPolling",
+                     "function startAnalysisPolling"):
+        block = _funktionsblock(app_js, signatur)
+        assert "pollingImHintergrundBeendet()" in block, (
+            f"{signatur} stoppt nach 1 h Hintergrund nicht")
+    # Beim Sichtbarwerden muessen die gestoppten Timer wieder anlaufen.
+    sichtbar = app_js[app_js.index("addEventListener('visibilitychange'"):]
+    sichtbar = sichtbar[:sichtbar.index("window.addEventListener('online'")]
+    assert "startHealthPolling()" in sichtbar
+    assert "startErrorPolling()" in sichtbar
+
+
+def test_steuerbefehl_hat_timeout():
+    """Review 14.12.2026: sendControl hatte keinen Timeout - ein haengender
+    /control-Aufruf blieb fuer den Nutzer stumm (kein Feedback, keine
+    Fehlermeldung)."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    block = _funktionsblock(app_js, "async function sendControl(command, params = {})")
+    assert "signal: controller.signal" in block
+    assert "controller.abort()" in block
+    assert "Zeitüberschreitung - Befehl nicht bestätigt" in block
 
 

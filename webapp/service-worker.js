@@ -46,7 +46,9 @@
 // Huelle neu laden.
 // v39 (14.12.2026): Analyse-Timeout 12 s, eigene Poll-Timer fuer
 // Health/Analyse/Fehler (1.10.61) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v39';
+// v40 (14.12.2026): WebApp-Review-Fixes (1.10.62) inkl. Hammer.js fuer
+// Pan/Pinch des Zoom-Plugins (vendor/hammer.min.js) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v40';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.
@@ -62,6 +64,7 @@ const APP_SHELL = [
     // 2. Anlauf". Die Pfade muessen relativ bleiben, damit sie unter
     // demselben Scope wie die Seite liegen.
     './vendor/chart.umd.min.js',
+    './vendor/hammer.min.js',
     './vendor/chartjs-plugin-zoom.min.js',
 ];
 

@@ -370,6 +370,13 @@
             background: linear-gradient(90deg, var(--accent-warning), #ff9f43);
         }
 
+        /* Nah am Einschaltpunkt (innerhalb 3 K): gruen. Die Klasse fehlte
+           im CSS, obwohl updateTemperaturBalken sie ankuendigt (Review
+           14.12.2026 - vorher setzten beide Zweige is-warning). */
+        .temp-bar-fill.is-ok {
+            background: linear-gradient(90deg, var(--accent-success), #8ce99a);
+        }
+
         .temp-bar-fill.is-danger {
             background: linear-gradient(90deg, var(--accent-secondary), #ee5253);
         }
