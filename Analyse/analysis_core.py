@@ -415,10 +415,12 @@ def _monats_suffix(stem: str) -> tuple[str, str] | None:
     """Monats-Suffix einer Archivdatei parsen: "2026-11" (+ optional
     "_HHMMSS" Kollisions-Suffix wie in utils.monatsarchive).
 
-    Vorher: rsplit('_', 1)[-1] lieferte bei "zyklen_2026-11" nur "11" ->
-    ValueError -> Datei verworfen. Nur die aktive Datei (Basis) kam
-    durch; alle Monatsarchive wurden ignoriert (Anzeigefeld "6 Zyklen"
-    statt 36, 14.12.2026)."""
+    Hinweis (Korrektur 14.12.2026): Die alte Pruefung per
+    rsplit('_', 1)[-1] war fuer "zyklen_2026-11" korrekt ("2026-11") -
+    die Archiv-Erkennung war in Ordnung. Diese Funktion macht den
+    Kandidaten zusaetzlich robust gegen Kollisions-Suffixe
+    ("zyklen_2026-11_143000.csv") und den Ordner-Modus, in dem die
+    aktive Datei ohne Monats-Suffix selbst als Basis mitzaehlt."""
     if len(stem) < 7:
         return None
     monat = stem[-7:]

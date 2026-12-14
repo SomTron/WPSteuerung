@@ -285,11 +285,10 @@ def test_zeiten_und_monatsarchive_werden_zentral_parsed(tmp_path):
 
 
 def test_monatsarchive_werden_mitgezahlt(tmp_path):
-    """Live-Befund 14.12.2026: Anzeige "6 Zyklen" statt 36. Die aktive
-    zyklen.csv (Dezember, 6 Zeilen) wurde gezaehlt, das Monatsarchiv
-    (30 Zeilen) verworfen - rsplit('_',1) in iter_chronological_files
-    lieferte bei "zyklen_2026-11" nur "11" statt "2026-11" ->
-    ValueError -> Datei verworfen. Jetzt: 36 in beiden Lesarten."""
+    """Live-Befund 14.12.2026: Anzeige "6 Zyklen" statt 36 ist NICHT am
+    Archiv-Parsing gelegen (rsplit war korrekt) - der Timer lief ohne
+    --cycles. Dieser Test nagelt fest, dass beide Lesarten (Datei und
+    Ordner) aktive Datei + Monatsarchive vollstaendig liefern."""
     header = "start;ende;dauer_min;quelle;start_regel;end_grund\n"
 
     def _zeilen(n, monat):
