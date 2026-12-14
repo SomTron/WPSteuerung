@@ -41,6 +41,7 @@ def evaluate_adaptive_pv(
     result = RegelErgebnis(
         name="AdaptivePV", prioritaet=adaptive_cfg.prioritaet, aktiv=adaptive_cfg.aktiv
     )
+    result.temperaturfuehler = adaptive_cfg.temperaturfuehler
 
     if not adaptive_cfg.aktiv:
         result.grund = "AdaptivePV-Regel inaktiv"

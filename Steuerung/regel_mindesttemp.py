@@ -37,6 +37,7 @@ def evaluate_mindesttemp(
             prioritaet=mindest_cfg.prioritaet,
             aktiv=False,
         )
+        result.temperaturfuehler = eintrag.temperaturfuehler
 
         if not mindest_cfg.aktiv:
             result.grund = "MindestTemp-Regel inaktiv"

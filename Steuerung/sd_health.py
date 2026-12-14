@@ -66,7 +66,6 @@ def _dmesg_lesen() -> List[str]:
     (Befund 13.12.2026). Darum: kmsg non-blocking und dmesg mit 2 s.
     """
     try:
-        import fcntl
         fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
         try:
             teile: List[bytes] = []

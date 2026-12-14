@@ -380,6 +380,7 @@ def evaluate_calculated_start(
             _fb_temp = temp_mitte if temp_mitte is not None else temp_unten
         elif _fb_fuehler == "oben":
             _fb_temp = temp_oben if temp_oben is not None else temp_unten
+    result.temperaturfuehler = _fb_fuehler
 
     # Noch vor Zielzeit?
     if current_time >= ziel_uhr:

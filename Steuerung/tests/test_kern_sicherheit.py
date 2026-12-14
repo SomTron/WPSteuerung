@@ -141,6 +141,36 @@ def test_ohne_cutoff_immer_erlaubt():
     assert grund is None
 
 
+# --- Regelfuehler: explizites Feld vor Textsuche (14.12.2026) ---------------
+
+def test_regelfuehler_explizites_feld_schlaegt_textsuche():
+    """Ein Regeltext, der 'unten' beilaeufig nennt, darf den Fuehler nicht
+    bestimmen - das explizite Feld `temperaturfuehler` gilt."""
+    from rule_types import RegelErgebnis
+
+    g = RegelErgebnis(
+        name="CalcStart-Mittag", prioritaet=82, aktiv=True, einschalten=True,
+        grund="Nach Zielzeit, aber unten 31.4C unter Soll 40C",
+    )
+    g.temperaturfuehler = "mitte"
+    assert pcl._regelfuehler_fuer(g, 48.0, 47.7, 31.4) == 47.7
+
+
+def test_regelfuehler_textsuche_bleibt_rueckfall():
+    """Alt-/Fremd-Ergebnisse ohne Feld fallen auf die Textsuche zurueck."""
+    from types import SimpleNamespace
+
+    g = SimpleNamespace(
+        name="Abweichung", grund="Soll 42C - mitte 40.0C = +2K",
+        temperaturfuehler=None,
+    )
+    assert pcl._regelfuehler_fuer(g, 48.0, 40.0, 35.0) == 40.0
+
+
+def test_regelfuehler_ohne_gewinner_ist_unten():
+    assert pcl._regelfuehler_fuer(None, 48.0, 40.0, 35.0) == 35.0
+
+
 if __name__ == "__main__":
     import pytest
 

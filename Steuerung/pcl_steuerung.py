@@ -31,6 +31,36 @@ def _merke_start_sperre(state, text, start_gewuenscht: bool) -> None:
         state.control.blocking_reason = text
 
 
+def _regelfuehler_fuer(gewinner, t_oben, t_mittig, t_unten):
+    """Regelfuehler des Gewinners: explizites Feld bevorzugt, sonst Textsuche.
+
+    Seit 14.12.2026 setzt jede Regel ``RegelErgebnis.temperaturfuehler``.
+    Die alte Textsuche (``unten`` zuerst) bleibt nur als Rueckfall fuer
+    Fremd-/Alt-Ergebnisse ohne Feld erhalten - sie konnte bei einem
+    Regeltext, der "unten" nur beilaeufig nennt, den falschen Fuehler
+    waehlen (Befund 14.12.2026).
+    """
+    if gewinner is None:
+        return t_unten
+    fuehler_text = str(
+        getattr(gewinner, "temperaturfuehler", None) or ""
+    ).strip().lower()
+    if fuehler_text in ("mitte", "mittig"):
+        return t_mittig
+    if fuehler_text == "oben":
+        return t_oben
+    if fuehler_text == "unten":
+        return t_unten
+    grund = (getattr(gewinner, "grund", None) or "").lower()
+    name = (getattr(gewinner, "name", None) or "").lower()
+    if "unten" in grund or "unten" in name:
+        return t_unten
+    if "mitte" in grund or "mitte" in name:
+        return t_mittig
+    if "oben" in grund or "oben" in name:
+        return t_oben
+    return t_unten
+
 
 async def handle_mode_switch(
     state, session, t_oben, t_mittig, set_kompressor_status_func: Callable
@@ -115,19 +145,28 @@ async def check_safety_limits(
     # Schritt 2: Ueberhitzungsschutz (Ausschalten). Waehrend einer
     # Legionellenfahrt dynamisch auf legionellen_max_temp_c angehoben,
     # damit der Schutz die Prophylaxe nicht abbricht.
-    if (
-        (t_oben is not None and t_oben >= ueberhitz)
-        or (t_unten is not None and t_unten >= ueberhitz)
-    ):
+    #
+    # Befund 14.12.2026: Geprueft wurden nur `oben` und `unten` - der
+    # mittlere Fuehler fehlte, obwohl `boiler_max_fuehler` auch "mitte"/"max"
+    # erlaubt (dann ist er die Bezugsgroesse der Regelung) und im
+    # Sensor-Notbetrieb genau der verbliebene heisse Fuehler sein kann.
+    # Jetzt zaehlen alle drei Boiler-Fuehler.
+    _heisse = [
+        (name, wert)
+        for name, wert in (("oben", t_oben), ("unten", t_unten), ("mittig", t_mittig))
+        if wert is not None and wert >= ueberhitz
+    ]
+    if _heisse:
+        _name, _wert = max(_heisse, key=lambda item: item[1])
         state.control.blocking_reason = (
-            f"UEBERHITZUNG ({max(v for v in (t_oben, t_unten) if v is not None):.1f}C >= {ueberhitz:.1f}C)"
+            f"UEBERHITZUNG ({_name} {_wert:.1f}C >= {ueberhitz:.1f}C)"
         )
         state.control.ausschluss_grund = (
             f"Übertemperatur (>= {ueberhitz:.1f} Grad)"
         )
         if state.control.kompressor_ein:
             logging.critical(
-                f"UEBERHITZUNG: {max(v for v in (t_oben, t_unten) if v is not None):.1f}C - Sofort-Abschaltung!"
+                f"UEBERHITZUNG: {_wert:.1f}C ({_name}) - Sofort-Abschaltung!"
             )
             # BEFUND 31.10.2026: Ohne end_grund landete der Freitext
             # "UEBERHITZUNG (58.0C >= 58.0C)" als Zyklus-Endgrund in der CSV
@@ -142,12 +181,15 @@ async def check_safety_limits(
     if not await pcl.check_verdampfer_schutz(state, t_verd, set_kompressor_status_func):
         return False
 
-    cfg = state.priority_config.sicherheit
+    # Defensiv: States ohne priority_config (Alt-/Test-States) fallen auf die
+    # Standardgrenze zurueck, statt hier zu scheitern - noetig, seit
+    # `safety_logic.check_sensors_and_safety` an diese Funktion delegiert.
+    cfg = getattr(getattr(state, "priority_config", None), "sicherheit", None)
 
     # 4. Max-Temperatur nur als Warnung (kein Abschalten, Schwellwert: max_temp_c + 2)
     # Während Legionellenbetrieb auf 65°C erhöhen, dann bis Temp um 1°C unter normal gefallen
     # (49°C wenn normal 50°C) auf 65°C belassen, danach normale Grenzwerte
-    normal_max_temp_warn = cfg.max_temp_c + 2.0  # Normal 50°C
+    normal_max_temp_warn = float(getattr(cfg, "max_temp_c", 48.0)) + 2.0  # Normal 50°C
     if hasattr(state.control, 'active_rule_name') and state.control.active_rule_name == 'Legionellen':
         max_temp_warn = 65.0  # Während Legionellenbetrieb
     else:

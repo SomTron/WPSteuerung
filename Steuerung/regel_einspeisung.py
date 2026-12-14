@@ -45,6 +45,7 @@ def evaluate_einspeisung(
         prioritaet=einsp_cfg.prioritaet,
         aktiv=einsp_cfg.aktiv,
     )
+    result.temperaturfuehler = einsp_cfg.temperaturfuehler
 
     if not einsp_cfg.aktiv:
         result.grund = "Einspeisung-Regel inaktiv"

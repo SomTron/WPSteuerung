@@ -268,51 +268,33 @@ async def check_verdampfer_schutz(state, t_verd, set_kompressor_status_func: Cal
 
 
 async def check_sensors_and_safety(session, state, t_oben, t_unten, t_mittig, t_verd, set_kompressor_status_func: Callable, schwelle_override: float = None):
-    """Sicherheitsabschaltung und Sensorprüfung.
+    """Kompatibilitaets-Wrapper: delegiert an ``check_safety_limits``.
 
-    BUGFIX (Befund 21.10.2026): Diese Funktion war seit dem 02.09.2026
-    (Commit 51540d3) TOT - sie wurde nirgends mehr aufgerufen. Dadurch waren
-    drei Schutzabschaltungen ausser Betrieb:
-      * der Verdampfer-Eisfrei-Schutz (Hardware-Risiko: ein vereister
-        Verdampfer kann den Kompressor mechanisch zerstoeren),
-      * die Sensorfehler-Sperre (abgerissener DS18B20),
-      * die Ubertemperaturpruefung am unteren Fuehler.
+    Historisch war dies eine EIGENE Sicherheitskette (Sensorfehler,
+    Ueberhitzung oben/unten, Verdampfer). Produktiv laeuft seit dem
+    Router-Split ausschliesslich ``pcl_steuerung.check_safety_limits``
+    (inkl. Sensor-Notbetrieb) - zwei parallele Fassungen koennen
+    auseinanderlaufen (Befund 14.12.2026). Damit es nur EINE Schutzlogik
+    gibt, ruft dieser Wrapper (fuer Tests/Altaufrufer erhalten) genau
+    dieselbe Funktion auf und uebernimmt wie frueher die Sensorwerte in
+    den State.
 
-    Ursache: Der Aufruf in main.py wurde geloescht in der Annahme,
-    `priority_control_logic.check_safety_limits` delegiere bereits hierher.
-    Das tat es nicht. Die Delegation existiert jetzt wieder (siehe dort),
-    und `check_safety_limits` ist der EINZIGE Einstieg fuer den Hauptloop.
+    ``schwelle_override`` bleibt aus Kompatibilitaetsgruenden im
+    Signaturvertrag, hat aber keine Wirkung mehr: die Ueberhitzungsschwelle
+    wird allein in ``check_safety_limits`` bestimmt (inkl. Legionellen-Bypass).
     """
     state.sensors.t_oben, state.sensors.t_unten, state.sensors.t_mittig, state.sensors.t_verd = t_oben, t_unten, t_mittig, t_verd
     state.sensors.t_boiler = t_oben if t_oben is not None else ((t_mittig if t_mittig is not None else t_unten))
-    
-    if not await check_for_sensor_errors(session, state, t_oben, t_unten, t_mittig):
-        state.control.ausschluss_grund = "Sensorfehler"
-        state.control.blocking_reason = "Sensor-Fehler"
-        if state.control.kompressor_ein:
-            await set_kompressor_status_func(
-                state, False, force=True, end_grund="sensorfehler"
-            )
-        return False
 
-    # `schwelle_override` kommt von `check_safety_limits` und traegt den
-    # Nachlauf-/Abkuehlphase-Bypass der Legionellenfahrt (dort ist der
-    # Aufrufkontext richtig). Ohne Override gilt die eigene Berechnung.
-    if isinstance(schwelle_override, (int, float)) and not isinstance(schwelle_override, bool):
-        safety_temp = float(schwelle_override)
-    else:
-        safety_temp = ermittle_sicherheitstemperatur(state)
+    # Lazy-Import: pcl_steuerung importiert priority_control_logic, das dieses
+    # Modul importiert - ein Import auf Modulebene waere ein Zirkelbezug.
+    from pcl_steuerung import check_safety_limits
 
-    if (t_oben is not None and t_oben >= safety_temp) or (t_unten is not None and t_unten >= safety_temp):
-        state.control.ausschluss_grund = f"Übertemperatur (>= {safety_temp} Grad)"
-        state.control.blocking_reason = f"Sicherheitstemp (>= {safety_temp}°C)"
-        if state.control.kompressor_ein:
-            await set_kompressor_status_func(
-                state, False, force=True, end_grund="uebertemperatur"
-            )
-        return False
+    return await check_safety_limits(
+        session, state, t_oben, t_unten, t_mittig, t_verd,
+        set_kompressor_status_func,
+    )
 
-    return await check_verdampfer_schutz(state, t_verd, set_kompressor_status_func)
 
 async def verify_compressor_running(state, session, current_t_verd, current_t_unten, verification_delay_minutes=COMPRESSOR_VERIFICATION_DELAY_MIN):
     """Verifiziert den Lauf des Kompressors über Temperaturänderungen."""
@@ -330,8 +312,25 @@ async def verify_compressor_running(state, session, current_t_verd, current_t_un
             return True, None
     state.kompressor_verification_last_check = now
 
-    verd_delta = state.kompressor_verification_start_t_verd - current_t_verd
-    unten_delta = abs(current_t_unten - state.kompressor_verification_start_t_unten)
+    start_verd = state.kompressor_verification_start_t_verd
+    start_unten = state.kompressor_verification_start_t_unten
+    # Fuehlerausfall (z. B. abgerissener DS18B20): Ohne Verdampferwert ist
+    # keine Verifizierung moeglich. Frueher lief hier eine None-Subtraktion in
+    # einen TypeError (Befund 14.12.2026) - der riss die Regelphase in den
+    # Fail-safe und etikettierte den Stopp als "Regelungsfehler", statt den
+    # Sensor-Notbetrieb (im selben Durchlauf, check_safety_limits) greifen zu
+    # lassen. Jetzt: Verifizierung ueberspringen, Sicherheitskette entscheidet.
+    if current_t_verd is None or start_verd is None:
+        logging.debug(
+            "Kompressor-Verifizierung uebersprungen: Verdampferwert fehlt "
+            "(start=%s, jetzt=%s)", start_verd, current_t_verd,
+        )
+        return True, None
+
+    verd_delta = float(start_verd) - float(current_t_verd)
+    unten_delta = None
+    if current_t_unten is not None and start_unten is not None:
+        unten_delta = abs(float(current_t_unten) - float(start_unten))
 
     # Legionellenmodus (Incident 11.09): unten saettigt mit ~0.5 C/h und
     # erfuellt die 0.2-K-Schwelle nie -> nur der Verdampfer zaehlt als
@@ -342,11 +341,13 @@ async def verify_compressor_running(state, session, current_t_verd, current_t_un
     nur_verdampfer = bool(legionellen_aktiv and LEGIONELLEN_VERIFY_NUR_VERDAMPFER)
 
     verd_ok = verd_delta >= COMPRESSOR_VERD_DELTA_MIN
-    if not verd_ok and state.kompressor_verification_start_t_verd < COMPRESSOR_VERD_START_TEMP_COLD:
+    if not verd_ok and start_verd < COMPRESSOR_VERD_START_TEMP_COLD:
         if verd_delta >= COMPRESSOR_VERD_DELTA_COLD_MIN and current_t_verd < COMPRESSOR_VERD_COLD_MAX:
             verd_ok = True
 
-    unten_ok = True if nur_verdampfer else unten_delta >= COMPRESSOR_UNTEN_DELTA_MIN
+    unten_ok = True if nur_verdampfer else (
+        unten_delta is not None and unten_delta >= COMPRESSOR_UNTEN_DELTA_MIN
+    )
 
     # Im Normalbetrieb genuegt ein plausibles Aktivitaetssignal. Log 20.09.:
     # Der Verdampfer stieg sensorbedingt um ~2.9 K, waehrend der Boiler
@@ -381,7 +382,10 @@ async def verify_compressor_running(state, session, current_t_verd, current_t_un
     if not verd_ok:
         error_parts.append(f"Verdampfer: nur {verd_delta:.1f}°C Abfall (Soll: >{COMPRESSOR_VERD_DELTA_MIN}°C)")
     if not nur_verdampfer and not unten_ok:
-        error_parts.append(f"Unterer Fühler: nur {unten_delta:.1f}°C Änderung (Soll: >{COMPRESSOR_UNTEN_DELTA_MIN}°C)")
+        if unten_delta is None:
+            error_parts.append("Unterer Fühler: kein gueltiger Wert")
+        else:
+            error_parts.append(f"Unterer Fühler: nur {unten_delta:.1f}°C Änderung (Soll: >{COMPRESSOR_UNTEN_DELTA_MIN}°C)")
     
     error_msg = "⚠️ Wärmepumpe läuft möglicherweise NICHT:\n" + "\n".join(error_parts)
     if state.bot_token:

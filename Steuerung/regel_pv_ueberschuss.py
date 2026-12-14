@@ -86,6 +86,7 @@ def evaluate_pv_ueberschuss(
         prioritaet=ueb_cfg.prioritaet,
         aktiv=ueb_cfg.aktiv,
     )
+    result.temperaturfuehler = ueb_cfg.temperaturfuehler
 
     if not ueb_cfg.aktiv:
         result.grund = "PV-Ueberschuss-Regel inaktiv"

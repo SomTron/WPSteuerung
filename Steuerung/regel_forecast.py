@@ -32,6 +32,7 @@ def evaluate_forecast(
     result = RegelErgebnis(
         name="Forecast", prioritaet=forecast_cfg.prioritaet, aktiv=forecast_cfg.aktiv
     )
+    result.temperaturfuehler = forecast_cfg.temperaturfuehler
 
     if not forecast_cfg.aktiv:
         result.grund = "Forecast-Regel inaktiv"

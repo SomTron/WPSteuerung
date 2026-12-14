@@ -363,3 +363,42 @@ async def test_verdampfer_ereignis_ist_ein_zeitstempel():
     await _pruefe(state, 45.0, 35.0, 40.0, 1.0)
     assert len(state.verdampfer_shutdowns) == 1
     assert isinstance(state.verdampfer_shutdowns[0], datetime)
+
+
+# ── 6) Hitzeschutz am mittleren Fuehler (Befund 14.12.2026) ─────────────
+
+@pytest.mark.asyncio
+async def test_uebertemperatur_mittig_wird_erkannt():
+    """Der mittlere Fuehler fehlte im Hitzeschutz (nur oben/unten geprueft).
+
+    `sicherheit.boiler_max_fuehler` erlaubt auch "mitte"/"max" - dann ist der
+    Mittelfuehler die Bezugsgroesse der Regelung; im Sensor-Notbetrieb kann
+    er der verbliebene heisse Fuehler sein. Jetzt zaehlen alle drei.
+    """
+    state = _state(t_oben=45.0, t_unten=35.0, t_mittig=70.0)
+    erg, setter = await _pruefe(state, 45.0, 35.0, 70.0, 15.0)
+
+    assert erg is False, "Ueberhitzung am Mittelfuehler muss blockieren"
+    assert "UEBERHITZUNG" in state.control.blocking_reason, state.control.blocking_reason
+    assert "mittig" in state.control.blocking_reason
+    setter.assert_awaited_once()
+    assert setter.await_args.args[1] is False
+    assert setter.await_args.kwargs.get("end_grund") == "uebertemperatur"
+
+
+@pytest.mark.asyncio
+async def test_check_sensors_and_safety_delegiert_an_check_safety_limits():
+    """Befund 14.12.2026: zwei parallele Sicherheitsfassungen. Der
+    Alt-Wrapper `check_sensors_and_safety` delegiert jetzt an
+    `check_safety_limits` - es gibt nur noch EINE Schutzlogik."""
+    import safety_logic
+    from unittest.mock import AsyncMock
+
+    state = _state(t_oben=45.0, t_unten=35.0, t_mittig=70.0)
+    setter = AsyncMock(return_value=True)
+    erg = await safety_logic.check_sensors_and_safety(
+        None, state, 45.0, 35.0, 70.0, 15.0, setter,
+    )
+    assert erg is False
+    assert "UEBERHITZUNG" in state.control.blocking_reason
+    setter.assert_awaited_once()

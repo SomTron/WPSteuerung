@@ -73,6 +73,7 @@ def evaluate_notfallschutz(
         result.aktiv = False
         result.grund = f"Sensor '{sensor or strategie}' fuer Notfallschutz nicht verfuegbar"
         return result
+    result.temperaturfuehler = sensor
 
     # Tages-Cutoff (Nutzerwunsch 28.09.2026: der Notfall laeuft spaetestens
     # bis 22:00). Zwei Faelle, bewusst getrennt:

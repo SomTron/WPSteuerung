@@ -892,6 +892,46 @@ def test_sd_karten_status_blockiert_nicht_bei_kaltem_cache(monkeypatch):
     assert api_health._SD_HEALTH_CACHE["status"]["unbekannt"] is False
 
 
+def test_sd_karten_status_zweiter_aufruf_waehrend_pruefung(monkeypatch):
+    """Race-Befund 14.12.2026 (im Gesamttestlauf aufgefallen): Zwischen dem
+    Vorab-Stempeln der Cache-Zeit und dem Ergebnis des Hintergrund-Threads
+    ist `status` None. Ein zweiter /health-Aufruf in dieser Luecke lief in
+    `dict(None)` -> TypeError (in Produktion HTTP 500). Jetzt liefert er den
+    Platzhalter."""
+    import sys
+    import threading
+    import time
+    import types
+
+    import api_health
+
+    freigabe = threading.Event()
+
+    def langsame_pruefung(*_a, **_kw):
+        freigabe.wait(timeout=30)
+        return {"sd_ok": True, "hinweise": [], "unbekannt": False}
+
+    fake = types.ModuleType("sd_health")
+    fake.pruefe = langsame_pruefung
+    monkeypatch.setitem(sys.modules, "sd_health", fake)
+    monkeypatch.setattr(api_health, "_SD_HEALTH_CACHE",
+                        {"zeit": None, "status": None})
+    monkeypatch.setattr(api_health, "_SD_PRUEFUNG_LAUEFT", False)
+
+    try:
+        erster = api_health._sd_karten_status()
+        zweiter = api_health._sd_karten_status()
+    finally:
+        freigabe.set()
+    assert isinstance(erster, dict) and erster["unbekannt"] is True
+    assert isinstance(zweiter, dict) and zweiter["unbekannt"] is True
+    for _ in range(100):
+        time.sleep(0.05)
+        current = api_health._SD_HEALTH_CACHE.get("status") or {}
+        if current.get("unbekannt") is False:
+            break
+
+
 def test_webapp_eigene_poll_timer_und_analyse_timeout():
     """1.10.61: Health/Analyse/Fehler laufen auf eigenen Timern; der
     Analyse-Timeout ist auf 12 s angehoben (vorher 5 s - der engste

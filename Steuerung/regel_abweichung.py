@@ -67,6 +67,7 @@ def evaluate_abweichung(
         # "aktiv": false in der JSON hatte keine Wirkung.
         aktiv=bool(getattr(abw, "aktiv", True)),
     )
+    result.temperaturfuehler = abw.temperaturfuehler
     if not result.aktiv:
         result.grund = "Abweichungs-Regel deaktiviert (aktiv=false)"
         return result

@@ -9,6 +9,7 @@ gepatchten Wert nicht sehen.
 import logging
 import os
 import re
+import threading as _threading
 from datetime import datetime
 from typing import Optional
 
@@ -23,12 +24,8 @@ router = APIRouter()
 _SD_HEALTH_CACHE: dict = {"zeit": None, "status": None}
 _SD_HEALTH_TTL_SEC = 300.0
 
-
-import threading as _threading
-
 _SD_PRUEFUNG_LAUEFT: bool = False
 _SD_PRUEFUNG_LOCK = _threading.Lock()
-
 
 def _sd_pruefung_im_hintergrund() -> None:
     """SD-Pruefung in einem Hintergrund-Thread (Single-Flight).
@@ -79,13 +76,20 @@ def _sd_karten_status() -> dict:
     jetzt = time.time()
     if _SD_HEALTH_CACHE["zeit"] is not None:
         if jetzt - _SD_HEALTH_CACHE["zeit"] < _SD_HEALTH_TTL_SEC:
-            return dict(_SD_HEALTH_CACHE["status"])
+            gecacht = _SD_HEALTH_CACHE.get("status")
+            if isinstance(gecacht, dict):
+                return dict(gecacht)
+            # Stempel gesetzt, aber die Hintergrund-Pruefung laeuft noch:
+            # frueher lief hier `dict(None)` in einen TypeError (Befund
+            # 14.12.2026) - zwei /health-Aufrufe kurz hintereinander
+            # genuegten. Jetzt faellt der Aufruf in den Platzhalter-Zweig.
     # Kalt/abgelaufen: Platzhalter sofort liefern und die Pruefung im
     # Hintergrund anstossen (stale-while-revalidate wie bei /status).
     _SD_HEALTH_CACHE["zeit"] = jetzt
     _sd_pruefung_im_hintergrund()
-    status = _SD_HEALTH_CACHE.get("status") or {
-        "sd_ok": True, "hinweise": [], "unbekannt": True}
+    status = _SD_HEALTH_CACHE.get("status")
+    if not isinstance(status, dict):
+        status = {"sd_ok": True, "hinweise": [], "unbekannt": True}
     return dict(status)
 
 

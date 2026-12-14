@@ -27,6 +27,7 @@ def evaluate_batterie(
         prioritaet=batt_cfg.prioritaet,
         aktiv=batt_cfg.aktiv,
     )
+    result.temperaturfuehler = batt_cfg.temperaturfuehler
     if not batt_cfg.aktiv:
         result.grund = "Batterie-Regel inaktiv"
         return result

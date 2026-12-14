@@ -21,6 +21,7 @@ def evaluate_komfort(
     nachtsperre = _is_nachtsperre(now_hour, nachtsperre_start, nachtsperre_ende)
 
     result = RegelErgebnis(name="Komfort", prioritaet=komfort.prioritaet, aktiv=True)
+    result.temperaturfuehler = "unten"
 
     if not getattr(komfort, "aktiv", True):
         result.aktiv = False

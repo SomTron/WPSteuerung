@@ -21,6 +21,7 @@ def evaluate_zeitfenster(
         aktiv=False,
         grund="Ausserhalb Zeitfenster",
     )
+    result.temperaturfuehler = zf.temperaturfuehler
 
     if not zf.aktiv:
         result.grund = "Zeitfenster-Regel inaktiv"

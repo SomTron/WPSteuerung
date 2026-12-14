@@ -43,6 +43,7 @@ def evaluate_legionellen(
             prioritaet=legionellen_cfg.prioritaet,
             aktiv=True,
         )
+    result.temperaturfuehler = "unten"
     if not legionellen_cfg.aktiv:
         result.aktiv = False
         result.grund = "Legionellenprophylaxe deaktiviert"

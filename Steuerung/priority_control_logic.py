@@ -459,8 +459,19 @@ def _schreibe_setpoints(state, gewinner, alle_ergebnisse, effektive_config):
 
     if gewinner is not None:
         if gewinner.name == state.control.effective_rule_name:
-            # Sensor-Name aus der aktuell bestaetigten Regel ermitteln.
-            if "mitte" in gewinner.grund.lower():
+            # Sensor-Name aus der aktuell bestaetigten Regel ermitteln:
+            # bevorzugt das explizite Feld `temperaturfuehler` (14.12.2026),
+            # sonst wie bisher die Textsuche (Rueckfall fuer Alt-Ergebnisse).
+            _fuehler_text = str(
+                getattr(gewinner, "temperaturfuehler", None) or ""
+            ).strip().lower()
+            if _fuehler_text in ("mitte", "mittig"):
+                state.control.active_rule_sensor = "Mittig"
+            elif _fuehler_text == "unten":
+                state.control.active_rule_sensor = "Unten"
+            elif _fuehler_text == "oben":
+                state.control.active_rule_sensor = "Oben"
+            elif "mitte" in gewinner.grund.lower():
                 state.control.active_rule_sensor = "Mittig"
             elif "unten" in gewinner.grund.lower():
                 state.control.active_rule_sensor = "Unten"
@@ -878,23 +889,15 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     should_on = _pv_weiterlauf_block(state, gewinner, should_on)
 
     # === 11. Regelfuehler + Heiz-/Startplan (15 min) ===
-    # Regelfuehler dynamisch aus der aktiven Regel ermitteln, nicht hartcodiert t_unten
-    regelfuehler = t_unten  # Fallback
-    if gewinner is not None:
-        if (
-            "unten" in gewinner.grund.lower()
-            or "unten" in (gewinner.name or "").lower()
-        ):
-            regelfuehler = t_unten
-        elif (
-            "mitte" in gewinner.grund.lower()
-            or "mitte" in (gewinner.name or "").lower()
-        ):
-            regelfuehler = t_mittig
-        elif (
-            "oben" in gewinner.grund.lower() or "oben" in (gewinner.name or "").lower()
-        ):
-            regelfuehler = state.sensors.t_oben
+    # Der Regelfuehler kommt aus dem expliziten Feld
+    # `RegelErgebnis.temperaturfuehler` (14.12.2026; jede Regel setzt ihren
+    # Sensor selbst). Frueher wurde er per Textsuche aus `grund`/`name`
+    # geraten ("unten" zuerst) - ein Regeltext, der "unten" beilaeufig nennt,
+    # waehlte dann den falschen Fuehler. Die Textsuche bleibt als Rueckfall
+    # fuer Fremd-/Alt-Ergebnisse ohne das Feld.
+    regelfuehler = _regelfuehler_fuer(
+        gewinner, state.sensors.t_oben, t_mittig, t_unten
+    )
 
     # Heiz-/Startplan alle 15 min (Nutzerwunsch 28.09.2026). Laeuft der
     # Kompressor, wird die Zeit bis zur Solltemperatur geschaetzt; steht er,
@@ -1707,7 +1710,13 @@ async def handle_compressor_on(
         state.control._pending_start_rule = None
         state.control._pending_start_source = None
 
-        if should_on and pause_ok and nacht_ok:
+        # BEFUND 14.12.2026: Die Nacht-Cutoff-Pruefung stand INNERHALB von
+        # `if should_on and pause_ok and nacht_ok:` und war damit toter Code
+        # (innerhalb des Blocks ist nacht_ok immer wahr). Folge: der Start
+        # wurde zwar verhindert, aber `blocking_reason` wurde nie auf den
+        # Cutoff-Grund gesetzt - die Statuszeile zeigte einen veralteten
+        # Sperrgrund. Jetzt steht die Pruefung im Block selbst.
+        if should_on and pause_ok:
             state.control._pending_start_rule = getattr(
                 state.control, "requested_rule_name", None
             ) or getattr(state.control, "previous_modus", None)
@@ -1727,9 +1736,11 @@ async def handle_compressor_on(
             if not nacht_ok:
                 # Start faellt aus, weil die Mindestlaufzeit die
                 # Nachtabschaltung (bis_uhr) ueberleben wuerde.
-                state.control.blocking_reason = nacht_grund
+                state.control._pending_start_rule = None
+                state.control._pending_start_source = None
+                state.control.blocking_reason = nacht_grund or "Nachtabschaltung"
                 logging.info(
-                    f"Einschalten unterdrueckt: {nacht_grund} "
+                    f"Einschalten unterdrueckt: {nacht_grund or 'Nachtabschaltung'} "
                     f"(Mindestlaufzeit {int(_effektive_mindestlaufzeit(state, min_laufzeit, regel_name=getattr(state.control, 'requested_rule_name', None)).total_seconds() // 60)}min)"
                 )
                 return False
@@ -1812,6 +1823,20 @@ async def handle_compressor_on(
                         f"Regel {regel_txt}, Quelle {pending_source or 'unbekannt'}"
                     )
                 return True
+            # Startversuch fehlgeschlagen (GPIO/Sicherheitspruefung lieferte
+            # False): Grund sichtbar machen - vorher blieb blocking_reason
+            # unveraendert ("AUS" ohne Ursache, Befund 14.12.2026). Der
+            # Pending-Eintrag gehoert zum Versuch und ist bereits geleert.
+            state.control._pending_start_rule = None
+            state.control._pending_start_source = None
+            state.control.blocking_reason = (
+                "Einschalten fehlgeschlagen (Hardware/Sicherheitspruefung)"
+            )
+            logging.warning(
+                "Einschalten fehlgeschlagen (cycle=%s): "
+                "set_kompressor_status lieferte False",
+                _zyklus_id(state),
+            )
 
         # Blocking-Reason setzen wenn Bedingungen nicht erfuellt
         # Nur setzen, wenn ueberhaupt eine Regel einschalten will (sonst sinnlose Warnung)
@@ -1910,6 +1935,7 @@ from pcl_sicherheit import (  # noqa: E402, F401
 # --- Steuerungs-Helfer (Router-Split) ---
 from pcl_steuerung import (  # noqa: E402, F401
     _merke_start_sperre,
+    _regelfuehler_fuer,
     handle_mode_switch,
     check_safety_limits,
     _is_nachtsperre_aktiv,

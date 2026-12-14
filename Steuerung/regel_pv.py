@@ -51,6 +51,7 @@ def evaluate_pv_regel(
 
     # Grundlage fuer Entscheidung
     result = RegelErgebnis(name=regel.name, prioritaet=regel.prioritaet, aktiv=True)
+    result.temperaturfuehler = sensor_name
 
     # 1. AUSSCHALTEN: Temp zu hoch (immer zuerst pruefen!)
     if temp >= regel.ausschalten_bei_c:

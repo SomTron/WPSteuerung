@@ -244,3 +244,41 @@ async def test_steigender_verdampfer_widerlegt_positives_boilerdelta_nicht(mock_
         )
         assert is_running is True
         assert error_msg is None
+
+
+@pytest.mark.asyncio
+async def test_verdampferwert_fehlt_kein_typeerror(mock_state):
+    """Befund 14.12.2026: Ein ausgefallener Verdampfer-Fuehler (None) liess
+    die Verifizierung in eine None-Subtraktion (TypeError) laufen - die
+    Regelphase ging in den Fail-safe ("Regelungsfehler") statt den
+    Sensor-Notbetrieb greifen zu lassen. Jetzt: Verifizierung ueberspringt
+    und die Sicherheitskette entscheidet."""
+    now = datetime(2023, 1, 1, 12, 15, 0, tzinfo=mock_state.local_tz)
+    mock_state.kompressor_verification_start_time = now - timedelta(minutes=15)
+    mock_state.kompressor_verification_start_t_verd = 20.0
+    mock_state.kompressor_verification_start_t_unten = 30.0
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("safety_logic.now_for", lambda state: now)
+        is_running, error_msg = await verify_compressor_running(
+            mock_state, None, current_t_verd=None, current_t_unten=30.0
+        )
+        assert is_running is True
+        assert error_msg is None
+
+
+@pytest.mark.asyncio
+async def test_startwert_verdampfer_fehlt_kein_typeerror(mock_state):
+    """Auch ein fehlender Startwert (None) darf nicht in den TypeError laufen."""
+    now = datetime(2023, 1, 1, 12, 15, 0, tzinfo=mock_state.local_tz)
+    mock_state.kompressor_verification_start_time = now - timedelta(minutes=15)
+    mock_state.kompressor_verification_start_t_verd = None
+    mock_state.kompressor_verification_start_t_unten = 30.0
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("safety_logic.now_for", lambda state: now)
+        is_running, error_msg = await verify_compressor_running(
+            mock_state, None, current_t_verd=18.0, current_t_unten=30.0
+        )
+        assert is_running is True
+        assert error_msg is None

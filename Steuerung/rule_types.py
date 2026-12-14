@@ -52,6 +52,11 @@ class RegelErgebnis:
     reason_code: Optional[str] = None
     # Vom Aufrufer bewusst gesetzt -> keine automatische Ableitung mehr.
     reason_code_gesetzt: bool = False
+    #: Name des Regelfuehlers ("unten"/"mittig"/"mitte"/"oben"), den die Regel
+    #: auswertet. Seit 14.12.2026 EXPLIZIT statt per Textsuche geraten:
+    #: `determine_mode_and_setpoints` liest fuer den Regelfuehler bevorzugt
+    #: dieses Feld (Rueckfall bleibt die alte Textsuche fuer Fremd-Ergebnisse).
+    temperaturfuehler: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.reason_code is None:

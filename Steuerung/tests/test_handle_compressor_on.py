@@ -185,5 +185,39 @@ async def test_boiler_max_naehe_max_modus_blockiert():
     assert "Boiler-Max-Naehe" in (state.control.blocking_reason or "")
 
 
+@pytest.mark.asyncio
+async def test_nacht_cutoff_setzt_den_sperrgrund(monkeypatch):
+    """Befund 14.12.2026: Der Nachtabschaltungs-Zweig war toter Code - der
+    Start wurde zwar verhindert, `blocking_reason` blieb aber veraltet/leer.
+    Jetzt steht der Cutoff-Grund sichtbar in der Statuszeile."""
+    state = _state()
+    state.priority_config.notfallschutz.bis_uhr = 22
+    # Netz-Start (volle Mindestlaufzeit 60 min): mit PV/Batterie-Quelle gilt
+    # die kurze PV-Schutzzeit (10 min) - die passt noch vor den Cutoff.
+    state.control.source_current = "Netz"
+    now = datetime(2026, 11, 28, 21, 40, tzinfo=TZ)
+    monkeypatch.setattr(pcl, "_now_for_state", lambda _s: now)
+    set_func = AsyncMock(return_value=True)
+    ergebnis, mock = await _run(state, set_func=set_func)
+    assert ergebnis is False
+    mock.assert_not_awaited()
+    assert "Nachtabschaltung" in (state.control.blocking_reason or ""), (
+        state.control.blocking_reason)
+
+
+@pytest.mark.asyncio
+async def test_fehlgeschlagener_hardware_start_setzt_grund():
+    """Liefert set_kompressor_status False (GPIO/Sicherheitspruefung), muss
+    der Grund sichtbar sein - vorher blieb blocking_reason unveraendert."""
+    state = _state()
+    set_func = AsyncMock(return_value=False)
+    ergebnis, mock = await _run(state, set_func=set_func)
+    assert ergebnis is False
+    mock.assert_awaited_once()
+    assert "Einschalten fehlgeschlagen" in (state.control.blocking_reason or ""), (
+        state.control.blocking_reason)
+    assert state.control._pending_start_rule is None
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
