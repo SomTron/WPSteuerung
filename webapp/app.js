@@ -167,7 +167,11 @@
         // hatte keinen Timeout, und das Zoom-Plugin braucht Hammer.js
         // (vendor/hammer.min.js) fuer Pan/Pinch - die fruehere
         // Chart.register-Zeile zeigte auf einen Namen, den es nicht gibt.
-        const APP_VERSION = '1.10.62';
+        // 1.10.63 (14.12.2026): Aufraeumen - die doppelte Regelkarten-
+        // Renderlogik (renderApp + updateValues) ist jetzt EINE Funktion
+        // regelnHtmlBauen(); getBoilerRange bezieht die Einschaltpunkt-
+        // Linie in die Achsenspreizung ein.
+        const APP_VERSION = '1.10.63';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -303,6 +307,130 @@
                 'Mittagsstromtief = gelernte Stunden mit hohem Haushaltsstrom (Kochen), ' +
                 'die nicht als Heizzeit z&auml;hlen &middot; ' +
                 'Puffer = Reserve bis zum Ziel nach Abzug des 0,5-h-Sicherheitspuffers (negativ = zu sp&auml;t)</div></div>';
+        }
+
+        // Baut den Inhalt von #rules-list: Regelkarten (prioritaetssortiert)
+        // inklusive Etappen-Zeilen, Entscheidungsgruenden und der gemeinsamen
+        // CalcStart-Uebersicht am Ende.
+        //
+        // EIN Renderpfad fuer den Erst-Render (renderApp) und das Poll-Update
+        // (updateValues). Vorher gab es zwei Fassungen mit abweichenden
+        // Inhalten: der Erst-Render kannte weder Mindesttemp/Batterie/
+        // Einspeisung noch die Etappen-Zeilen, hatte einen kuerzeren
+        // Entscheidungsblock und sortierte nicht - bis der erste Poll ihn
+        // ersetzte (Aufraeumen 14.12.2026).
+        function regelnHtmlBauen(regeln, regelErgebnisse, aktiveRegel) {
+            if (!Array.isArray(regeln)) {
+                return '<div class="rule-detail">Keine Konfiguration geladen</div>';
+            }
+            const ergebnisse = Array.isArray(regelErgebnisse) ? regelErgebnisse : [];
+            const regelnSortiert = regeln.slice().sort(function(a, b) { return b.prio - a.prio; });
+            return regelnSortiert.map(function(r, idx) {
+                const isWinner = aktiveRegel === r.name;
+                let detail = '';
+                let etappenHtml = '';
+                if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
+                else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
+                else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | Sensor: ' + (r.sensor || 'mitte') + ' | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
+                else if (r.typ === 'abweichung') detail = 'Sensor: ' + r.sensor + ' | Soll ' + r.soll + 'C | +' + r.ein + 'K / -' + r.aus + 'K';
+                else if (r.typ === 'wochenende') detail = 'Aktiv: ' + (r.aktiv ? 'Ja' : 'Nein') + ' | Fruehestens ' + r.fruehestens_uhr + ' Uhr';
+                else if (r.typ === 'forecast') detail = 'Vorheiz ' + r.vorheiz_c + 'C | max ' + r.max_c + 'C | schlecht<=' + r.schlecht_wmq + ' | gut>=' + r.gut_wmq + ' Wh/qm';
+                else if (r.typ === 'adaptivepv') detail = 'Basis ' + r.basis_w + 'W | Sensor: ' + r.sensor + ' | max ' + r.max_c + 'C';
+                else if (r.typ === 'calcstart') {
+                    const calcErg = ergebnisse.find(e => e && e.name === r.name) || null;
+                    const calc = calcErg && calcErg.regel_dict;
+                    const planned = calc ? ' | geplant: ' + formatCalcHour(calc.planned_start_hour) : '';
+                    const latest = calc ? ' | spätestens: ' + formatCalcHour(calc.spaetester_start_hour) : '';
+                    const needed = calc && Number.isFinite(Number(calc.hours_needed)) ? ' | Heizzeit: ' + Number(calc.hours_needed).toFixed(1) + ' h' : '';
+                    // Weicht die Zielzeit von der Konfiguration ab, ist es die
+                    // GELERNTE Zapfzeit (z. B. Abend 18:53 statt 17:00).
+                    const zielGelernt = calc && r.ziel_uhr != null
+                        && Math.abs(Number(calc.target_hour) - Number(r.ziel_uhr)) > 0.01;
+                    const zielHinweis = zielGelernt ? ' (gelernt)' : '';
+                    const etappen = calc && Array.isArray(calc.etappen) ? calc.etappen : [];
+                    if (etappen.length) {
+                        // Mehrere Bedarfszeitpunkte (Nutzerentscheidung
+                        // 05.11.2026): der Plan steht in
+                        // regel_dict.etappen - je Etappe Zielzeit,
+                        // berechnete Startzeit (Ziel minus Heizzeit)
+                        // und Restpuffer. Die dringendste Etappe
+                        // bestimmt die aktuelle Entscheidung.
+                        // Nutzerwunsch 09.11.2026: Die BERECHNETE
+                        // Startzeit steht jetzt auch im Detailtext
+                        // ("Mittag Start 10:30 -> 12:00").
+                        // `planned`/`latest` gelten NUR fuer die
+                        // Ein-Ziel-Rechnung und zeigen
+                        // `max(jetzt, ...)` - bei Etappen sind die
+                        // Etappenwerte (Start/spaetestens/Puffer)
+                        // die massgebliche Auskunft.
+                        // BUGFIX 11.11.2026: Der Etappen-Puffer
+                        // enthaelt seit dieser Fassung denselben
+                        // Mittagsstromtief-Aufschlag wie die Entscheidung
+                        // (vorher zeigte er "Puffer 1.4 h", waehrend
+                        // die Regel "ZU SPAET" meldete).
+                        // Rohtext mit Unicode-Zeichen: Das Escaping erfolgt
+                        // einmalig beim Rendern (escapeHtml(detail)) - hier
+                        // NICHT vor-escapen (sonst Doppel-Escaping) und keine
+                        // HTML-Entities verwenden (wuerden sonst zu Text).
+                        detail = 'Etappen: ' + etappen.map(e => e.name + ' Start ' + formatCalcHour(e.start_uhr) +
+                            ' → ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '°C ' + e.temperaturfuehler + ')').join(' · ');
+                        etappenHtml = '<div class="rule-etappen u-etappen">' +
+                            etappen.map(function(e) {
+                                const puffer = Number(e.puffer_h);
+                                const pufferTxt = Number.isFinite(puffer)
+                                    ? (puffer >= 0 ? 'Puffer ' + puffer.toFixed(1) + ' h' : 'ZU SPA&Auml;T ' + Math.abs(puffer).toFixed(1) + ' h')
+                                    : '';
+                                const farbKlasse = !Number.isFinite(puffer) ? 'u-text-secondary' : (puffer < 0 ? 'u-color-bad' : (puffer < 0.5 ? 'u-color-warn' : 'u-color-ok'));
+                                // Mittagsstromtief-Aufschlag offen ausweisen - er
+                                // steckt im Puffer und erklaert ein "ZU SPAET".
+                                const dip = Number(e.dip_aufschlag_h);
+                                const dipTxt = (Number.isFinite(dip) && dip > 0)
+                                    ? ' <span class="u-color-warn">(Mittagsstromtief' +
+                                      (e.dip_label ? ' ' + escapeHtml(e.dip_label) : '') +
+                                      ': Start ' + dip.toFixed(1) + ' h fr&uuml;her)</span>'
+                                    : '';
+                                return '<div class="rule-etappe u-etappe' +
+                                    (e.dringendste ? ' u-etappe-urgent' : '') + '">' +
+                                    '<span class="u-etappe-name">' + (e.dringendste ? '&rarr; ' : '') + escapeHtml(e.name) + '</span>' +
+                                    '<span>Start ' + formatCalcHour(e.start_uhr) + ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + '</span>' +
+                                    '<span>' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + '</span>' +
+                                    '<span class="' + farbKlasse + '">' + pufferTxt + dipTxt + '</span>' +
+                                    (e.erreichbar === false ? '<span class="u-color-bad">Ziel kaum erreichbar</span>' : '') +
+                                    '</div>';
+                            }).join('') + '</div>';
+                    } else {
+                        detail = 'Soll ' + r.soll_c + 'C um ' + r.ziel_uhr + ':00 | max ' + r.max_c + 'C' + planned + latest + needed;
+                    }
+                }
+                else if (r.typ === 'mindesttemp') detail = 'Sensor: ' + r.sensor + ' | >= ' + r.min_c + ' C | ' + r.start + '-' + r.ende + ' Uhr' + (r.nachtsperre_ueberschreiben === false ? ' | respektiert Nachtsperre (kein Nacht-Heizen)' : '');
+                else if (r.typ === 'batterie') detail = 'SOC >= ' + r.min_soc + '% | Netzbezug-Grenze ' + r.max_netzbezug_w + ' W';
+                else if (r.typ === 'einspeisung') detail = 'Einspeisung >= ' + r.grenze_w + ' W | Weiterlauf ab ' + r.weiterlauf_w + ' W | Aus bei ' + r.aus_c + ' C';
+                else if (r.typ === 'ueberschuss') detail = 'Einspeisung >= ' + r.schwelle_w + ' W (Ueberschuss), im Sommer >= ' + r.schwelle_w_sommer + ' W | Batterie laedt >= ' + r.batterie_w + ' W (dann nur bis ' + r.batterie_aus_c + ' C) | Weiterlauf ab ' + r.weiterlauf_w + ' W | Sensor: ' + r.sensor + ' | ' + r.ein + '-' + r.aus + ' C';
+
+                // Entscheidungsdetails aus regel_ergebnisse
+                let decisionHtml = '';
+                const erg = ergebnisse.find(e => e && e.name === r.name) || null;
+                if (erg) {
+                    let statusClass = 'decision-keine';
+                    let statusText = 'Keine Aktion';
+                    if (erg.einschalten === true) { statusClass = 'decision-ein'; statusText = 'EINSCHALTEN'; }
+                    else if (erg.einschalten === false) { statusClass = 'decision-aus'; statusText = 'AUSSCHALTEN'; }
+                    decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
+                        '<div>Status: <span class="' + statusClass + '">' + statusText + '</span>' +
+                        ' &middot; Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') +
+                        (isWinner ? ' &middot; <b>GEWINNER</b>' : '') + '</div>' +
+                        '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div></div>';
+                }
+
+                let stateClass = isWinner ? 'winner' : 'loser';
+                if (!isWinner && erg && !erg.aktiv) stateClass = 'inactive';
+
+                return '<div class="rule-card ' + stateClass + '" data-action="toggle-rule" data-rule-idx="' + idx + '">' +
+                    '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
+                    '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
+                    etappenHtml +
+                    decisionHtml + '</div>';
+            }).join('') + calcStartUebersichtHtml(ergebnisse);
         }
 
         // Geschwister zu setText, gleiche Begruendung: ein null-Element
@@ -1106,10 +1234,18 @@
         // ausschliesslich aus loadHistory() (CSV) und updateSollwertLabel().
                 function getBoilerRange() {
                     let min = Infinity, max = -Infinity;
-                    const series = [temperatureHistory.oben, temperatureHistory.mittig, temperatureHistory.unten];
+                    // Einschaltpunkt-Linie mit einbeziehen: sonst liegt sie bei
+                    // warmem Boiler (z. B. Ist 48 C, Soll 42 C) oder bei sehr
+                    // kaltem Speicher ausserhalb der Achse und wirkt wie
+                    // "fehlt" (Aufraeumen 14.12.2026). Leere/nicht-numerische
+                    // Werte werden uebersprungen.
+                    const series = [temperatureHistory.oben, temperatureHistory.mittig,
+                        temperatureHistory.unten, temperatureHistory.sollwerte];
                     series.forEach(arr => {
-                        arr.forEach(v => {
-                            if (v !== null && v !== undefined && !isNaN(v)) { min = Math.min(min, v); max = Math.max(max, v); }
+                        (arr || []).forEach(v => {
+                            if (v === null || v === undefined || v === '') return;
+                            const n = Number(v);
+                            if (Number.isFinite(n)) { min = Math.min(min, n); max = Math.max(max, n); }
                         });
                     });
                     if (min === Infinity) { min = 0; max = 60; }
@@ -1569,122 +1705,11 @@
             else if (mode.soll_einschalten) { setText('rule-decision', 'EINSCHALTEN empfohlen'); setClass('rule-decision', 'badge badge-success'); }
             else { setText('rule-decision', 'AUS - kein Bedarf'); setClass('rule-decision', 'badge badge-danger'); }
 
-                        // Prioritaeten-Regeln aktualisieren (sortiert nach Prioritaet)
+            // Prioritaeten-Regeln aktualisieren (sortiert nach Prioritaet)
             if (priority && priority.regeln) {
                 const container = document.getElementById('rules-list');
                 if (container) {
-                    const regelnSortiert = priority.regeln.slice().sort(function(a, b) { return b.prio - a.prio; });
-                    const rulesHtml = regelnSortiert.map(function(r, idx) {
-                        const isWinner = ruleName === r.name;
-                        let detail = '';
-                        let etappenHtml = '';
-                        if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
-                        else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
-                        else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | Sensor: ' + (r.sensor || 'mitte') + ' | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
-                        else if (r.typ === 'abweichung') detail = 'Sensor: ' + r.sensor + ' | Soll ' + r.soll + 'C | +' + r.ein + 'K / -' + r.aus + 'K';
-                        else if (r.typ === 'wochenende') detail = 'Aktiv: ' + (r.aktiv ? 'Ja' : 'Nein') + ' | Fruehestens ' + r.fruehestens_uhr + ' Uhr';
-                        else if (r.typ === 'forecast') detail = 'Vorheiz ' + r.vorheiz_c + 'C | max ' + r.max_c + 'C | schlecht<=' + r.schlecht_wmq + ' | gut>=' + r.gut_wmq + ' Wh/qm';
-                        else if (r.typ === 'adaptivepv') detail = 'Basis ' + r.basis_w + 'W | Sensor: ' + r.sensor + ' | max ' + r.max_c + 'C';
-                        else if (r.typ === 'calcstart') {
-                            const calcErg = statusData && statusData.regel_ergebnisse
-                                ? statusData.regel_ergebnisse.find(e => e.name === r.name)
-                                : null;
-                            const calc = calcErg && calcErg.regel_dict;
-                            const planned = calc ? ' | geplant: ' + formatCalcHour(calc.planned_start_hour) : '';
-                            const latest = calc ? ' | spätestens: ' + formatCalcHour(calc.spaetester_start_hour) : '';
-                            const needed = calc && Number.isFinite(Number(calc.hours_needed)) ? ' | Heizzeit: ' + Number(calc.hours_needed).toFixed(1) + ' h' : '';
-                            // Weicht die Zielzeit von der Konfiguration ab, ist es die
-                            // GELERNTE Zapfzeit (z. B. Abend 18:53 statt 17:00).
-                            const zielGelernt = calc && r.ziel_uhr != null
-                                && Math.abs(Number(calc.target_hour) - Number(r.ziel_uhr)) > 0.01;
-                            const zielHinweis = zielGelernt ? ' (gelernt)' : '';
-                            const etappen = calc && Array.isArray(calc.etappen) ? calc.etappen : [];
-                            if (etappen.length) {
-                                // Mehrere Bedarfszeitpunkte (Nutzerentscheidung
-                                // 05.11.2026): der Plan steht in
-                                // regel_dict.etappen - je Etappe Zielzeit,
-                                // berechnete Startzeit (Ziel minus Heizzeit)
-                                // und Restpuffer. Die dringendste Etappe
-                                // bestimmt die aktuelle Entscheidung.
-                                // Nutzerwunsch 09.11.2026: Die BERECHNETE
-                                // Startzeit steht jetzt auch im Detailtext
-                                // ("Mittag Start 10:30 -> 12:00").
-                                // `planned`/`latest` gelten NUR fuer die
-                                // Ein-Ziel-Rechnung und zeigen
-                                // `max(jetzt, ...)` - bei Etappen sind die
-                                // Etappenwerte (Start/spaetestens/Puffer)
-                                // die massgebliche Auskunft.
-                                // BUGFIX 11.11.2026: Der Etappen-Puffer
-                                // enthaelt seit dieser Fassung denselben
-                                // Mittagsstromtief-Aufschlag wie die Entscheidung
-                                // (vorher zeigte er "Puffer 1.4 h", waehrend
-                                // die Regel "ZU SPAET" meldete).
-                                // Rohtext mit Unicode-Zeichen: Das Escaping erfolgt
-                                // einmalig beim Rendern (escapeHtml(detail)) - hier
-                                // NICHT vor-escapen (sonst Doppel-Escaping) und keine
-                                // HTML-Entities verwenden (wuerden sonst zu Text).
-                                detail = 'Etappen: ' + etappen.map(e => e.name + ' Start ' + formatCalcHour(e.start_uhr) +
-                                    ' → ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '°C ' + e.temperaturfuehler + ')').join(' · ');
-                                etappenHtml = '<div class="rule-etappen u-etappen">' +
-                                    etappen.map(function(e) {
-                                        const puffer = Number(e.puffer_h);
-                                        const pufferTxt = Number.isFinite(puffer)
-                                            ? (puffer >= 0 ? 'Puffer ' + puffer.toFixed(1) + ' h' : 'ZU SP&Auml;T ' + Math.abs(puffer).toFixed(1) + ' h')
-                                            : '';
-                                        const farbKlasse = !Number.isFinite(puffer) ? 'u-text-secondary' : (puffer < 0 ? 'u-color-bad' : (puffer < 0.5 ? 'u-color-warn' : 'u-color-ok'));
-                                        // Mittagsstromtief-Aufschlag offen ausweisen - er
-                                        // steckt im Puffer und erklaert ein "ZU SPAET".
-                                        const dip = Number(e.dip_aufschlag_h);
-                                        const dipTxt = (Number.isFinite(dip) && dip > 0)
-                                            ? ' <span class="u-color-warn">(Mittagsstromtief' +
-                                              (e.dip_label ? ' ' + escapeHtml(e.dip_label) : '') +
-                                              ': Start ' + dip.toFixed(1) + ' h fr&uuml;her)</span>'
-                                            : '';
-                                        return '<div class="rule-etappe u-etappe' +
-                                            (e.dringendste ? ' u-etappe-urgent' : '') + '">' +
-                                            '<span class="u-etappe-name">' + (e.dringendste ? '&rarr; ' : '') + escapeHtml(e.name) + '</span>' +
-                                            '<span>Start ' + formatCalcHour(e.start_uhr) + ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + '</span>' +
-                                            '<span>' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + '</span>' +
-                                            '<span class="' + farbKlasse + '">' + pufferTxt + dipTxt + '</span>' +
-                                            (e.erreichbar === false ? '<span class="u-color-bad">Ziel kaum erreichbar</span>' : '') +
-                                            '</div>';
-                                    }).join('') + '</div>';
-                            } else {
-                                detail = 'Soll ' + r.soll_c + 'C um ' + r.ziel_uhr + ':00 | max ' + r.max_c + 'C' + planned + latest + needed;
-                            }
-                        }
-                        else if (r.typ === 'mindesttemp') detail = 'Sensor: ' + r.sensor + ' | >= ' + r.min_c + ' C | ' + r.start + '-' + r.ende + ' Uhr' + (r.nachtsperre_ueberschreiben === false ? ' | respektiert Nachtsperre (kein Nacht-Heizen)' : '');
-                        else if (r.typ === 'batterie') detail = 'SOC >= ' + r.min_soc + '% | Netzbezug-Grenze ' + r.max_netzbezug_w + ' W';
-                        else if (r.typ === 'einspeisung') detail = 'Einspeisung >= ' + r.grenze_w + ' W | Weiterlauf ab ' + r.weiterlauf_w + ' W | Aus bei ' + r.aus_c + ' C';
-                        else if (r.typ === 'ueberschuss') detail = 'Einspeisung >= ' + r.schwelle_w + ' W (Ueberschuss), im Sommer >= ' + r.schwelle_w_sommer + ' W | Batterie laedt >= ' + r.batterie_w + ' W (dann nur bis ' + r.batterie_aus_c + ' C) | Weiterlauf ab ' + r.weiterlauf_w + ' W | Sensor: ' + r.sensor + ' | ' + r.ein + '-' + r.aus + ' C';
-
-                        // Entscheidungsdetails aus regel_ergebnisse
-                        let decisionHtml = '';
-                        let erg = null;
-                        if (statusData && statusData.regel_ergebnisse) {
-                            erg = statusData.regel_ergebnisse.find(e => e.name === r.name);
-                        }
-                        if (erg) {
-                            let statusClass = 'decision-keine';
-                            let statusText = 'Keine Aktion';
-                            if (erg.einschalten === true) { statusClass = 'decision-ein'; statusText = 'EINSCHALTEN'; }
-                            else if (erg.einschalten === false) { statusClass = 'decision-aus'; statusText = 'AUSSCHALTEN'; }
-                            decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
-                                '<div>Status: <span class="' + statusClass + '">' + statusText + '</span>' +
-                                ' &middot; Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') +
-                                (isWinner ? ' &middot; <b>GEWINNER</b>' : '') + '</div>' +
-                                '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div></div>';
-                        }
-
-                        let stateClass = isWinner ? 'winner' : 'loser';
-                        if (!isWinner && erg && !erg.aktiv) stateClass = 'inactive';
-
-                        return '<div class="rule-card ' + stateClass + '" data-action="toggle-rule" data-rule-idx="' + idx + '">' +
-                            '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
-                            '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
-                            etappenHtml +
-                            decisionHtml + '</div>';
-                    }).join('') + calcStartUebersichtHtml(statusData && statusData.regel_ergebnisse);
+                    const rulesHtml = regelnHtmlBauen(priority.regeln, statusData.regel_ergebnisse, ruleName);
                     // Nur neu rendern, wenn sich das Regel-HTML tatsaechlich
                     // geaendert hat (Entscheidung/Wechsel) - sonst bleibt der
                     // DOM (und Fokus/Scroll) bei jedem 5-s-Poll unangetastet.
@@ -2470,47 +2495,13 @@
             const { temperatures, compressor, mode, energy, system, setpoints, priority } = statusData;
             const isRunning = compressor.status === 'EIN';
 
-                        const regelnHtml = (priority && priority.regeln) ? priority.regeln.map((r, idx) => {
-                const isWinner = mode.active_rule === r.name;
-                let detail = '';
-                if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
-                else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
-                else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | Sensor: ' + (r.sensor || 'mitte') + ' | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
-                else if (r.typ === 'abweichung') detail = 'Sensor: ' + r.sensor + ' | Soll ' + r.soll + 'C | +' + r.ein + 'K / -' + r.aus + 'K';
-                else if (r.typ === 'wochenende') detail = 'Aktiv: ' + (r.aktiv ? 'Ja' : 'Nein') + ' | Fruehestens ' + r.fruehestens_uhr + ' Uhr';
-                else if (r.typ === 'forecast') detail = 'Vorheiz ' + r.vorheiz_c + 'C | max ' + r.max_c + 'C | schlecht<=' + r.schlecht_wmq + ' | gut>=' + r.gut_wmq + ' Wh/qm';
-                else if (r.typ === 'adaptivepv') detail = 'Basis ' + r.basis_w + 'W | Sensor: ' + r.sensor + ' | max ' + r.max_c + 'C';
-                else if (r.typ === 'calcstart') detail = 'Soll ' + r.soll_c + 'C um ' + r.ziel_uhr + ':00 | max ' + r.max_c + 'C';
-                else if (r.typ === 'ueberschuss') detail = 'Einspeisung >= ' + r.schwelle_w + ' W (Ueberschuss), im Sommer >= ' + r.schwelle_w_sommer + ' W | Batterie laedt >= ' + r.batterie_w + ' W (dann nur bis ' + r.batterie_aus_c + ' C) | Weiterlauf ab ' + r.weiterlauf_w + ' W | Sensor: ' + r.sensor + ' | ' + r.ein + '-' + r.aus + ' C';
-
-                // Entscheidungsdetails aus regel_ergebnisse
-                let decisionHtml = '';
-                if (statusData && statusData.regel_ergebnisse) {
-                    const erg = statusData.regel_ergebnisse.find(e => e.name === r.name);
-                    if (erg) {
-                        let statusClass = 'decision-keine';
-                        let statusText = 'Keine Aktion';
-                        if (erg.einschalten === true) { statusClass = 'decision-ein'; statusText = 'EINSCHALTEN'; }
-                        else if (erg.einschalten === false) { statusClass = 'decision-aus'; statusText = 'AUSSCHALTEN'; }
-                        decisionHtml = '<div class="rule-decision" id="rule-decision-' + idx + '">' +
-                            '<div>Status: <span class="' + statusClass + '">' + statusText + '</span></div>' +
-                            '<div>Aktiv: ' + (erg.aktiv ? 'Ja' : 'Nein') + '</div>' +
-                            '<div class="rule-grund">' + escapeHtml(erg.grund || '') + '</div></div>';
-                    }
-                }
-
-                let stateClass = isWinner ? 'winner' : 'loser';
-                if (!isWinner && (!statusData || !statusData.regel_ergebnisse)) stateClass = 'loser';
-                if (!isWinner && statusData && statusData.regel_ergebnisse) {
-                    const erg = statusData.regel_ergebnisse.find(e => e.name === r.name);
-                    if (erg && !erg.aktiv) stateClass = 'inactive';
-                }
-
-                return '<div class="rule-card ' + stateClass + '" data-action="toggle-rule" data-rule-idx="' + idx + '">' +
-                    '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
-                    '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
-                    decisionHtml + '</div>';
-            }).join('') : '<div class="rule-detail">Keine Konfiguration geladen</div>';
+            // Regelliste ueber denselben Renderpfad wie das Poll-Update
+            // (regelnHtmlBauen). Das erzeugte HTML wird als lastRulesHtml
+            // gemerkt, damit das unmittelbar folgende updateValues() die
+            // Liste nicht erneut aufbaut (identischer Inhalt).
+            const regelnHtml = regelnHtmlBauen(priority && priority.regeln,
+                statusData.regel_ergebnisse, mode.active_rule || 'Keine');
+            lastRulesHtml = regelnHtml;
 
             const nachtsperreTxt = priority ? (priority.nachtsperre_start || '') + ' - ' + (priority.nachtsperre_ende || '') : '—';
 

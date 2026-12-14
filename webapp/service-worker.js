@@ -48,7 +48,10 @@
 // Health/Analyse/Fehler (1.10.61) - Huelle neu laden.
 // v40 (14.12.2026): WebApp-Review-Fixes (1.10.62) inkl. Hammer.js fuer
 // Pan/Pinch des Zoom-Plugins (vendor/hammer.min.js) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v40';
+// v41 (14.12.2026): Aufraeumen (1.10.63): ein Renderpfad fuer die
+// Regelkarten (regelnHtmlBauen), Achsenspreizung mit Einschaltpunkt -
+// Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v41';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

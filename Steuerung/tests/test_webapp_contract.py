@@ -60,11 +60,12 @@ def test_card_icon_farben_definiert():
 
 def test_keine_doppelten_entscheidungsgrunde_im_erstrender():
     """Beim Erst-Render (renderApp) stand erg.grund zweimal in der
-    Entscheidungsbox (rule-grund + u-mt4-Div) - der Live-Pfad
-    (updateValues) zeigt ihn einmal. Kein Duplikat mehr."""
+    Entscheidungsbox (rule-grund + u-mt4-Div). Seit dem Aufraeumen
+    (14.12.2026) gibt es nur noch EINEN Renderpfad fuer die Regelkarten
+    (regelnHtmlBauen) - der Grund wird an genau einer Stelle eingesetzt."""
     text = _webapp_text()
-    assert text.count("escapeHtml(erg.grund") == 2, (
-        "erwartet: genau 2 Stellen (renderApp + updateValues)")
+    assert text.count("escapeHtml(erg.grund") == 1, (
+        "erwartet: genau 1 Stelle (gemeinsamer Renderpfad regelnHtmlBauen)")
 
 
 def test_learnkarte_zeigt_zapfzeit_und_zielzeit_mit_vorlauf():
@@ -952,6 +953,42 @@ def test_hintergrund_stopp_gilt_auch_fuer_health_fehler_analyse():
     sichtbar = sichtbar[:sichtbar.index("window.addEventListener('online'")]
     assert "startHealthPolling()" in sichtbar
     assert "startErrorPolling()" in sichtbar
+
+
+def test_regelkarten_haben_nur_einen_renderpfad():
+    """Aufraeumen 14.12.2026: renderApp und updateValues bauten die
+    Regelkarten je eigenstaendig - mit abweichenden Detailtexten (der
+    Erst-Render kannte weder Mindesttemp/Batterie/Einspeisung noch die
+    Etappen-Zeilen, sortierte nicht und hatte einen kuerzeren
+    Entscheidungsblock). Jetzt baut regelnHtmlBauen() beide."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert app_js.count("function regelnHtmlBauen(") == 1
+    # Genau eine Stelle baut die Karte, genau eine die Detailtexte je Typ.
+    assert app_js.count("rule-card ' + stateClass") == 1
+    assert app_js.count("r.typ === 'mindesttemp'") == 1
+    assert app_js.count("r.typ === 'calcstart'") == 1
+    # Beide Aufrufer nutzen den Helfer.
+    render = _funktionsblock(app_js, "function renderApp()")
+    update = _funktionsblock(app_js, "function updateValues()")
+    assert "regelnHtmlBauen(priority && priority.regeln" in render
+    assert "regelnHtmlBauen(priority.regeln, statusData.regel_ergebnisse, ruleName)" in update
+    # Kein zweiter, eigener Kartenaufbau mehr.
+    assert "priority.regeln.map((r, idx)" not in app_js
+    assert "const regelnSortiert = priority.regeln" not in app_js
+    # Die Uebersicht haengt weiter am Ende der Liste.
+    assert ".join('') + calcStartUebersichtHtml(ergebnisse)" in app_js
+
+
+def test_chart_achse_bezieht_einschaltpunkt_ein():
+    """Aufraeumen 14.12.2026: getBoilerRange beruecksichtigte die
+    Einschaltpunkt-Linie nicht - bei warmem Boiler lag sie ausserhalb der
+    Achse und wirkte wie 'fehlt'. Leere Werte duerfen die Spreizung nicht
+    auf 0 ziehen."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    block = _funktionsblock(app_js, "function getBoilerRange()")
+    assert "temperatureHistory.sollwerte" in block
+    assert "v === ''" in block, "leerer String darf nicht als 0 in die Achse gehen"
+    assert "Number.isFinite(n)" in block
 
 
 def test_steuerbefehl_hat_timeout():

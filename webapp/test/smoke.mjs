@@ -109,7 +109,7 @@ try {
 // --- Kernfunktionen muessen definiert sein ---------------------------------
 const pflicht = [
     'setText', 'setClass', 'escapeHtml', 'formatCalcHour',
-    'calcStartUebersichtHtml', 'createChart', 'updateChart',
+    'calcStartUebersichtHtml', 'regelnHtmlBauen', 'createChart', 'updateChart',
     'startStatusPolling', 'startAnalysisPolling',
     'toggleHorizontal', 'toggleFullscreen', 'meldeAnServer', 'zeigeJsFehler',
 ];
