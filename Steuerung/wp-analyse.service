@@ -8,7 +8,7 @@ User=patrik
 Group=patrik
 WorkingDirectory=/home/patrik/WPSteuerung
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/home/patrik/WPSteuerung/.venv/bin/python Analyse/log_analyse.py --log /var/log/wps/heizungssteuerung.log --out /home/patrik/WPSteuerung/logs/analyse_auto
+ExecStart=/home/patrik/WPSteuerung/.venv/bin/python Analyse/log_analyse.py --log /var/log/wps/heizungssteuerung.log --cycles "/home/patrik/WPSteuerung/Steuerung/csv log/zyklen.csv" --out /home/patrik/WPSteuerung/logs/analyse_auto
 Nice=10
 CPUWeight=10
 NoNewPrivileges=true

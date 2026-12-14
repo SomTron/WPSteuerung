@@ -284,6 +284,36 @@ def test_zeiten_und_monatsarchive_werden_zentral_parsed(tmp_path):
     assert quality["schema"] == "legacy_v1"
 
 
+def test_monatsarchive_werden_mitgezahlt(tmp_path):
+    """Live-Befund 14.12.2026: Anzeige "6 Zyklen" statt 36. Die aktive
+    zyklen.csv (Dezember, 6 Zeilen) wurde gezaehlt, das Monatsarchiv
+    (30 Zeilen) verworfen - rsplit('_',1) in iter_chronological_files
+    lieferte bei "zyklen_2026-11" nur "11" statt "2026-11" ->
+    ValueError -> Datei verworfen. Jetzt: 36 in beiden Lesarten."""
+    header = "start;ende;dauer_min;quelle;start_regel;end_grund\n"
+
+    def _zeilen(n, monat):
+        return "".join(
+            f"2026-{monat:02d}-{1 + (i % 28):02d} 10:{i % 60:02d}:00;"
+            f"2026-{monat:02d}-{1 + (i % 28):02d} 10:{i % 60:02d}:30;30;pv;"
+            f"CalcStart-Abend;regel_aus\n"
+            for i in range(n)
+        )
+
+    (tmp_path / "zyklen_2026-11.csv").write_text(
+        header + _zeilen(30, 11), encoding="utf-8")
+    (tmp_path / "zyklen.csv").write_text(
+        header + _zeilen(6, 12), encoding="utf-8")
+
+    rows, quality = read_cycles(tmp_path / "zyklen.csv")
+    assert len(rows) == 36, quality
+    assert quality["rows"] == 36
+    assert "zyklen_2026-11.csv" in quality["files"]
+
+    rows2, _q2 = read_cycles(tmp_path)
+    assert len(rows2) == 36
+
+
 def test_jsonl_ignoriert_nicht_objekte_und_zaehlt_ungueltige_zeiten(tmp_path):
     path = tmp_path / "entscheidungs_log.jsonl"
     path.write_text(

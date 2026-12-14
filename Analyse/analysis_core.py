@@ -411,6 +411,32 @@ def build_cycle_quality(cycles: list[dict[str, Any]], quality: dict[str, Any]) -
     return result
 
 
+def _monats_suffix(stem: str) -> tuple[str, str] | None:
+    """Monats-Suffix einer Archivdatei parsen: "2026-11" (+ optional
+    "_HHMMSS" Kollisions-Suffix wie in utils.monatsarchive).
+
+    Vorher: rsplit('_', 1)[-1] lieferte bei "zyklen_2026-11" nur "11" ->
+    ValueError -> Datei verworfen. Nur die aktive Datei (Basis) kam
+    durch; alle Monatsarchive wurden ignoriert (Anzeigefeld "6 Zyklen"
+    statt 36, 14.12.2026)."""
+    if len(stem) < 7:
+        return None
+    monat = stem[-7:]
+    if monat[4] != "-":
+        return None
+    try:
+        datetime.strptime(monat, "%Y-%m")
+    except ValueError:
+        return None
+    praefix = stem[:-7]
+    # Optionaler Kollisions-Suffix "_HHMMSS" vor dem Monat bzw. danach:
+    # Basis "..._2026-11_143000" -> Monat ist nicht mehr die letzten 7.
+    # Darum zusaetzlich den Block vor einem "_<Ziffern>"-Suffix pruefen.
+    if len(praefix) >= 1 and praefix[-1] == "_":
+        praefix = praefix[:-1]
+    return (monat, praefix)
+
+
 def iter_chronological_files(path: str | Path) -> list[Path]:
     """Liefert eine CSV und relevante Monatsarchive in zeitlicher Reihenfolge."""
     basis = Path(path)
@@ -427,18 +453,32 @@ def iter_chronological_files(path: str | Path) -> list[Path]:
         if candidate == basis:
             files.append(candidate)
             continue
-        try:
-            datetime.strptime(candidate.stem.rsplit("_", 1)[-1], "%Y-%m")
-        except ValueError:
+        geparst = _monats_suffix(candidate.stem)
+        if geparst is None:
+            # Im Ordner-Modus ist die aktive Datei (z. B. "zyklen.csv"
+            # ohne Monats-Suffix) die Basis - sie gehoert dazu.
+            if basis.is_dir() and candidate.stem == "zyklen":
+                files.append(candidate)
+            continue
+        monat, praefix = geparst
+        # Nur Archive zur Basis ("zyklen_2026-11" gehoert zu "zyklen").
+        # Im Ordner-Modus ist basis das Verzeichnis - dann zaehlt der
+        # Dateiname selbst. Der Praefix muss zum Dateistamm passen oder
+        # (Ordner-Modus) ueberhaupt nur Dateien mit Monats-Suffix gelten.
+        if basis.is_dir():
+            if not praefix:
+                continue
+        elif praefix and not candidate.stem.startswith(basis.stem):
             continue
         files.append(candidate)
-    return sorted(
-        set(files),
-        key=lambda item: (
-            1 if item == basis else 0,
-            item.stem.rsplit("_", 1)[-1] if item != basis else "",
-        ),
-    )
+
+    def _schluessel(item: Path) -> tuple[int, str]:
+        if item == basis:
+            return (1, "")
+        geparst = _monats_suffix(item.stem)
+        return (0, geparst[0] if geparst else item.stem)
+
+    return sorted(set(files), key=_schluessel)
 
 
 def read_jsonl(path: str | Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:

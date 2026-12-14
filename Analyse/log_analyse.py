@@ -1478,8 +1478,21 @@ def main(argv=None):
     parsed = parse_log(LOG_PFAD)
     cycle_path = args.cycles
     if cycle_path is None:
-        sibling = os.path.join(os.path.dirname(os.path.abspath(LOG_PFAD)), "zyklen.csv")
-        cycle_path = sibling if os.path.exists(sibling) else None
+        # Die Zyklen-CSV liegt NICHT neben dem Log (/var/log/wps/), sondern
+        # im "csv log"-Ordner der Steuerung - der Sibling-Pfad fand dort
+        # nichts und die Analyse fiel auf die Zyklen aus dem Textlog zurueck
+        # (Anzeige "6 Zyklen" statt aller 36, 14.12.2026). Kandidaten:
+        # Sibling neben dem Log, dann die bekannten Ablageorte.
+        kandidaten = [
+            os.path.join(os.path.dirname(os.path.abspath(LOG_PFAD)), "zyklen.csv"),
+            os.path.join(os.getcwd(), "csv log", "zyklen.csv"),
+            os.path.join(os.getcwd(), "Steuerung", "csv log", "zyklen.csv"),
+            os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "Steuerung", "csv log", "zyklen.csv",
+            ),
+        ]
+        cycle_path = next((k for k in kandidaten if os.path.exists(k)), None)
     cycle_rows = parsed["zyklen"]
     cycle_quality = build_cycle_quality(cycle_rows, {"present": bool(cycle_rows), "schema": "parsed_log", "rows": len(cycle_rows)})
     if cycle_path and os.path.exists(cycle_path):
