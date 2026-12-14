@@ -125,6 +125,8 @@ from constants import (
     LCD_FEHLER_BIS_PAUSE,  # noqa: F401
     LCD_FEHLER_FENSTER_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
     LCD_WARNUNG_DROSSEL_SEC,  # noqa: F401
+    LCD_MIN_WRITE_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
+    LCD_BUS_RESET_SEC,  # noqa: F401 (per monkeypatch in Tests steuerbar)
 )
 
 # Global objects
@@ -1874,6 +1876,14 @@ _lcd_fehler_zaehler = 0
 _lcd_fehler_fenster_start_mono: float | None = None
 _lcd_pause_bis_mono: float | None = None
 _lcd_warnung_zuletzt_mono: float | None = None
+# Erholungszustand (Befund 14.12.2026): Nach einer Pause wurde derselbe
+# (ggf. desynchronisierte) LCD-/Bus-Zustand weiterverwendet. Jetzt wird
+# nach der Pause der Bus per Clock-Pulse zurueckgesetzt; hilft das nicht,
+# wird das LCD neu initialisiert. Zaehler fuer /health (Diagnose).
+_lcd_letzter_write_mono: float | None = None
+_lcd_pause_reset_noetig: bool = False
+_lcd_bus_resets: int = 0
+_lcd_reinits: int = 0
 
 
 def _lcd_warnung_darf(state, schluessel: str) -> bool:
@@ -1895,7 +1905,7 @@ def _lcd_warnung_darf(state, schluessel: str) -> bool:
 
 def _lcd_fehler_vermerken(state) -> None:
     """Fehler/Timeout im Fenster zaehlen; ab der Schwelle das LCD pausieren."""
-    global _lcd_fehler_zaehler, _lcd_pause_bis_mono, _lcd_fehler_fenster_start_mono
+    global _lcd_fehler_zaehler, _lcd_pause_bis_mono, _lcd_fehler_fenster_start_mono, _lcd_pause_reset_noetig
     jetzt = _state_monotonic(state)
     if (_lcd_fehler_fenster_start_mono is None
             or jetzt - _lcd_fehler_fenster_start_mono > LCD_FEHLER_FENSTER_SEC):
@@ -1904,6 +1914,7 @@ def _lcd_fehler_vermerken(state) -> None:
     _lcd_fehler_zaehler += 1
     if _lcd_fehler_zaehler >= LCD_FEHLER_BIS_PAUSE:
         _lcd_pause_bis_mono = jetzt + LCD_PAUSE_NACH_FEHLERN_SEC
+        _lcd_pause_reset_noetig = True
         logging.warning(
             "LCD nach %d Fehlversuchen fuer %ds pausiert - Anzeige aus, "
             "Regelung/Logging laufen weiter",
@@ -1911,6 +1922,26 @@ def _lcd_fehler_vermerken(state) -> None:
         )
         _lcd_fehler_zaehler = 0
         _lcd_fehler_fenster_start_mono = None
+
+
+def _lcd_bus_erholung(state, manager) -> None:
+    """Nach einer Pause: Bus per Clock-Pulse zuruecksetzen, dann LCD neu
+    initialisieren (falls noetig). Laeuft synchron im Worker-Thread des
+    Aufrufers - I2C/GPIO-Zugriffe duerfen die Hauptschleife nie blockieren,
+    deshalb wird diese Funktion nur aus _runner heraus aufgerufen."""
+    global _lcd_bus_resets, _lcd_reinits, _lcd_pause_reset_noetig
+    if not _lcd_pause_reset_noetig:
+        return
+    _lcd_pause_reset_noetig = False
+    try:
+        if hasattr(manager, "bus_reset") and callable(manager.bus_reset):
+            if manager.bus_reset():
+                _lcd_bus_resets += 1
+        if hasattr(manager, "reinitialisiere_lcd") and callable(manager.reinitialisiere_lcd):
+            if manager.reinitialisiere_lcd():
+                _lcd_reinits += 1
+    except Exception:  # noqa: BLE001 - Erholung darf nie werfen
+        logging.debug("LCD-Bus-Erholung fehlgeschlagen", exc_info=True)
 
 
 async def _schreibe_lcd_sicher(state, zeilen) -> None:
@@ -1921,7 +1952,7 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
     abbrechen - deshalb Lock (kein paralleler Write) plus Pause nach
     mehreren Fehlern. Ein LCD-Fehler darf CSV/Regelung niemals stoppen.
     """
-    global _lcd_fehler_zaehler, _lcd_pause_bis_mono
+    global _lcd_fehler_zaehler, _lcd_pause_bis_mono, _lcd_letzter_write_mono
     if _lcd_pause_bis_mono is not None:
         if _state_monotonic(state) < _lcd_pause_bis_mono:
             return
@@ -1929,6 +1960,14 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
         logging.info("LCD-Pause abgelaufen - Anzeige wird wieder versucht")
     manager = hardware_manager
     if manager is None or _lcd_schreib_lock.locked():
+        return
+    # Mindest-Schreibabstand: Das Display muss nicht alle 10 s neu
+    # geschrieben werden - unveraenderte Anzeige bleibt stehen. Der
+    # Zeilen-Cache in write_lcd ueberspringt zusaetzlich gleiche Zeilen.
+    jetzt_mono = _state_monotonic(state)
+    if (_lcd_letzter_write_mono is not None
+            and jetzt_mono - _lcd_letzter_write_mono < LCD_MIN_WRITE_SEC
+            and not _lcd_pause_reset_noetig):
         return
     _lcd_schreib_lock.acquire()
     ausgang: dict[str, object] = {}
@@ -1938,6 +1977,7 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
         # lange, bis der native I2C-Aufruf wirklich zurueckkehrt. Dadurch
         # kann kein zweiter Write parallel auf dem Bus landen.
         try:
+            _lcd_bus_erholung(state, manager)
             ausgang["ergebnis"] = manager.write_lcd(*zeilen)  # type: ignore[union-attr]
         except Exception as exc:  # noqa: BLE001 - wird unten nur geloggt/gezaehlt
             ausgang["fehler"] = exc
@@ -1972,6 +2012,8 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
         _lcd_fehler_vermerken(state)
     elif ausgang.get("ergebnis") is False:
         _lcd_fehler_vermerken(state)
+    else:
+        _lcd_letzter_write_mono = _state_monotonic(state)
     # Erfolg loescht das Fehlerfenster NICHT mehr: sonst setzt ein einzelner
     # erfolgreicher Write die Haenger-Historie zurueck und die Pause greift
     # bei sporadischen Haengern nie (Befund 13.12.2026).

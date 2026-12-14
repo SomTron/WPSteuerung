@@ -216,6 +216,14 @@ LCD_FEHLER_BIS_PAUSE: int = 3
 # die Warnung selbst wird auf LCD_WARNUNG_DROSSEL_SEC gedrosselt.
 LCD_FEHLER_FENSTER_SEC: int = 600
 LCD_WARNUNG_DROSSEL_SEC: int = 300
+# Befund 14.12.2026: Das Display wurde alle 10 s komplett neu geschrieben,
+# auch unveraendert - jeder Write ist eine neue I2C-Haenger-Chance. Jetzt:
+# nur geaenderte Zeilen schreiben (Display-Cache in HardwareManager) und
+# hoechstens alle LCD_MIN_WRITE_SEC ein Full-Refresh als Sicherheitsnetz.
+# Nach einer Pause loest ein Bus-Reset (9 Clock-Pulse) einen verklemmten
+# Bus; hilft auch das nicht, wird das LCD neu initialisiert.
+LCD_MIN_WRITE_SEC: float = 2.0
+LCD_BUS_RESET_SEC: int = 3600
 
 # --- Network / API ---
 # ACHTUNG: Das sind die DEFAULT-Werte. Tatsaechlich verwendet wird

@@ -99,6 +99,26 @@ def _versions_kennung() -> str:
         return "unbekannt"
 
 
+def _lcd_status() -> dict:
+    """LCD-Zaehler fuer den Healthcheck (Befund 14.12.2026).
+
+    Zaehlt I2C-Haenger/Fehler im Fenster, Pausen, Bus-Resets und
+    Neuinitialisierungen aus main.py - damit ein sporadisch
+    haengender Bus (Warnung alle paar Minuten) als Haeufigkeit
+    sichtbar wird, nicht nur als Einzelwarnung im Log."""
+    try:
+        import main as _main
+        return {
+            "fehler_im_fenster": int(getattr(_main, "_lcd_fehler_zaehler", 0) or 0),
+            "pause_kurz_bevorstehend": bool(
+                getattr(_main, "_lcd_pause_bis_mono", None) is not None),
+            "bus_resets": int(getattr(_main, "_lcd_bus_resets", 0) or 0),
+            "reinits": int(getattr(_main, "_lcd_reinits", 0) or 0),
+        }
+    except Exception:
+        return {"unbekannt": True}
+
+
 def _hardware_status(state) -> dict:
     """Kurzstatus der Hardware fuer den Healthcheck."""
     status = {}
@@ -200,6 +220,7 @@ def health_status():
         "sd_karte": _sd_karten_status(),
         "version": _versions_kennung(),
         "hardware": _hardware_status(state),
+        "lcd": _lcd_status(),
         # Antwortzeit-Diagnose (Backlog-Punkt 2): P95 der /status-Dauer, damit
         # "langsam" vor dem Timeout sichtbar wird.
         "status_antwortzeit": api._status_antwortzeit_kennzahl(),

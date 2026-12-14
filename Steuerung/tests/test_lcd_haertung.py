@@ -40,11 +40,17 @@ def _lcd_zustand_zuruecksetzen(monkeypatch):
     monkeypatch.setattr(main, "_lcd_fehler_fenster_start_mono", None)
     monkeypatch.setattr(main, "_lcd_pause_bis_mono", None)
     monkeypatch.setattr(main, "_lcd_warnung_zuletzt_mono", None)
+    monkeypatch.setattr(main, "_lcd_letzter_write_mono", None)
+    monkeypatch.setattr(main, "_lcd_pause_reset_noetig", False)
+    monkeypatch.setattr(main, "_lcd_bus_resets", 0)
+    monkeypatch.setattr(main, "_lcd_reinits", 0)
     monkeypatch.setattr(main, "LCD_WRITE_TIMEOUT_SEC", 0.3)
     monkeypatch.setattr(main, "LCD_FEHLER_BIS_PAUSE", 3)
     monkeypatch.setattr(main, "LCD_PAUSE_NACH_FEHLERN_SEC", 300)
     monkeypatch.setattr(main, "LCD_FEHLER_FENSTER_SEC", 600)
     monkeypatch.setattr(main, "LCD_WARNUNG_DROSSEL_SEC", 300)
+    monkeypatch.setattr(main, "LCD_MIN_WRITE_SEC", 0.0)
+    monkeypatch.setattr(main, "LCD_BUS_RESET_SEC", 3600)
     yield
     # Haengende Test-Threads loesen; Lock freigeben, damit Folge-Tests sauber sind.
     if main._lcd_schreib_lock.locked():
@@ -169,6 +175,56 @@ async def test_lcd_timeout_warnung_wird_gedrosselt(monkeypatch, tmp_path, caplog
     treffer = [r for r in caplog.records
                if "LCD-Write nach" in r.getMessage()]
     assert len(treffer) == 1, [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.asyncio
+async def test_lcd_bus_erholung_nach_pause(monkeypatch, tmp_path):
+    """Nach einer Pause wird der Bus zurueckgesetzt und das LCD neu
+    initialisiert, bevor wieder geschrieben wird (Befund 14.12.2026:
+    Nach der Pause wurde derselbe desynchronisierte Zustand
+    weiterverwendet - der Bus blieb verklemmt)."""
+    reihenfolge = []
+
+    def bus_reset():
+        reihenfolge.append("bus_reset")
+        return True
+
+    def reinit():
+        reihenfolge.append("reinit")
+        return True
+
+    def schreiben(*_args):
+        reihenfolge.append("write")
+        return True
+
+    manager = SimpleNamespace(
+        write_lcd=schreiben, bus_reset=bus_reset, reinitialisiere_lcd=reinit)
+    monkeypatch.setattr(main, "hardware_manager", manager)
+    monkeypatch.setattr(main, "_lcd_pause_reset_noetig", True)
+    monkeypatch.setattr(main, "_lcd_bus_resets", 0)
+    monkeypatch.setattr(main, "_lcd_reinits", 0)
+    await main._schreibe_lcd_sicher(_state(), ["a", "b", "c", "d"])
+    assert reihenfolge[:3] == ["bus_reset", "reinit", "write"]
+    assert main._lcd_bus_resets == 1
+    assert main._lcd_reinits == 1
+    assert main._lcd_pause_reset_noetig is False
+
+
+@pytest.mark.asyncio
+async def test_lcd_min_write_abstand_ueberspringt_zu_fruehen_write(monkeypatch, tmp_path):
+    """Zu fruehe Writes werden uebersprungen (Mindest-Schreibabstand):
+    unveraenderte Anzeige bleibt stehen, kein I2C-Verkehr."""
+    aufrufe = []
+
+    def schreiben(*_args):
+        aufrufe.append(1)
+        return True
+
+    _log_umgebung(monkeypatch, tmp_path, schreiben)
+    monkeypatch.setattr(main, "LCD_MIN_WRITE_SEC", 60.0)
+    await main.log_system_state(_state())
+    await main.log_system_state(_state())
+    assert len(aufrufe) == 1
 
 
 @pytest.mark.asyncio
