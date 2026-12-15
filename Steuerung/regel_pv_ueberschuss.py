@@ -157,8 +157,19 @@ def evaluate_pv_ueberschuss(
         return result
 
     # Zielgrenze: Bei reiner Batterieladung nur bis zum Minimum-Soll heizen.
+    #
+    # Befund 15.12.2026 (Log 13:35:40): Die Regel uebernahm einen laufenden
+    # FREMDEN Zyklus (Startregel AdaptivePV, Ziel 48 C) mit Batterieladung
+    # und wuergte ihn bei 42 C ab - der Zyklus lief nur 13,5 min; danach
+    # blockierte die 15-min-Mindestpause den Wiederstart, waehrend PV-Strom
+    # (1229 W) eingespeist wurde. Die 42-C-Grenze ist fuer Laeufe gedacht,
+    # die DIESE Regel selbst wegen der Batterieladung gestartet hat - ein
+    # fremder laufender Zyklus behaelt seine normale Ausschaltgrenze.
     grenze_c = float(ueb_cfg.ausschalten_bei_c)
-    bat_anlass = ladung_ok and not einspeisung_ok
+    bat_anlass = (
+        ladung_ok and not einspeisung_ok
+        and (not kompressor_ein or eigener_lauf)
+    )
     if bat_anlass:
         bat_grenze = float(
             getattr(ueb_cfg, "batterie_ausschalten_bei_c", grenze_c)

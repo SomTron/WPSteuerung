@@ -236,6 +236,33 @@ def test_batterie_anlass_heizt_nur_bis_minimum_soll():
     assert "42.0C" in e.grund
 
 
+def test_fremder_lauf_wird_nicht_auf_batteriegrenze_abgewuergt():
+    """Befund 15.12.2026 (Log 13:35:40, cycle=4): PV_Ueberschuss uebernahm
+    einen laufenden AdaptivePV-Zyklus (Ziel 48 C) mit Batterieladung und
+    beendete ihn bei 42 C -> 13,5-min-Zyklus, danach 15 min Mindestpause
+    mit PV-Einspeisung. Ein fremder laufender Zyklus behaelt die normale
+    Ausschaltgrenze (48 C); nur ein eigener Batterie-Lauf endet bei 42 C."""
+    # Fremder Lauf (AdaptivePV), Batterie laedt, keine Einspeisung:
+    # bei 42.5 C weiter EIN bis 48 C (nicht AUS).
+    e = _eval(feedin=0.0, battery=800.0, kompressor=True,
+              start_regel="AdaptivePV",
+              temps={"unten": 42.5, "mittig": 44.0, "oben": 46.0})
+    assert e.einschalten is True, e.grund
+    assert "bis 48.0C" in e.grund, e.grund
+    # Bei 48 C endet er regulaer.
+    e2 = _eval(feedin=0.0, battery=800.0, kompressor=True,
+               start_regel="AdaptivePV",
+               temps={"unten": 48.0, "mittig": 49.0, "oben": 50.0})
+    assert e2.einschalten is False, e2.grund
+    assert "48.0C" in e2.grund, e2.grund
+    # Eigener Batterie-Start: weiterhin 42-C-Grenze.
+    e3 = _eval(feedin=0.0, battery=800.0, kompressor=True,
+               start_regel="PV_Ueberschuss",
+               temps={"unten": 42.5, "mittig": 44.0, "oben": 46.0})
+    assert e3.einschalten is False, e3.grund
+    assert "42.0C" in e3.grund, e3.grund
+
+
 def test_einspeisung_hat_vorrang_und_heizt_bis_48():
     """Echter Einspeise-Ueberschuss -> volles Ziel 48 C, nicht 42 C."""
     e = _eval(feedin=900.0, battery=800.0,
