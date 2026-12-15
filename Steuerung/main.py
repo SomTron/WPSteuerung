@@ -1925,23 +1925,29 @@ def _lcd_fehler_vermerken(state) -> None:
 
 
 def _lcd_bus_erholung(state, manager) -> None:
-    """Nach einer Pause: Bus per Clock-Pulse zuruecksetzen, dann LCD neu
-    initialisieren (falls noetig). Laeuft synchron im Worker-Thread des
-    Aufrufers - I2C/GPIO-Zugriffe duerfen die Hauptschleife nie blockieren,
-    deshalb wird diese Funktion nur aus _runner heraus aufgerufen."""
-    global _lcd_bus_resets, _lcd_reinits, _lcd_pause_reset_noetig
+    """Nach einer Pause: LCD neu initialisieren (frisches RPLCD-Objekt).
+
+    Laeuft synchron im Worker-Thread des Aufrufers - I2C-Zugriffe duerfen
+    die Hauptschleife nie blockieren, deshalb wird diese Funktion nur aus
+    _runner heraus aufgerufen.
+
+    Review 15.12.2026: KEIN GPIO-Bit-Banging mehr auf SCL/SDA. RPi.GPIO
+    schaltet die Pin-Funktion von ALT0 auf GPIO um und nimmt damit dem
+    Kernel-I2C-Treiber (bcm2835) die Pins - der Bus waere danach bis zum
+    Neustart tot. Die Erholung laeuft ueber ein frisches CharLCD
+    (Init-Sequenz ueber den normalen I2C-Treiber); zusaetzlich versucht
+    write_lcd() nach einem Fehler selbst eine Neuinitialisierung.
+    """
+    global _lcd_reinits, _lcd_pause_reset_noetig
     if not _lcd_pause_reset_noetig:
         return
     _lcd_pause_reset_noetig = False
     try:
-        if hasattr(manager, "bus_reset") and callable(manager.bus_reset):
-            if manager.bus_reset():
-                _lcd_bus_resets += 1
         if hasattr(manager, "reinitialisiere_lcd") and callable(manager.reinitialisiere_lcd):
             if manager.reinitialisiere_lcd():
                 _lcd_reinits += 1
     except Exception:  # noqa: BLE001 - Erholung darf nie werfen
-        logging.debug("LCD-Bus-Erholung fehlgeschlagen", exc_info=True)
+        logging.debug("LCD-Erholung fehlgeschlagen", exc_info=True)
 
 
 async def _schreibe_lcd_sicher(state, zeilen) -> None:
@@ -1999,10 +2005,24 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
         )
     except asyncio.TimeoutError:
         if _lcd_warnung_darf(state, "timeout"):
+            # Detail aus dem Worker (Review 15.12.2026): welcher Schritt
+            # haengt (Zeile/Zeichen) bzw. welcher Fehler zuletzt kam - statt
+            # nur "I2C haengt?" zu raten.
+            _detail = ""
+            try:
+                _teile = [
+                    str(getattr(manager, "_lcd_fortschritt", "") or ""),
+                    str(getattr(manager, "_lcd_letzter_fehler", "") or ""),
+                ]
+                _teile = [t for t in _teile if t]
+                if _teile:
+                    _detail = " (" + "; ".join(_teile) + ")"
+            except Exception:  # noqa: BLE001 - Diagnose darf nie werfen
+                _detail = ""
             logging.warning(
-                "LCD-Write nach %.1fs nicht fertig (I2C haengt?) - "
+                "LCD-Write nach %.1fs nicht fertig (I2C haengt?)%s - "
                 "Anzeige uebersprungen, CSV/Regelung laufen weiter",
-                LCD_WRITE_TIMEOUT_SEC,
+                LCD_WRITE_TIMEOUT_SEC, _detail,
             )
         _lcd_fehler_vermerken(state)
         return
@@ -2011,6 +2031,13 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
             logging.error("LCD-Write fehlgeschlagen: %s", ausgang["fehler"])
         _lcd_fehler_vermerken(state)
     elif ausgang.get("ergebnis") is False:
+        # Schreibt der Worker False (I/O-Fehler im write_lcd), den Grund
+        # gedrosselt sichtbar machen - vorher stand nur der Zaehler.
+        if _lcd_warnung_darf(state, "fehler"):
+            _fehl = str(getattr(manager, "_lcd_letzter_fehler", "") or "unbekannt")
+            logging.warning(
+                "LCD-Write fehlgeschlagen (%s) - Anzeige uebersprungen, "
+                "naechster Zyklus initialisiert neu", _fehl)
         _lcd_fehler_vermerken(state)
     else:
         _lcd_letzter_write_mono = _state_monotonic(state)

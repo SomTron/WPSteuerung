@@ -218,10 +218,13 @@ LCD_FEHLER_FENSTER_SEC: int = 600
 LCD_WARNUNG_DROSSEL_SEC: int = 300
 # Befund 14.12.2026: Das Display wurde alle 10 s komplett neu geschrieben,
 # auch unveraendert - jeder Write ist eine neue I2C-Haenger-Chance. Jetzt:
-# nur geaenderte Zeilen schreiben (Display-Cache in HardwareManager) und
-# hoechstens alle LCD_MIN_WRITE_SEC ein Full-Refresh als Sicherheitsnetz.
-# Nach einer Pause loest ein Bus-Reset (9 Clock-Pulse) einen verklemmten
-# Bus; hilft auch das nicht, wird das LCD neu initialisiert.
+# nur geaenderte Zeilen/Bereiche schreiben (Display-Cache in HardwareManager)
+# und hoechstens alle LCD_MIN_WRITE_SEC ein Full-Refresh als Sicherheitsnetz.
+# Befund 15.12.2026: write_lcd() versuchte es dreimal in derselben 2-s-
+# Deadline (I2C-Timeout ~1 s + Retry) -> wiederkehrende Meldung "nach 2.0s
+# nicht fertig". Jetzt ein Versuch je Zyklus, danach Neuinitialisierung.
+# Kein GPIO-Bit-Banging auf SCL/SDA mehr (RPi.GPIO.setup() nimmt dem Kernel-
+# I2C die Pins); LCD_BUS_RESET_SEC bleibt nur als Alt-Attribut stehen.
 LCD_MIN_WRITE_SEC: float = 2.0
 LCD_BUS_RESET_SEC: int = 3600
 

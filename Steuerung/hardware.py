@@ -24,11 +24,21 @@ class HardwareManager(HardwareInterface):
         # Zeilen-Cache (Befund 14.12.2026): Das Display wurde alle 10 s
         # komplett neu geschrieben, auch wenn sich nichts geaendert
         # hatte - jeder Write ist eine neue I2C-Haenger-Chance. Jetzt
-        # werden nur geaenderte Zeilen geschrieben; dieselbe Zeile
-        # wird uebersprungen. Der Cache wird bei jedem Fehler und bei
-        # Bus-Reset/Reinit geleert (dann Full-Refresh).
+        # werden nur geaenderte Zeilen (und innerhalb der Zeile nur der
+        # geaenderte Zeichenbereich, 15.12.2026) geschrieben; dieselbe
+        # Zeile wird uebersprungen. Der Cache wird bei jedem Fehler und
+        # bei Reinit geleert (dann Full-Refresh).
         self._lcd_cache: list[str] = []
         self._lcd_cache_zeit: float = 0.0
+        # Diagnose (Review 15.12.2026): letzter Schreibschritt und letzter
+        # Fehlertext - landet bei einem Timeout in der Warnung der
+        # Hauptschleife, damit "I2C haengt?" nicht mehr geraten werden muss.
+        self._lcd_fortschritt: str = ""
+        self._lcd_letzter_fehler: str = ""
+        # Nach einem Fehler wird das LCD beim naechsten Schreibversuch neu
+        # initialisiert (frisches CharLCD-Objekt statt derselben evtl.
+        # desynchronisierten Instanz).
+        self._lcd_reinit_noetig: bool = False
 
     def init_gpio(self):
         """Initialisiert GPIO Pins."""
@@ -75,34 +85,35 @@ class HardwareManager(HardwareInterface):
             logging.error(f"LCD-Neuinitialisierung fehlgeschlagen: {e}")
             return None
 
-    def bus_reset(self) -> bool:
-        """Bus-Erholung: 9 Clock-Pulse auf SCL, um einen verklemmten
-        Slave (PCF8574/HD44780) aus der Warteschleife zu holen.
+    @staticmethod
+    def _lcd_aenderungsspanne(alt, neu):
+        """Erster/letzter geaenderter Zeichenindex (Ende exklusiv).
 
-        Standard-I2C-Recovery: SCL als GPIO-Ausgang takten; danach ein
-        STOP-Zustand (SDA LOW->HIGH bei SCL HIGH). Defensiv: schlaegt
-        etwas fehl, wird das LCD per _erstelle_lcd() ohnehin neu
-        erzeugt. Auf dem Pi (Bus 1, SCL=GPIO3, SDA=GPIO2)."""
-        if not GPIO:
-            return False
-        try:
-            scl = 3  # BCM GPIO3 = SCL auf Bus 1
-            GPIO.setup(scl, GPIO.OUT, initial=GPIO.HIGH)
-            for _ in range(9):
-                GPIO.output(scl, GPIO.LOW)
-                time.sleep(0.001)
-                GPIO.output(scl, GPIO.HIGH)
-                time.sleep(0.001)
-            sda = 2  # BCM GPIO2 = SDA auf Bus 1
-            GPIO.setup(sda, GPIO.OUT, initial=GPIO.LOW)
-            time.sleep(0.001)
-            GPIO.output(sda, GPIO.HIGH)
-            time.sleep(0.001)
-            logging.info("LCD-Bus-Reset (9 Clock-Pulse) ausgefuehrt")
-            return True
-        except Exception as e:
-            logging.debug("LCD-Bus-Reset fehlgeschlagen: %s", e)
-            return False
+        Befund 15.12.2026: Statt der ganzen 20-Zeichen-Zeile wird nur der
+        geaenderte Bereich geschrieben. Jedes Zeichen kostet ueber den
+        PCF8574 mehrere SMBus-Transaktionen - weniger Transaktionen heisst
+        weniger Gelegenheiten fuer einen I2C-Haenger und deutlich kuerzere
+        Writes. ``None`` = keine Aenderung; ohne Vorzeile (Cache leer) wird
+        die ganze Zeile geschrieben.
+
+        Hinweis: Ein GPIO-Bit-Banging auf SCL/SDA (frueres "bus_reset")
+        wurde bewusst ENTFERNT: RPi.GPIO.setup() schaltet die Pin-Funktion
+        von ALT0 auf GPIO um und nimmt damit dem Kernel-I2C (bcm2835) die
+        Pins - der Bus waere danach bis zum Neustart tot. Die Erholung
+        laeuft jetzt ueber ein frisches CharLCD-Objekt (Init-Sequenz ueber
+        den normalen I2C-Treiber).
+        """
+        if alt is None or len(alt) != len(neu):
+            return 0, len(neu)
+        if alt == neu:
+            return None
+        von = 0
+        while von < len(neu) and neu[von] == alt[von]:
+            von += 1
+        bis = len(neu)
+        while bis > von and neu[bis - 1] == alt[bis - 1]:
+            bis -= 1
+        return (von, bis) if von < bis else None
 
     def set_compressor_state(self, state: bool) -> bool:
         """Schaltet den Kompressor und bestätigt den Erfolg der GPIO-Schaltung."""
@@ -134,42 +145,51 @@ class HardwareManager(HardwareInterface):
         return True # Mock: Immer OK
 
     def write_lcd(self, line1="", line2="", line3="", line4=""):
-        """Schreibt auf das LCD Display mit Retry-Logik bei I/O Fehlern.
+        """Schreibt auf das LCD Display - nur geaenderte Bereiche, EIN Versuch.
 
-        Rueckgabe True = geschrieben oder kein Display vorhanden (Mock-
-        Fall), False = alle Versuche fehlgeschlagen. Der Aufrufer
-        (main.log_system_state) fuehrt den Write im Thread mit Deadline
-        aus; hier bleibt nur die synchrone I2C-Logik selbst.
+        Rueckgabe True = geschrieben oder kein Display vorhanden (Mock-Fall),
+        False = Schreibfehler (der Aufrufer zaehlt ihn; der naechste Zyklus
+        initialisiert das LCD neu und versucht es erneut).
+
+        Befund 15.12.2026: Der frueher dreifache Retry MIT 50-ms-Pause
+        innerhalb eines Aufrufs war die Ursache der wiederkehrenden Meldung
+        "LCD-Write nach 2.0s nicht fertig": Ein kernel-seitiger I2C-Timeout
+        blockiert rund 1 s; der sofortige zweite Versuch riss dann die
+        2-s-Deadline des Aufrufers. Jetzt: ein Versuch, Fehlertext merken,
+        beim naechsten Mal frisches CharLCD (Init-Sequenz) + Full-Refresh.
         """
-        if not self.lcd:
-            return True
+        if self.lcd is None and not CharLCD:
+            return True  # keine LCD-Hardware (Mock/Entwicklung)
+        if self._lcd_reinit_noetig or self.lcd is None:
+            self._lcd_reinit_noetig = False
+            self.reinitialisiere_lcd()
+        if self.lcd is None:
+            return False
         zeilen = [line1.ljust(20)[:20], line2.ljust(20)[:20],
                   line3.ljust(20)[:20], line4.ljust(20)[:20]]
-        # Nur geaenderte Zeilen schreiben: unveraenderte Zeilen sind
-        # dieselben I2C-Transaktionen ohne neuen Informationswert -
-        # jeder Write ist eine Haenger-Chance (Befund 14.12.2026).
-        # Der Cache wird bei jedem Fehler geleert, damit der naechste
-        # Aufruf einen Full-Refresh macht.
-        for attempt in range(3):
-            try:
-                for idx, text in enumerate(zeilen):
-                    if idx < len(self._lcd_cache) and self._lcd_cache[idx] == text:
-                        continue
-                    self.lcd.cursor_pos = (idx, 0)
-                    self.lcd.write_string(text)
-                self._lcd_cache = zeilen
-                self._lcd_cache_zeit = time.monotonic()
-                return True
-            except Exception as e:
-                self._lcd_cache = []
-                if attempt < 2:
-                    logging.warning(f"LCD Schreibfehler (Versuch {attempt+1}/3): {e}")
-                    # Kurze Pause: Ein sofortiger Voll-Rewrite auf einem
-                    # haengenden Bus verlaengert den Timeout nur.
-                    time.sleep(0.05)
-                else:
-                    logging.error(f"LCD Schreibfehler final fehlgeschlagen: {e}")
-        return False
+        try:
+            for idx, text in enumerate(zeilen):
+                alt = self._lcd_cache[idx] if idx < len(self._lcd_cache) else None
+                spanne = self._lcd_aenderungsspanne(alt, text)
+                if spanne is None:
+                    continue
+                von, bis = spanne
+                self._lcd_fortschritt = f"Zeile {idx + 1}, Zeichen {von + 1}-{bis}"
+                self.lcd.cursor_pos = (idx, von)
+                self.lcd.write_string(text[von:bis])
+            self._lcd_cache = zeilen
+            self._lcd_cache_zeit = time.monotonic()
+            self._lcd_fortschritt = ""
+            self._lcd_letzter_fehler = ""
+            return True
+        except Exception as e:
+            # KEIN Retry in derselben Deadline (s. Docstring).
+            self._lcd_cache = []
+            self._lcd_reinit_noetig = True
+            self._lcd_fortschritt = ""
+            self._lcd_letzter_fehler = f"{type(e).__name__}: {e}"
+            logging.debug("LCD-Write fehlgeschlagen: %s", e)
+            return False
 
     def reinitialisiere_lcd(self) -> bool:
         """Schliesst das alte LCD-Objekt und erzeugt ein frisches.

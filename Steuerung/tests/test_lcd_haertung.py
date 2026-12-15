@@ -179,15 +179,11 @@ async def test_lcd_timeout_warnung_wird_gedrosselt(monkeypatch, tmp_path, caplog
 
 @pytest.mark.asyncio
 async def test_lcd_bus_erholung_nach_pause(monkeypatch, tmp_path):
-    """Nach einer Pause wird der Bus zurueckgesetzt und das LCD neu
-    initialisiert, bevor wieder geschrieben wird (Befund 14.12.2026:
-    Nach der Pause wurde derselbe desynchronisierte Zustand
-    weiterverwendet - der Bus blieb verklemmt)."""
+    """Nach einer Pause wird das LCD neu initialisiert, bevor wieder
+    geschrieben wird. KEIN GPIO-Bus-Bit-Banging mehr (Review 15.12.2026:
+    RPi.GPIO.setup() schaltet die Pin-Funktion auf GPIO und nimmt dem
+    Kernel-I2C die Pins - der Bus waere bis zum Neustart tot)."""
     reihenfolge = []
-
-    def bus_reset():
-        reihenfolge.append("bus_reset")
-        return True
 
     def reinit():
         reihenfolge.append("reinit")
@@ -197,17 +193,42 @@ async def test_lcd_bus_erholung_nach_pause(monkeypatch, tmp_path):
         reihenfolge.append("write")
         return True
 
-    manager = SimpleNamespace(
-        write_lcd=schreiben, bus_reset=bus_reset, reinitialisiere_lcd=reinit)
+    manager = SimpleNamespace(write_lcd=schreiben, reinitialisiere_lcd=reinit)
     monkeypatch.setattr(main, "hardware_manager", manager)
     monkeypatch.setattr(main, "_lcd_pause_reset_noetig", True)
-    monkeypatch.setattr(main, "_lcd_bus_resets", 0)
     monkeypatch.setattr(main, "_lcd_reinits", 0)
     await main._schreibe_lcd_sicher(_state(), ["a", "b", "c", "d"])
-    assert reihenfolge[:3] == ["bus_reset", "reinit", "write"]
-    assert main._lcd_bus_resets == 1
+    assert reihenfolge[:2] == ["reinit", "write"]
     assert main._lcd_reinits == 1
     assert main._lcd_pause_reset_noetig is False
+
+
+@pytest.mark.asyncio
+async def test_lcd_timeout_warnung_nennt_fortschritt(monkeypatch, caplog):
+    """Die Timeout-Warnung nennt den haengenden Schritt (Zeile/Zeichen) -
+    Diagnose statt 'I2C haengt?' (Review 15.12.2026)."""
+    import logging as _logging
+
+    freigabe = threading.Event()
+
+    def haengend(*_args):
+        freigabe.wait(timeout=30)
+        return True
+
+    manager = SimpleNamespace(
+        write_lcd=haengend, _lcd_fortschritt="Zeile 2, Zeichen 4-7",
+        _lcd_letzter_fehler="")
+    monkeypatch.setattr(main, "hardware_manager", manager)
+    monkeypatch.setattr(main, "LCD_WRITE_TIMEOUT_SEC", 0.05)
+    try:
+        with caplog.at_level(_logging.WARNING):
+            await main._schreibe_lcd_sicher(_state(), ["a", "b", "c", "d"])
+    finally:
+        freigabe.set()
+    treffer = [r.getMessage() for r in caplog.records
+               if "LCD-Write nach" in r.getMessage()]
+    assert treffer, [r.getMessage() for r in caplog.records]
+    assert "Zeile 2, Zeichen 4-7" in treffer[0], treffer[0]
 
 
 @pytest.mark.asyncio
