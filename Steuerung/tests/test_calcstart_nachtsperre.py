@@ -226,3 +226,57 @@ def test_calcstart_rechnet_abends_gegen_19_statt_21_uhr():
     assert res.regel_dict["target_hour"] == 19.0
     assert res.regel_dict["learned_zapf_hour"] == 21.25
     assert "gekappt" in res.grund
+
+
+# ── Review 15.12.2026: Format der Zielzeit + Vorlauf im Guard ────────────
+
+def test_nachtsperre_hinweis_formatiert_stunden_als_uhrzeit():
+    """Review 15.12.2026: Der Hinweis zeigte die EWMA-Zielzeit als
+    'Zielzeit 20.64:00' (Dezimalstunden mit ':00' angehaengt) statt '20:38'."""
+    tot, letzte, hinweis = calcstart_nachtsperre_konflikt(20.64, 19, 8)
+    assert tot is False
+    assert "20:38" in hinweis, hinweis
+    assert "20.64" not in hinweis, hinweis
+
+    tot, _, hinweis = calcstart_nachtsperre_konflikt(6.5, 19, 8)
+    assert tot is True
+    assert "6:30" in hinweis, hinweis
+    assert "6.5" not in hinweis, hinweis
+
+
+@pytest.mark.asyncio
+async def test_pcl_guard_prueft_wirksame_zielzeit_mit_vorlauf(caplog):
+    """Review 15.12.2026: Der Guard verglich die gelernte ZAPFZEIT mit der
+    Nachtsperre, obwohl die Regel mit Zapfzeit minus Vorlauf (1 h) plant.
+    Zapfzeit 20:00 -> wirksame Zielzeit 19:00 = Sperrenbeginn: kein Hinweis."""
+    state = baue_pcl_state()
+    FakeLearningEngine.ziel = 20.0
+
+    with caplog.at_level(logging.WARNING):
+        await determine_mode_and_setpoints(
+            state, 40.0, 42.0, learning_engine=FakeLearningEngine())
+
+    assert not any("CalcStart-Hinweis" in r.message for r in caplog.records), (
+        [r.message for r in caplog.records if "CalcStart" in r.message])
+
+
+@pytest.mark.asyncio
+async def test_pcl_hinweis_nennt_wirksame_zielzeit_und_gelernte_zapfzeit(caplog):
+    """Die Warnung zeigt die wirksame Zielzeit (Zapfzeit - Vorlauf) und nennt
+    die Herkunft - damit ist bei 'abends' erkennbar, woher die Zeit kommt."""
+    state = baue_pcl_state()
+    FakeLearningEngine.ziel = 20.64  # Zapfzeit 20:38
+
+    with caplog.at_level(logging.WARNING):
+        await determine_mode_and_setpoints(
+            state, 40.0, 42.0, learning_engine=FakeLearningEngine())
+
+    treffer = [r.message for r in caplog.records
+               if "CalcStart-Hinweis" in r.message]
+    assert treffer, "keine Warnung"
+    msg = treffer[0]
+    assert "19:00" in msg, msg                # Sperrenbeginn (Abschnitt)
+    assert "19:38" in msg, msg                # wirksame Zielzeit 20:38 - 1h
+    assert "20.64" not in msg, msg            # keine Dezimalstunden mehr
+    assert "gelernte Zapfzeit 20:38" in msg, msg
+    assert "1h Vorlauf" in msg, msg

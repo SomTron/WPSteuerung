@@ -195,8 +195,8 @@ def calcstart_nachtsperre_konflikt(
             True,
             None,
             (
-                f"CalcStart-Zielzeit {ziel_uhr:g}:00 liegt innerhalb/hinter der "
-                f"Nachtsperre ({nachtsperre_start}-{nachtsperre_ende} Uhr) - "
+                f"CalcStart-Zielzeit {_uhr_text(ziel_uhr)} liegt innerhalb/hinter "
+                f"der Nachtsperre ({nachtsperre_start}-{nachtsperre_ende} Uhr) - "
                 f"die Regel kann nie aktiv werden!"
             ),
         )
@@ -211,8 +211,8 @@ def calcstart_nachtsperre_konflikt(
             letzte_stunde,
             (
                 f"CalcStart-Vorheizen wird um {letzte_stunde + 1}:00 Uhr von der "
-                f"Nachtsperre abgeschnitten (Zielzeit {ziel_uhr:g}:00 wird nicht "
-                f"voll erreicht)"
+                f"Nachtsperre abgeschnitten (Zielzeit {_uhr_text(ziel_uhr)} wird "
+                f"nicht voll erreicht)"
             ),
         )
 

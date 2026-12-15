@@ -39,6 +39,7 @@ from priority_control import (
     calcstart_nachtsperre_konflikt,
     calcstart_wirksame_zielzeit,
     formatiere_ergebnisse,
+    _uhr_text,
 )
 
 # Stabile Referenz auf die echte datetime-Klasse. Einige Tests patchen das
@@ -335,11 +336,21 @@ def _pruefe_calcstart_nachtsperre(state, gelernte_zielzeit):
     Konflikt sieht statt sich ueber kaltes Wasser zu wundern.
     """
     try:
-        ziel_pruefung = (
-            gelernte_zielzeit
-            if gelernte_zielzeit is not None
-            else float(state.priority_config.calculated_start.target_uhr)
-        )
+        _cs_cfg = state.priority_config.calculated_start
+        # Die gelernte Zeit ist die ZAPFZEIT; die Regel plant mit der
+        # WIRKSAMEN Zielzeit = Zapfzeit - ziel_vorlauf_h (Default 1 h).
+        # Der Guard muss dieselbe Zeit pruefen - sonst meldete er z. B.
+        # "Zielzeit 20.64:00" (Zapfzeit 20:38), obwohl CalcStart-Abend
+        # gegen 19:38 plant (Review 15.12.2026).
+        try:
+            _vorlauf = max(
+                0.0, float(getattr(_cs_cfg, "ziel_vorlauf_h", 1.0) or 0.0))
+        except (TypeError, ValueError):
+            _vorlauf = 1.0
+        if gelernte_zielzeit is not None:
+            ziel_pruefung = max(0.0, float(gelernte_zielzeit) - _vorlauf)
+        else:
+            ziel_pruefung = float(_cs_cfg.target_uhr)
         calc_tot, _, calc_hinweis = calcstart_nachtsperre_konflikt(
             float(ziel_pruefung),
             state.priority_config.sicherheit.nachtsperre_start,
@@ -361,10 +372,21 @@ def _pruefe_calcstart_nachtsperre(state, gelernte_zielzeit):
             state, "_calcstart_warn_signatur", None
         ) != signatur:
             state._calcstart_warn_signatur = signatur
+            # Herkunft der Zielzeit mitliefern, wenn sie aus dem Lernen
+            # kommt: "gelernte Zapfzeit 20:38 - 1h Vorlauf" erklaert, WARUM
+            # die Zielzeit hinter der Nachtsperre liegt (Nutzerfrage
+            # 15.12.2026: "Warum wird abends nicht erreicht?").
+            _quelle_txt = ""
+            if gelernte_zielzeit is not None:
+                _quelle_txt = (
+                    f" [gelernte Zapfzeit {_uhr_text(float(gelernte_zielzeit))}"
+                    + (f" - {_vorlauf:g}h Vorlauf" if _vorlauf > 0 else "")
+                    + "]"
+                )
             if calc_tot:
-                logging.error(f"CalcStart-Konflikt: {calc_hinweis}")
+                logging.error(f"CalcStart-Konflikt: {calc_hinweis}{_quelle_txt}")
             else:
-                logging.warning(f"CalcStart-Hinweis: {calc_hinweis}")
+                logging.warning(f"CalcStart-Hinweis: {calc_hinweis}{_quelle_txt}")
     except (TypeError, ValueError):
         pass  # ungueltige Lernwerte: Regel-Engine faengt das selbst ab
 
