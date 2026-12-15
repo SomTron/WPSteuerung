@@ -2199,6 +2199,23 @@ async def log_system_state(state):
                 log_line += f" | Info: {state.control.blocking_reason}"
             else:
                 log_line += f" | Blocking: {state.control.blocking_reason}"
+        # Laufzeit-Indikator (15.12.2026): PV-Ueberschuss bleibt ungenutzt,
+        # weil der Start in der Mindestpause steht (Einspeisung statt Heizen).
+        _pvung_seit = getattr(state.control, "pv_ungenutzt_seit", None)
+        if _pvung_seit is not None:
+            try:
+                _pvung_min = max(
+                    0.0, (solar_now - _pvung_seit).total_seconds() / 60.0
+                )
+                _pvung_txt = f" | PV-Ueberschuss ungenutzt ({_pvung_min:.0f} min"
+                _pvung_w = getattr(
+                    state.control, "pv_ungenutzt_einspeisung_w", None
+                )
+                if isinstance(_pvung_w, (int, float)):
+                    _pvung_txt += f", {float(_pvung_w):.0f}W"
+                log_line += _pvung_txt + ")"
+            except (TypeError, ValueError):
+                pass
         if getattr(state.control, "notaus_aktiv", False) is True:
             # Die Sperre setzt keinen blocking_reason und blieb deshalb im
             # Journal unsichtbar - die Statuszeile sah waehrend 12,5 Stunden

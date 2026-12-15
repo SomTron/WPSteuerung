@@ -120,6 +120,58 @@ async def test_mindestpause_blockiert():
 
 
 @pytest.mark.asyncio
+async def test_mindestpause_setzt_pv_ungenutzt_indikator():
+    """Laufzeit-Indikator (15.12.2026): Einspeisung >= PV-Ueberschuss-Schwelle
+    bei blockiertem Start (Mindestpause) wird als 'PV-Ueberschuss ungenutzt'
+    gezaehlt."""
+    now = datetime.now(TZ)
+    state = _state(off_time=now - timedelta(minutes=5))
+    state.solar = SimpleNamespace(feedinpower=1229.0)
+    state.priority_config.pv_ueberschuss = SimpleNamespace(
+        einspeisung_min_watt=500.0)
+    set_func = AsyncMock(return_value=True)
+    ergebnis, mock = await _run(state, set_func=set_func)
+    assert ergebnis is False
+    mock.assert_not_awaited()
+    assert "Min. Pause" in (state.control.blocking_reason or "")
+    assert getattr(state.control, "pv_ungenutzt_seit", None) is not None
+    assert state.control.pv_ungenutzt_episoden == 1
+    assert state.control.pv_ungenutzt_einspeisung_w == 1229.0
+
+
+@pytest.mark.asyncio
+async def test_mindestpause_ohne_einspeisung_kein_indikator():
+    now = datetime.now(TZ)
+    state = _state(off_time=now - timedelta(minutes=5))
+    state.solar = SimpleNamespace(feedinpower=200.0)
+    state.priority_config.pv_ueberschuss = SimpleNamespace(
+        einspeisung_min_watt=500.0)
+    ergebnis, mock = await _run(state, set_func=AsyncMock(return_value=True))
+    assert ergebnis is False
+    mock.assert_not_awaited()
+    assert getattr(state.control, "pv_ungenutzt_seit", None) is None
+
+
+@pytest.mark.asyncio
+async def test_erfolgreicher_start_beendet_pv_ungenutzt_episode():
+    """Mit dem Start wird die Episode beendet und die Dauer akkumuliert."""
+    now = datetime.now(TZ)
+    state = _state(off_time=now - timedelta(minutes=30))
+    state.solar = SimpleNamespace(feedinpower=1229.0)
+    state.priority_config.pv_ueberschuss = SimpleNamespace(
+        einspeisung_min_watt=500.0)
+    state.control.pv_ungenutzt_seit = now - timedelta(minutes=10)
+    state.control.pv_ungenutzt_einspeisung_w = 1229.0
+    state.control.pv_ungenutzt_minuten_gesamt = 0.0
+    ergebnis, _ = await _run(state, set_func=AsyncMock(return_value=True))
+    assert ergebnis is True
+    assert state.control.pv_ungenutzt_seit is None
+    assert state.control.pv_ungenutzt_einspeisung_w is None
+    assert state.control.pv_ungenutzt_minuten_gesamt == pytest.approx(
+        10.0, abs=0.5)
+
+
+@pytest.mark.asyncio
 async def test_neustartsperre_blockiert():
     now = datetime.now(TZ)
     state = _state(lockout=now + timedelta(minutes=5))

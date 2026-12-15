@@ -1540,6 +1540,82 @@ async def handle_compressor_off(
 
 # _merke_start_sperre liegt in `pcl_steuerung.py` (Router-Split). Re-Export unten.
 
+
+def _beende_pv_ungenutzt(state, jetzt=None) -> None:
+    """Schliesst eine Episode "PV-Ueberschuss ungenutzt" ab.
+
+    Akkumuliert die Dauer in `pv_ungenutzt_minuten_gesamt` und loescht den
+    Episoden-Start. Laufzeit-Indikator (15.12.2026); robust gegen
+    Mock-/Alt-States ohne die Felder.
+    """
+    control = getattr(state, "control", None)
+    if control is None:
+        return
+    seit = getattr(control, "pv_ungenutzt_seit", None)
+    if seit is None:
+        return
+    if jetzt is None:
+        jetzt = _now_for_state(state)
+    try:
+        dauer_min = max(0.0, (jetzt - seit).total_seconds() / 60.0)
+    except (TypeError, ValueError, AttributeError):
+        dauer_min = 0.0
+    try:
+        control.pv_ungenutzt_minuten_gesamt = round(
+            float(getattr(control, "pv_ungenutzt_minuten_gesamt", 0.0) or 0.0)
+            + dauer_min,
+            1,
+        )
+    except (TypeError, ValueError):
+        control.pv_ungenutzt_minuten_gesamt = 0.0
+    control.pv_ungenutzt_seit = None
+    control.pv_ungenutzt_einspeisung_w = None
+
+
+def _vermerke_pv_ungenutzt(state, pause_rest) -> None:
+    """Laufzeit-Indikator: PV-Ueberschuss bleibt wegen der Mindestpause ungenutzt.
+
+    Befund 15.12.2026: Einspeisung 1229 W bei Kompressor AUS und
+    "Min. Pause (noch 13m 16s)" - der Ueberschuss ging ins Netz statt in den
+    Speicher. Beim Beginn einer solchen Episode wird einmal WARNING geloggt
+    (Details: Einspeisung, Schwelle, Restpause); die Felder
+    `state.control.pv_ungenutzt_*` speisen Statuszeile und /health.
+    """
+    control = getattr(state, "control", None)
+    if control is None:
+        return
+    try:
+        ueb = getattr(getattr(state, "priority_config", None), "pv_ueberschuss", None)
+        schwelle = float(getattr(ueb, "einspeisung_min_watt", 500.0) or 0.0)
+        feedin = float(getattr(getattr(state, "solar", None), "feedinpower", 0.0) or 0.0)
+    except (TypeError, ValueError, AttributeError):
+        return
+    if schwelle <= 0.0 or feedin < schwelle:
+        _beende_pv_ungenutzt(state)
+        return
+    jetzt = _now_for_state(state)
+    control.pv_ungenutzt_einspeisung_w = round(feedin, 1)
+    if getattr(control, "pv_ungenutzt_seit", None) is None:
+        control.pv_ungenutzt_seit = jetzt
+        try:
+            control.pv_ungenutzt_episoden = int(
+                getattr(control, "pv_ungenutzt_episoden", 0) or 0
+            ) + 1
+        except (TypeError, ValueError):
+            control.pv_ungenutzt_episoden = 1
+        try:
+            rest_s = max(pause_rest.total_seconds(), 0.0)
+            rest_min, rest_sek = int(rest_s // 60), int(rest_s % 60)
+        except (AttributeError, TypeError, ValueError):
+            rest_min, rest_sek = 0, 0
+        logging.warning(
+            "PV-Ueberschuss ungenutzt: Einspeisung %.0fW >= %.0fW, aber "
+            "Kompressor AUS - Start blockiert durch Mindestpause "
+            "(noch %dm %ds); der Ueberschuss wird eingespeist statt verheizt",
+            feedin, schwelle, rest_min, rest_sek,
+        )
+
+
 async def handle_compressor_on(
     state,
     session,
@@ -1575,6 +1651,11 @@ async def handle_compressor_on(
     # Neu gefuellt wird er weiter unten, unmittelbar vor dem Startversuch.
     state.control._pending_start_rule = None
     state.control._pending_start_source = None
+
+    if state.control.kompressor_ein:
+        # Laufender Zyklus: eine Episode "PV-Ueberschuss ungenutzt" endet
+        # (der Strom wird jetzt verheizt).
+        _beende_pv_ungenutzt(state, now)
 
     # Startwunsch der Prioritaeten-Engine (Befund 18.10.2026): Start-Sperren
     # nennen ihren Grund nur, wenn ueberhaupt ein Start beantragt war - sonst
@@ -1855,6 +1936,9 @@ async def handle_compressor_on(
                         f"bisher {state.control.starts_ausserhalb_pv_fenster}x): "
                         f"Regel {regel_txt}, Quelle {pending_source or 'unbekannt'}"
                     )
+                # Laufzeit-Indikator: mit dem Start ist die Episode
+                # "PV-Ueberschuss ungenutzt" beendet (Strom wird verheizt).
+                _beende_pv_ungenutzt(state, now)
                 return True
             # Startversuch fehlgeschlagen (GPIO/Sicherheitspruefung lieferte
             # False): Grund sichtbar machen - vorher blieb blocking_reason
@@ -1881,8 +1965,13 @@ async def handle_compressor_on(
                 state.control.blocking_reason = (
                     f"Min. Pause (noch {minutes}m {seconds}s)"
                 )
-            elif not should_on:
-                state.control.blocking_reason = None
+                # Laufzeit-Indikator (15.12.2026): PV-Ueberschuss, der in
+                # dieser Pause eingespeist wird statt zu heizen.
+                _vermerke_pv_ungenutzt(state, pause_remaining)
+            else:
+                _beende_pv_ungenutzt(state)
+                if not should_on:
+                    state.control.blocking_reason = None
 
     return False
 

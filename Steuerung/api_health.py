@@ -139,6 +139,36 @@ def _hardware_status(state) -> dict:
     if isinstance(druck_fehler, datetime):
         status["druck_fehler_seit"] = druck_fehler.isoformat()
     return status
+
+
+def _pv_ungenutzt_status(state) -> dict:
+    """Laufzeit-Indikator (15.12.2026): PV-Ueberschuss bleibt ungenutzt.
+
+    Einspeisung >= PV-Ueberschuss-Schwelle, Kompressor AUS und Start
+    blockiert durch die Mindestpause - der Strom geht ins Netz, statt zu
+    heizen (Befund 15.12.2026: 13:36-13:50 bei 1229 W). `aktiv` + Dauer/
+    Episoden machen das Muster in Monitoring und WebApp sichtbar.
+    """
+    control = getattr(state, "control", None)
+    seit = getattr(control, "pv_ungenutzt_seit", None)
+    aktiv = seit is not None
+    dauer_min = 0.0
+    if aktiv:
+        try:
+            jetzt = api._api_now(state)
+            dauer_min = max(0.0, (jetzt - seit).total_seconds() / 60.0)
+        except Exception:
+            dauer_min = 0.0
+    return {
+        "aktiv": aktiv,
+        "seit": seit.isoformat(timespec="seconds") if isinstance(seit, datetime) else None,
+        "dauer_min": round(dauer_min, 1),
+        "einspeisung_w": getattr(control, "pv_ungenutzt_einspeisung_w", None),
+        "episoden": int(getattr(control, "pv_ungenutzt_episoden", 0) or 0),
+        "minuten_gesamt": float(getattr(control, "pv_ungenutzt_minuten_gesamt", 0.0) or 0.0),
+    }
+
+
 @router.get("/debug/lernstand")
 def debug_lernstand(
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
@@ -225,6 +255,9 @@ def health_status():
         "version": _versions_kennung(),
         "hardware": _hardware_status(state),
         "lcd": _lcd_status(),
+        # Laufzeit-Indikator (15.12.2026): PV-Ueberschuss, der wegen einer
+        # Start-Sperre (Mindestpause) eingespeist statt verheizt wird.
+        "pv_ungenutzt": _pv_ungenutzt_status(state),
         # Antwortzeit-Diagnose (Backlog-Punkt 2): P95 der /status-Dauer, damit
         # "langsam" vor dem Timeout sichtbar wird.
         "status_antwortzeit": api._status_antwortzeit_kennzahl(),

@@ -132,6 +132,16 @@ class ControlState:
         self.pv_fenster_aktiv = True
         self.pv_fenster_ausserhalb = False
         self.starts_ausserhalb_pv_fenster = 0
+        # Laufzeit-Indikator "PV-Ueberschuss ungenutzt" (15.12.2026):
+        # Einspeisung >= PV-Ueberschuss-Schwelle, Kompressor AUS, Start
+        # blockiert durch die Mindestpause -> der Ueberschuss wird eingespeist
+        # statt verheizt. `pv_ungenutzt_seit` = Beginn der laufenden Episode
+        # (None = keine), `*_episoden` zaehlt die Episoden,
+        # `*_minuten_gesamt` summiert deren Dauer.
+        self.pv_ungenutzt_seit: Optional[datetime] = None
+        self.pv_ungenutzt_einspeisung_w: Optional[float] = None
+        self.pv_ungenutzt_episoden: int = 0
+        self.pv_ungenutzt_minuten_gesamt: float = 0.0
         self._legionellen_verify_checks: deque = deque(maxlen=3)
         self.alle_ergebnisse: list = []  # Ergebnisse aller Regeln aus der letzten Bewertung
         # Explizite Neustartsperre (z.B. nach Kompressor-Verifizierungsfehler).
