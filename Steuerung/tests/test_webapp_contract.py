@@ -991,6 +991,27 @@ def test_chart_achse_bezieht_einschaltpunkt_ein():
     assert "Number.isFinite(n)" in block
 
 
+def test_webapp_zeigt_einschaltplan_nur_fuer_naechsten_calcstart():
+    """Nutzerwunsch 15.12.2026: Auf der CalcStart-Karte steht
+    "Einschalten geplant um HH:MM" (berechneter Etappen-Start = Zeitpunkt,
+    um das Etappenziel zu erreichen) - aber nur beim NAECHSTEN anstehenden
+    CalcStart (vormittags Mittag, nachmittags Abend)."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    css = (WEBAPP / "app.css").read_text(encoding="utf-8")
+    assert "function naechsterCalcStart(" in app_js
+    assert "function jetztStunde()" in app_js
+    assert app_js.count(
+        'class="rule-einschaltplan u-einschaltplan">Einschalten geplant um ') == 1, (
+        "die Zeile darf nur an EINER Stelle gebaut werden")
+    # Nur wenn die naechste anstehende Etappe zu dieser Regel gehoert.
+    assert "naechsterCalc && naechsterCalc.name === r.name" in app_js
+    # Ohne Heizbedarf (Ziel erreicht) oder bei unerreichbarem Ziel entfaellt sie.
+    assert "Number(naechsteEtappe.hours_needed) > 0" in app_js
+    assert "naechsteEtappe.erreichbar !== false" in app_js
+    assert "u-einschaltplan" in app_js
+    assert ".u-einschaltplan" in css
+
+
 def test_webapp_zeigt_batterie_richtung_und_energiequelle():
     """Nutzerwunsch 15.12.2026: Batterie-Leistung mit Richtung
     ("laedt 312 W" / "entlaedt 450 W") statt nur des Vorzeichen-Rohwerts;

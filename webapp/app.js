@@ -175,7 +175,11 @@
         // ("laedt 312 W" / "entlaedt 450 W") statt nur des Rohwerts;
         // neue Zeile "Energiequelle" (PV/Batterie/Netz) wie in der
         // Log-Statuszeile.
-        const APP_VERSION = '1.10.64';
+        // 1.10.65 (15.12.2026): "Einschalten geplant um HH:MM" auf der
+        // CalcStart-Karte - nur beim naechsten anstehenden CalcStart
+        // (vormittags Mittag, nachmittags Abend), berechnet aus dem
+        // Etappen-Start (Ziel minus Heizzeit/Aufschlaege).
+        const APP_VERSION = '1.10.65';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -325,6 +329,38 @@
                 'Puffer = Reserve bis zum Ziel nach Abzug des 0,5-h-Sicherheitspuffers (negativ = zu sp&auml;t)</div></div>';
         }
 
+        // Naechster anstehender CalcStart (Nutzerwunsch 15.12.2026): In der
+        // WebApp soll NUR bei der naechsten faelligen Etappe stehen, wann
+        // eingeschaltet werden muss, um ihr Ziel zu erreichen (vormittags
+        // CalcStart-Mittag, nachmittags CalcStart-Abend). "Anstehend" =
+        // die wirksame Zielzeit (target_hour) liegt noch vor uns; sind beide
+        // vorbei, bleibt die Zeile leer.
+        function jetztStunde() {
+            const d = new Date();
+            return d.getHours() + d.getMinutes() / 60.0;
+        }
+
+        function naechsterCalcStart(regelErgebnisse, jetztH) {
+            const jetzt = Number.isFinite(jetztH) ? jetztH : jetztStunde();
+            const kandidaten = [];
+            (regelErgebnisse || []).forEach(function(e) {
+                if (!e || typeof e.name !== 'string' || e.name.indexOf('CalcStart') !== 0) return;
+                const plan = e.regel_dict || {};
+                const etappen = Array.isArray(plan.etappen) ? plan.etappen : [];
+                if (!etappen.length) return;
+                const et = etappen.find(function(x) { return x && x.dringendste; }) || etappen[0];
+                const ziel = Number(plan.target_hour != null ? plan.target_hour
+                    : (et && et.ziel_uhr != null ? et.ziel_uhr : NaN));
+                if (!Number.isFinite(ziel)) return;
+                kandidaten.push({ name: e.name, etappe: et, ziel: ziel });
+            });
+            if (!kandidaten.length) return null;
+            const anstehend = kandidaten
+                .filter(function(k) { return k.ziel >= jetzt; })
+                .sort(function(a, b) { return a.ziel - b.ziel; });
+            return anstehend.length ? anstehend[0] : null;
+        }
+
         // Baut den Inhalt von #rules-list: Regelkarten (prioritaetssortiert)
         // inklusive Etappen-Zeilen, Entscheidungsgruenden und der gemeinsamen
         // CalcStart-Uebersicht am Ende.
@@ -340,11 +376,15 @@
                 return '<div class="rule-detail">Keine Konfiguration geladen</div>';
             }
             const ergebnisse = Array.isArray(regelErgebnisse) ? regelErgebnisse : [];
+            // Naechster anstehender CalcStart: nur bei ihm erscheint die
+            // Zeile "Einschalten geplant um HH:MM" (Nutzerwunsch 15.12.2026).
+            const naechsterCalc = naechsterCalcStart(ergebnisse, jetztStunde());
             const regelnSortiert = regeln.slice().sort(function(a, b) { return b.prio - a.prio; });
             return regelnSortiert.map(function(r, idx) {
                 const isWinner = aktiveRegel === r.name;
                 let detail = '';
                 let etappenHtml = '';
+                let einschaltTxt = '';
                 if (r.typ === 'pv') detail = 'Sensor: ' + r.sensor + ' | PV >= ' + r.schwellwert + 'W | ' + r.ein + '-' + r.aus + ' C';
                 else if (r.typ === 'komfort') detail = 'Notfall ' + r.notfall + 'C | Komfort ' + r.ein + 'C | MinPV ' + r.min_pvid + 'W';
                 else if (r.typ === 'zeitfenster') detail = r.start + '-' + r.ende + ' Uhr | Sensor: ' + (r.sensor || 'mitte') + ' | max ' + r.ein + 'C | PV >= ' + r.min_pv + 'W';
@@ -364,6 +404,21 @@
                         && Math.abs(Number(calc.target_hour) - Number(r.ziel_uhr)) > 0.01;
                     const zielHinweis = zielGelernt ? ' (gelernt)' : '';
                     const etappen = calc && Array.isArray(calc.etappen) ? calc.etappen : [];
+                    // "Einschalten geplant um HH:MM" (Nutzerwunsch 15.12.2026):
+                    // NUR beim naechsten anstehenden CalcStart (vormittags
+                    // Mittag, nachmittags Abend). Die Zeit ist der berechnete
+                    // Etappen-Start (Ziel minus Heizzeit/Aufschlaege) - der
+                    // Zeitpunkt, um das Etappenziel zu erreichen. Ohne Heizbedarf
+                    // (Ziel erreicht) oder bei unerreichbarem Ziel entfaellt sie.
+                    const naechsteEtappe = naechsterCalc && naechsterCalc.name === r.name
+                        ? naechsterCalc.etappe : null;
+                    einschaltTxt = naechsteEtappe
+                        && Number.isFinite(Number(naechsteEtappe.start_uhr))
+                        && Number(naechsteEtappe.hours_needed) > 0
+                        && naechsteEtappe.erreichbar !== false
+                        ? '<div class="rule-einschaltplan u-einschaltplan">Einschalten geplant um ' +
+                          escapeHtml(formatCalcHour(naechsteEtappe.start_uhr)) + '</div>'
+                        : '';
                     if (etappen.length) {
                         // Mehrere Bedarfszeitpunkte (Nutzerentscheidung
                         // 05.11.2026): der Plan steht in
@@ -444,6 +499,7 @@
                 return '<div class="rule-card ' + stateClass + '" data-action="toggle-rule" data-rule-idx="' + idx + '">' +
                     '<div class="rule-header"><span class="rule-name">' + (isWinner ? '> ' : '') + escapeHtml(r.name) + '</span><span class="rule-prio">P' + r.prio + '</span></div>' +
                     '<div class="rule-detail">' + escapeHtml(detail) + '</div>' +
+                    einschaltTxt +
                     etappenHtml +
                     decisionHtml + '</div>';
             }).join('') + calcStartUebersichtHtml(ergebnisse);

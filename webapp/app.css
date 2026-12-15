@@ -566,6 +566,15 @@
         .u-etappe-name { min-width: 64px; }
         .u-uebersicht { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border, #333); }
         .u-uebersicht-head { font-size: 0.7rem; color: var(--text-secondary); margin-bottom: 3px; }
+
+        /* "Einschalten geplant um HH:MM" - nur beim naechsten anstehenden
+           CalcStart (Nutzerwunsch 15.12.2026). */
+        .u-einschaltplan {
+            margin-top: 4px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--accent-success);
+        }
         .u-hinweis { font-size: 0.65rem; color: var(--text-secondary); margin-top: 3px; }
         .u-bar-wrap-korr { display: flex; gap: 3px; align-items: flex-end; height: 30px; }
         .u-bar-wrap-week { display: flex; gap: 4px; align-items: flex-end; height: 34px; }

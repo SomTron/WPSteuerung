@@ -109,7 +109,8 @@ try {
 // --- Kernfunktionen muessen definiert sein ---------------------------------
 const pflicht = [
     'setText', 'setClass', 'escapeHtml', 'formatCalcHour',
-    'calcStartUebersichtHtml', 'regelnHtmlBauen', 'createChart', 'updateChart',
+    'calcStartUebersichtHtml', 'regelnHtmlBauen', 'naechsterCalcStart',
+    'createChart', 'updateChart',
     'startStatusPolling', 'startAnalysisPolling',
     'toggleHorizontal', 'toggleFullscreen', 'meldeAnServer', 'zeigeJsFehler',
 ];
@@ -129,6 +130,37 @@ if (typeof sandbox.escapeHtml === 'function') {
             fehlgeschlagen = true;
             console.error('escapeHtml laesst gefaehrliches Zeichen durch:', roh, '->', s);
         }
+    }
+}
+
+// --- naechsterCalcStart: nur die naechste anstehende Etappe ----------------
+// Nutzerwunsch 15.12.2026: "Einschalten geplant um HH:MM" steht nur beim
+// naechsten anstehenden CalcStart (vormittags Mittag, nachmittags Abend).
+if (typeof sandbox.naechsterCalcStart === 'function') {
+    const csMittag = { name: 'CalcStart-Mittag', regel_dict: { target_hour: 12.0,
+        etappen: [{ name: 'Mittag', ziel_uhr: 12.0, start_uhr: 10.75,
+                    hours_needed: 1.25, dringendste: true }] } };
+    const csAbend = { name: 'CalcStart-Abend', regel_dict: { target_hour: 18.0,
+        etappen: [{ name: 'Abend', ziel_uhr: 18.0, start_uhr: 16.5,
+                    hours_needed: 1.5, dringendste: true }] } };
+    const proben = [
+        [9.5, 'CalcStart-Mittag', 10.75],
+        [14.0, 'CalcStart-Abend', 16.5],
+        [19.0, null, null],
+    ];
+    for (const [jetzt, name, start] of proben) {
+        const k = sandbox.naechsterCalcStart([csMittag, csAbend], jetzt);
+        const istName = k ? k.name : null;
+        const istStart = k && k.etappe ? k.etappe.start_uhr : null;
+        if (istName !== name || istStart !== start) {
+            fehlgeschlagen = true;
+            console.error('naechsterCalcStart(' + jetzt + ') falsch:', istName, istStart);
+        }
+    }
+    if (sandbox.naechsterCalcStart([], 9.5) !== null
+        || sandbox.naechsterCalcStart([{ name: 'CalcStart-Mittag', regel_dict: {} }], 9.5) !== null) {
+        fehlgeschlagen = true;
+        console.error('naechsterCalcStart muss ohne Etappen null liefern');
     }
 }
 
