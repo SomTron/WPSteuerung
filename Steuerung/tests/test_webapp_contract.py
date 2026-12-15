@@ -995,21 +995,31 @@ def test_webapp_zeigt_einschaltplan_nur_fuer_naechsten_calcstart():
     """Nutzerwunsch 15.12.2026: Auf der CalcStart-Karte steht
     "Einschalten geplant um HH:MM" (berechneter Etappen-Start = Zeitpunkt,
     um das Etappenziel zu erreichen) - aber nur beim NAECHSTEN anstehenden
-    CalcStart (vormittags Mittag, nachmittags Abend)."""
+    CalcStart (vormittags Mittag, nachmittags Abend).
+
+    Nutzerbefund 15.12.2026: Ist der Boiler schon warm genug (kein
+    Heizbedarf) oder das Ziel nicht erreichbar, muss trotzdem ein Hinweis
+    mit der Zielzeit dort stehen - vorher verschwand die Zeile ganz."""
     app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
     css = (WEBAPP / "app.css").read_text(encoding="utf-8")
     assert "function naechsterCalcStart(" in app_js
     assert "function jetztStunde()" in app_js
+    assert "function einschaltplanHtml(" in app_js
     assert app_js.count(
         'class="rule-einschaltplan u-einschaltplan">Einschalten geplant um ') == 1, (
         "die Zeile darf nur an EINER Stelle gebaut werden")
     # Nur wenn die naechste anstehende Etappe zu dieser Regel gehoert.
     assert "naechsterCalc && naechsterCalc.name === r.name" in app_js
-    # Ohne Heizbedarf (Ziel erreicht) oder bei unerreichbarem Ziel entfaellt sie.
-    assert "Number(naechsteEtappe.hours_needed) > 0" in app_js
-    assert "naechsteEtappe.erreichbar !== false" in app_js
-    assert "u-einschaltplan" in app_js
-    assert ".u-einschaltplan" in css
+    assert "einschaltplanHtml(naechsteEtappe)" in app_js
+    # Ohne Heizbedarf bzw. bei unerreichbarem Ziel: Hinweis statt leerer Karte.
+    assert "Kein Einschalten geplant – Ziel " in app_js
+    assert " bereits erreicht</div>" in app_js
+    assert " nicht erreichbar</div>" in app_js
+    assert "u-einschaltplan-neutral" in app_js
+    assert ".u-einschaltplan-neutral" in css
+    # Etappen-Zeile ohne Heizbedarf: "kein Heizbedarf, Ziel HH:MM".
+    assert "function etappenStartText(" in app_js
+    assert "kein Heizbedarf, Ziel " in app_js
 
 
 def test_webapp_kennzeichnet_auf_nachtsperre_gelegte_zielzeit():

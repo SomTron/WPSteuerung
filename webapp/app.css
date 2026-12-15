@@ -575,6 +575,12 @@
             font-weight: 600;
             color: var(--accent-success);
         }
+        /* Kein Einschalten geplant (Ziel erreicht/nicht erreichbar) -
+           1.10.67: Hinweis statt leerer Karte (Nutzerbefund 15.12.2026). */
+        .u-einschaltplan-neutral {
+            color: var(--text-secondary);
+            font-weight: 500;
+        }
         .u-hinweis { font-size: 0.65rem; color: var(--text-secondary); margin-top: 3px; }
         .u-bar-wrap-korr { display: flex; gap: 3px; align-items: flex-end; height: 30px; }
         .u-bar-wrap-week { display: flex; gap: 4px; align-items: flex-end; height: 34px; }

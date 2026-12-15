@@ -229,7 +229,7 @@ class TestEtappenplan:
             with open(os.path.join(_b, _n), encoding="utf-8") as fh:
                 quelle += fh.read()
         assert "calc.etappen" in quelle
-        assert "formatCalcHour(e.start_uhr)" in quelle
+        assert "formatCalcHour(etappe.start_uhr)" in quelle
         assert "etappenHtml" in quelle
         assert "dringendste" in quelle
 

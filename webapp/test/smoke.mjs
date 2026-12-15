@@ -110,6 +110,7 @@ try {
 const pflicht = [
     'setText', 'setClass', 'escapeHtml', 'formatCalcHour',
     'calcStartUebersichtHtml', 'regelnHtmlBauen', 'naechsterCalcStart',
+    'einschaltplanHtml', 'etappenStartText',
     'createChart', 'updateChart',
     'startStatusPolling', 'startAnalysisPolling',
     'toggleHorizontal', 'toggleFullscreen', 'meldeAnServer', 'zeigeJsFehler',
@@ -161,6 +162,81 @@ if (typeof sandbox.naechsterCalcStart === 'function') {
         || sandbox.naechsterCalcStart([{ name: 'CalcStart-Mittag', regel_dict: {} }], 9.5) !== null) {
         fehlgeschlagen = true;
         console.error('naechsterCalcStart muss ohne Etappen null liefern');
+    }
+}
+
+// --- CalcStart-Hinweis auch ohne Heizbedarf (15.12.2026) -------------------
+// Nutzerbefund: Bei warmem Boiler (kein Heizbedarf) verschwand die Zeile
+// "Einschalten geplant um HH:MM" ganz - jetzt steht dort ein Hinweis mit
+// der Zielzeit, und die Etappen-Zeile nennt "kein Heizbedarf".
+if (typeof sandbox.einschaltplanHtml === 'function') {
+    const geplant = sandbox.einschaltplanHtml({ ziel_uhr: 17.0, start_uhr: 16.25,
+        hours_needed: 0.75, erreichbar: true });
+    if (geplant.indexOf('Einschalten geplant um 16:15') === -1) {
+        fehlgeschlagen = true;
+        console.error('einschaltplanHtml: geplanter Start fehlt:', geplant);
+    }
+    const erreicht = sandbox.einschaltplanHtml({ ziel_uhr: 17.0, start_uhr: 17.0,
+        hours_needed: 0, erreichbar: true });
+    if (erreicht.indexOf('Kein Einschalten geplant') === -1
+        || erreicht.indexOf('17:00') === -1
+        || erreicht.indexOf('bereits erreicht') === -1) {
+        fehlgeschlagen = true;
+        console.error('einschaltplanHtml: Hinweis "bereits erreicht" fehlt:', erreicht);
+    }
+    const unerr = sandbox.einschaltplanHtml({ ziel_uhr: 17.0, start_uhr: 9.0,
+        hours_needed: 8.0, erreichbar: false });
+    if (unerr.indexOf('Kein Einschalten geplant') === -1
+        || unerr.indexOf('nicht erreichbar') === -1) {
+        fehlgeschlagen = true;
+        console.error('einschaltplanHtml: Hinweis "nicht erreichbar" fehlt:', unerr);
+    }
+    if (sandbox.einschaltplanHtml(null) !== '') {
+        fehlgeschlagen = true;
+        console.error('einschaltplanHtml(null) muss leer sein');
+    }
+}
+if (typeof sandbox.etappenStartText === 'function') {
+    const t0 = sandbox.etappenStartText({ ziel_uhr: 17.0, start_uhr: 16.25,
+        hours_needed: 0.75 }, '');
+    if (t0 !== 'Start 16:15 → 17:00') {
+        fehlgeschlagen = true;
+        console.error('etappenStartText: Start/Ziel falsch:', t0);
+    }
+    const t1 = sandbox.etappenStartText({ ziel_uhr: 17.0, start_uhr: 17.0,
+        hours_needed: 0 }, ' (gelernt)');
+    if (t1 !== 'kein Heizbedarf, Ziel 17:00 (gelernt)') {
+        fehlgeschlagen = true;
+        console.error('etappenStartText: kein Heizbedarf falsch:', t1);
+    }
+}
+
+// --- regelnHtmlBauen: CalcStart-Karte ohne Heizbedarf ------------------------
+// Uhrzeit fest auf 09:00 setzen, damit die Abend-Etappe sicher "anstehend" ist.
+if (typeof sandbox.regelnHtmlBauen === 'function') {
+    const alterJetzt = sandbox.jetztStunde;
+    sandbox.jetztStunde = function() { return 9.0; };
+    try {
+        const regeln = [{ name: 'CalcStart-Abend', prio: 82, typ: 'calcstart',
+            soll_c: 42, ziel_uhr: 17, max_c: 48 }];
+        const ergebnisse = [{ name: 'CalcStart-Abend', aktiv: true,
+            einschalten: null,
+            grund: 'CalcStart: alle Etappenziele erreicht (1 Etappen geprueft)',
+            regel_dict: { target_hour: 17.0, hours_needed: 0.0,
+                etappen: [{ name: 'Abend', ziel_uhr: 17.0, start_uhr: 17.0,
+                            solltemperatur_c: 42.0, temperaturfuehler: 'unten',
+                            hours_needed: 0.0, puffer_h: 2.0,
+                            erreichbar: true }] } }];
+        const html = sandbox.regelnHtmlBauen(regeln, ergebnisse, null);
+        if (html.indexOf('Kein Einschalten geplant') === -1
+            || html.indexOf('bereits erreicht') === -1
+            || html.indexOf('kein Heizbedarf') === -1
+            || html.indexOf('17:00') === -1) {
+            fehlgeschlagen = true;
+            console.error('regelnHtmlBauen: Hinweis ohne Heizbedarf fehlt:', html.slice(0, 500));
+        }
+    } finally {
+        sandbox.jetztStunde = alterJetzt;
     }
 }
 

@@ -181,7 +181,12 @@
         // Etappen-Start (Ziel minus Heizzeit/Aufschlaege).
         // 1.10.66 (15.12.2026): Auf den Nachtsperren-Beginn gelegte Zielzeit
         // wird als "(Nachtsperre)" statt "(gelernt)" gekennzeichnet.
-        const APP_VERSION = '1.10.66';
+        // 1.10.67 (15.12.2026): CalcStart-Karte zeigt auch ohne Heizbedarf
+        // (Boiler schon warm genug -> alle Etappenziele erreicht) bzw. bei
+        // unerreichbarem Ziel den Hinweis "Kein Einschalten geplant - Ziel
+        // HH:MM bereits erreicht/nicht erreichbar" und die Etappen-Zeile
+        // "kein Heizbedarf, Ziel HH:MM" statt einer sinnlosen Startzeit.
+        const APP_VERSION = '1.10.67';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -319,7 +324,7 @@
                         : '';
                     return '<div class="rule-etappe u-etappe">' +
                         '<span class="u-etappe-name-wide">' + escapeHtml(x.e.name) + status + '</span>' +
-                        '<span>Start ' + formatCalcHour(x.e.start_uhr) + ' &rarr; ' + formatCalcHour(x.e.ziel_uhr) + '</span>' +
+                        '<span>' + escapeHtml(etappenStartText(x.e)) + '</span>' +
                         '<span>' + (Number.isFinite(Number(x.e.solltemperatur_c)) ? Number(x.e.solltemperatur_c).toFixed(0) : '?') + '&deg;C ' + escapeHtml(x.e.temperaturfuehler) + '</span>' +
                         '<span class="' + fCls + '">' + pTxt + dipTxt + '</span>' +
                         '</div>';
@@ -361,6 +366,43 @@
                 .filter(function(k) { return k.ziel >= jetzt; })
                 .sort(function(a, b) { return a.ziel - b.ziel; });
             return anstehend.length ? anstehend[0] : null;
+        }
+
+        // Etappen-Text fuer Detailzeile und Etappen-Liste.
+        // Ohne Heizbedarf (hours_needed <= 0, Boiler schon warm genug) oder
+        // bei unerreichbarem Ziel gibt es keine sinnvolle Startzeit - dann
+        // steht dort der Grund mit der Zielzeit (Nutzerbefund 15.12.2026).
+        function etappenStartText(etappe, zielHinweis) {
+            const hinweis = zielHinweis || '';
+            const ziel = formatCalcHour(etappe.ziel_uhr);
+            const bedarf = Number(etappe.hours_needed);
+            if (Number.isFinite(bedarf) && bedarf <= 0) {
+                return 'kein Heizbedarf, Ziel ' + ziel + hinweis;
+            }
+            return 'Start ' + formatCalcHour(etappe.start_uhr) + ' → ' + ziel + hinweis;
+        }
+
+        // Zeile "Einschalten geplant um HH:MM" bzw. der Hinweis, dass KEIN
+        // Start geplant ist (Ziel bereits erreicht / nicht erreichbar).
+        // Nutzerbefund 15.12.2026: Bei warmem Boiler verschwand die Zeile
+        // bisher ganz - die Karte sagte nichts mehr ueber den geplanten Plan.
+        function einschaltplanHtml(etappe) {
+            if (!etappe) return '';
+            const ziel = formatCalcHour(etappe.ziel_uhr);
+            if (etappe.erreichbar === false) {
+                return '<div class="rule-einschaltplan u-einschaltplan u-einschaltplan-neutral">' +
+                    'Kein Einschalten geplant – Ziel ' + escapeHtml(ziel) +
+                    ' nicht erreichbar</div>';
+            }
+            const bedarf = Number(etappe.hours_needed);
+            if (Number.isFinite(bedarf) && bedarf <= 0) {
+                return '<div class="rule-einschaltplan u-einschaltplan u-einschaltplan-neutral">' +
+                    'Kein Einschalten geplant – Ziel ' + escapeHtml(ziel) +
+                    ' bereits erreicht</div>';
+            }
+            if (!Number.isFinite(Number(etappe.start_uhr))) return '';
+            return '<div class="rule-einschaltplan u-einschaltplan">Einschalten geplant um ' +
+                escapeHtml(formatCalcHour(etappe.start_uhr)) + '</div>';
         }
 
         // Baut den Inhalt von #rules-list: Regelkarten (prioritaetssortiert)
@@ -422,18 +464,13 @@
                     // "Einschalten geplant um HH:MM" (Nutzerwunsch 15.12.2026):
                     // NUR beim naechsten anstehenden CalcStart (vormittags
                     // Mittag, nachmittags Abend). Die Zeit ist der berechnete
-                    // Etappen-Start (Ziel minus Heizzeit/Aufschlaege) - der
-                    // Zeitpunkt, um das Etappenziel zu erreichen. Ohne Heizbedarf
-                    // (Ziel erreicht) oder bei unerreichbarem Ziel entfaellt sie.
+                    // Etappen-Start (Ziel minus Heizzeit/Aufschlaege). Ohne
+                    // Heizbedarf (Ziel erreicht) bzw. bei unerreichbarem Ziel
+                    // steht dort seit 1.10.67 stattdessen der Hinweis, dass kein
+                    // Einschalten geplant ist (Nutzerbefund 15.12.2026).
                     const naechsteEtappe = naechsterCalc && naechsterCalc.name === r.name
                         ? naechsterCalc.etappe : null;
-                    einschaltTxt = naechsteEtappe
-                        && Number.isFinite(Number(naechsteEtappe.start_uhr))
-                        && Number(naechsteEtappe.hours_needed) > 0
-                        && naechsteEtappe.erreichbar !== false
-                        ? '<div class="rule-einschaltplan u-einschaltplan">Einschalten geplant um ' +
-                          escapeHtml(formatCalcHour(naechsteEtappe.start_uhr)) + '</div>'
-                        : '';
+                    einschaltTxt = einschaltplanHtml(naechsteEtappe);
                     if (etappen.length) {
                         // Mehrere Bedarfszeitpunkte (Nutzerentscheidung
                         // 05.11.2026): der Plan steht in
@@ -458,8 +495,8 @@
                         // einmalig beim Rendern (escapeHtml(detail)) - hier
                         // NICHT vor-escapen (sonst Doppel-Escaping) und keine
                         // HTML-Entities verwenden (wuerden sonst zu Text).
-                        detail = 'Etappen: ' + etappen.map(e => e.name + ' Start ' + formatCalcHour(e.start_uhr) +
-                            ' → ' + formatCalcHour(e.ziel_uhr) + zielHinweis + ' (' + Number(e.solltemperatur_c).toFixed(0) + '°C ' + e.temperaturfuehler + ')').join(' · ');
+                        detail = 'Etappen: ' + etappen.map(e => e.name + ' ' + etappenStartText(e, zielHinweis) +
+                            ' (' + Number(e.solltemperatur_c).toFixed(0) + '°C ' + e.temperaturfuehler + ')').join(' · ');
                         etappenHtml = '<div class="rule-etappen u-etappen">' +
                             etappen.map(function(e) {
                                 const puffer = Number(e.puffer_h);
@@ -478,7 +515,7 @@
                                 return '<div class="rule-etappe u-etappe' +
                                     (e.dringendste ? ' u-etappe-urgent' : '') + '">' +
                                     '<span class="u-etappe-name">' + (e.dringendste ? '&rarr; ' : '') + escapeHtml(e.name) + '</span>' +
-                                    '<span>Start ' + formatCalcHour(e.start_uhr) + ' &rarr; ' + formatCalcHour(e.ziel_uhr) + zielHinweis + '</span>' +
+                                    '<span>' + escapeHtml(etappenStartText(e, zielHinweis)) + '</span>' +
                                     '<span>' + Number(e.solltemperatur_c).toFixed(0) + '&deg;C ' + escapeHtml(e.temperaturfuehler) + '</span>' +
                                     '<span class="' + farbKlasse + '">' + pufferTxt + dipTxt + '</span>' +
                                     (e.erreichbar === false ? '<span class="u-color-bad">Ziel kaum erreichbar</span>' : '') +

@@ -602,9 +602,52 @@ def evaluate_calculated_start(
                     "CalcStart: alle Etappenziele erreicht (%d Etappen geprueft)"
                     % len(etappen_plan)
                 )
+            # Ziel-/Plan-Info auch OHNE Heizbedarf (Nutzerbefund 15.12.2026):
+            # Vorher fehlte `regel_dict` hier komplett - die WebApp zeigte
+            # weder Zielzeit noch einen Hinweis, fuer wann CalcStart-Abend
+            # geplant ist ("Boiler ist schon warm genug und startet nicht").
+            # Jetzt traegt das Dict Zielzeit, Etappenplan (hours_needed 0) und
+            # die Kennzeichnung, warum nicht geheizt wird.
+            result.regel_dict = {
+                "planned_start_hour": None,
+                "spaetester_start_hour": None,
+                "target_hour": round(ziel_uhr, 2),
+                "learned_zapf_hour": (
+                    round(float(_wirksame_zapfzeit), 2)
+                    if _wirksame_zapfzeit is not None
+                    else None
+                ),
+                "ziel_vorlauf_h": round(_ziel_vorlauf_h, 2),
+                "hours_needed": 0.0,
+                "time_left_hours": round(max(0.0, ziel_uhr - current_time), 2),
+                "effective_buffer_hours": 0.0,
+                "kein_heizbedarf": True,
+                "unerreichbar": bool(_unerreichbar),
+                "start_korrektur_min": round(float(start_korrektur_min or 0.0), 1),
+                "etappen": etappen_plan,
+            }
             return result
     elif diff_gesamt <= 0:
         result.grund = f"CalcStart: Soll {calc_cfg.solltemperatur_c}C bereits erreicht"
+        # Gleiche Info wie im Etappen-Zweig: Zielzeit + "kein Heizbedarf",
+        # damit die WebApp auch ohne Etappen einen Hinweis hat (15.12.2026).
+        result.regel_dict = {
+            "planned_start_hour": None,
+            "spaetester_start_hour": None,
+            "target_hour": round(ziel_uhr, 2),
+            "learned_zapf_hour": (
+                round(float(_wirksame_zapfzeit), 2)
+                if _wirksame_zapfzeit is not None
+                else None
+            ),
+            "ziel_vorlauf_h": round(_ziel_vorlauf_h, 2),
+            "hours_needed": 0.0,
+            "time_left_hours": round(max(0.0, ziel_uhr - current_time), 2),
+            "effective_buffer_hours": 0.0,
+            "kein_heizbedarf": True,
+            "unerreichbar": False,
+            "start_korrektur_min": round(float(start_korrektur_min or 0.0), 1),
+        }
         return result
 
     # Gelernte Heizraten verwenden (falls vorhanden), sonst Config-Defaults

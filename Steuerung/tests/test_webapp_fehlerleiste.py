@@ -138,9 +138,13 @@ def test_webapp_zeigt_berechnete_startzeit_und_gemeinsame_etappen():
     target_mittag_uhr, CalcStart-Abend gegen die Abendzeit.
     """
     html = _html()
-    # Berechnete Startzeit im Detailtext der jeweiligen Regel.
-    assert "' Start ' + formatCalcHour(e.start_uhr)" in html, (
+    # Berechnete Startzeit im Detailtext der jeweiligen Regel (ueber den
+    # gemeinsamen Etappen-Text-Helfer etappenStartText, 1.10.67).
+    assert "'Start ' + formatCalcHour(etappe.start_uhr)" in html, (
         "die berechnete Startzeit fehlt im Detailtext der CalcStart-Regel"
+    )
+    assert "function etappenStartText(" in html, (
+        "der Etappen-Text-Helfer fehlt"
     )
     # Eigene Funktion fuer die gemeinsame Uebersicht.
     assert "function calcStartUebersichtHtml(" in html, (

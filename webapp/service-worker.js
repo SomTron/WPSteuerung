@@ -57,7 +57,9 @@
 // anstehenden CalcStart (1.10.65) - Huelle neu laden.
 // v44 (15.12.2026): Zielzeit auf Nachtsperren-Beginn als "(Nachtsperre)"
 // kennzeichnen (1.10.66) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v44';
+// v45 (15.12.2026): CalcStart-Karte zeigt auch ohne Heizbedarf einen Hinweis
+// ("Kein Einschalten geplant - Ziel bereits erreicht", 1.10.67) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v45';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.
