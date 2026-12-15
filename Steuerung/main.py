@@ -2033,9 +2033,21 @@ async def log_system_state(state):
 
     # 1. Temperatur- und Entscheidungs-Logging (gethrottelt alle 5 Min)
     if check_log_throttle(state, '_last_temp_log', interval_minutes=5.0):
+        # Ein fehlender Sensor ist "n/a", nicht "0.0°C" (Review 14.12.2026):
+        # `t_oben or 0` las sich im Log wie eine echte Messung bei 0 Grad.
+        def _fmt_temp(c):
+            if c is None:
+                return "n/a"
+            try:
+                return f"{float(c):.1f}°C"
+            except (TypeError, ValueError):
+                return "n/a"
+
         logging.info(
-            f"Sensoren: Oben={state.sensors.t_oben or 0:.1f}°C | Mittig={state.sensors.t_mittig or 0:.1f}°C | "
-            f"Unten={state.sensors.t_unten or 0:.1f}°C | Verd={state.sensors.t_verd or 0:.1f}°C"
+            f"Sensoren: Oben={_fmt_temp(getattr(state.sensors, 't_oben', None))} | "
+            f"Mittig={_fmt_temp(getattr(state.sensors, 't_mittig', None))} | "
+            f"Unten={_fmt_temp(getattr(state.sensors, 't_unten', None))} | "
+            f"Verd={_fmt_temp(getattr(state.sensors, 't_verd', None))}"
         )
         komp_status = "EIN" if state.control.kompressor_ein else "AUS"
         # Kontext-Anreicherung (Empfehlung "Log-Analyse"): PV-Leistung,
@@ -2057,6 +2069,23 @@ async def log_system_state(state):
                 return f"{float(w):.0f}%"
             except (TypeError, ValueError):
                 return "n/a"
+
+        def _fmt_batt(w):
+            # Nutzerwunsch 15.12.2026: Richtung der Batterie sichtbar machen.
+            # Solax-Rohwert: + = laedt, - = entlaedt (energy_source.py).
+            # Ausgeschrieben, weil das Vorzeichen allein nicht selbsterklaerend
+            # ist: "Batt=+312W laedt" / "Batt=-450W entlaedt" / "Batt=0W".
+            if w is None:
+                return "n/a"
+            try:
+                wert = float(w)
+            except (TypeError, ValueError):
+                return "n/a"
+            if wert > 0.5:
+                return f"+{wert:.0f}W laedt"
+            if wert < -0.5:
+                return f"{wert:.0f}W entlaedt"
+            return "0W"
 
         solar_now = _state_now(state)
         last_call = getattr(state.solar, 'last_api_call', None)
@@ -2084,13 +2113,26 @@ async def log_system_state(state):
             else:
                 stale_flag = " | Daten altern"
 
+        # Aktuelle Energiequelle (PV/Batterie/Netz/"keine Quelle") - sie
+        # erklaert zusammen mit Batt/Haus, warum der Speicher gerade so
+        # versorgt ist (Nutzerwunsch 15.12.2026).
+        quelle_txt = (
+            getattr(state.control, "source_current", None)
+            or getattr(state.solar, "energy_source", None)
+            or "n/a"
+        )
         log_line = (
             f"Status: {komp_status} | "
-            f"EP={state.control.aktueller_einschaltpunkt:.1f}°C | "
-            f"AP={state.control.aktueller_ausschaltpunkt:.1f}°C | "
+            f"EP={_fmt_temp(getattr(state.control, 'aktueller_einschaltpunkt', None))} | "
+            f"AP={_fmt_temp(getattr(state.control, 'aktueller_ausschaltpunkt', None))} | "
             f"PV={_fmt_w(getattr(state.solar, 'pv_erzeugung', None))} | "
             f"Einspeis={_fmt_w(getattr(state.solar, 'feedinpower', None))} | "
             f"SOC={_fmt_soc(getattr(state.solar, 'soc', None))} | "
+            # Nutzerwunsch 15.12.2026: Batterie-Richtung + Hausverbrauch,
+            # damit die Energiebilanz in einer Zeile lesbar ist.
+            f"Batt={_fmt_batt(getattr(state.solar, 'batpower', None))} | "
+            f"Haus={_fmt_w(getattr(state.solar, 'hausverbrauch', None))} | "
+            f"Quelle={quelle_txt} | "
             f"Alter={alter_txt}{stale_flag}"
             # PV-Fenster (Nutzerfrage 18.10.2026): ausserhalb zaehlt die
             # PV-Momentanmessung nicht mehr als Quelle - das gehoert sichtbar
@@ -2099,6 +2141,19 @@ async def log_system_state(state):
             + (" | kein PV-Fenster" if getattr(
                 state.control, "pv_fenster_ausserhalb", False) else "")
         )
+        # Laufzeit des laufenden Zyklus: macht Mindestlaufzeit/Taktschutz im
+        # Log nachvollziehbar (nur wenn der Kompressor laeuft).
+        if state.control.kompressor_ein:
+            _cr = getattr(getattr(state, "stats", None), "current_runtime", None)
+            try:
+                _lauf_min = (
+                    int(max(_cr.total_seconds(), 0.0) // 60)
+                    if _cr is not None else None
+                )
+            except (AttributeError, TypeError, ValueError):
+                _lauf_min = None
+            if _lauf_min is not None:
+                log_line += f" | Laufzeit={_lauf_min}min"
         if state.control.blocking_reason:
             # "Boiler bereits heiss" ist ein Normalzustand und wird deshalb
             # nicht als Blockade gemeldet - sonst sieht die Stunden nach einer

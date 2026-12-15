@@ -257,3 +257,105 @@ def test_sensor_degradation_warnt_auf_logarithmischen_schwellen(caplog):
     # Warn-Schwellen bei 1, 2, 4 (Zweierpotenzen)
     assert len(warns) == 3
     assert "28-abc" in warns[0]
+
+
+# ------- 7) Batterie-Richtung, Hausverbrauch, Quelle, Laufzeit (15.12.2026) ---
+async def _hole_status_und_sensorzeilen(state, monkeypatch, caplog, tmp_path):
+    import main
+
+    caplog.clear()
+    monkeypatch.setattr(main, "check_log_throttle", lambda *a, **k: True)
+    monkeypatch.setattr(main, "hardware_manager",
+                        SimpleNamespace(write_lcd=lambda *a, **k: None))
+    monkeypatch.setattr(main, "HEIZUNGSDATEN_CSV", str(tmp_path / "heiz.csv"))
+    monkeypatch.setattr(main, "build_heizungsdaten_zeile", lambda s: ["1", "2"])
+    monkeypatch.setattr(main, "write_last_state_snapshot", lambda s: None)
+    with caplog.at_level(logging.INFO):
+        await main.log_system_state(state)
+    status = [r.message for r in caplog.records if r.message.startswith("Status:")]
+    sensoren = [r.message for r in caplog.records if r.message.startswith("Sensoren:")]
+    return (status[0] if status else ""), (sensoren[0] if sensoren else "")
+
+
+def _state_fuer_energiezeile(batpower=None, hausverbrauch=None, quelle=None,
+                             kompressor_ein=False, laufzeit=None):
+    return SimpleNamespace(
+        local_tz=TZ,
+        sensors=SimpleNamespace(t_oben=48.0, t_mittig=43.0, t_unten=46.0,
+                                t_verd=12.0),
+        control=SimpleNamespace(
+            kompressor_ein=kompressor_ein,
+            aktueller_einschaltpunkt=42.0, aktueller_ausschaltpunkt=48.0,
+            blocking_reason=None, active_rule_name="Einspeisung",
+            previous_modus="Einspeisung",
+            source_current=quelle),
+        solar=SimpleNamespace(
+            acpower=500.0, pv_erzeugung=1875.0, feedinpower=0.0, soc=16.0,
+            batpower=batpower, hausverbrauch=hausverbrauch,
+            last_api_call=datetime.now(TZ) - timedelta(seconds=20)),
+        stats=SimpleNamespace(current_runtime=laufzeit or timedelta()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_statuszeile_zeigt_batterie_laedt(monkeypatch, caplog, tmp_path):
+    """Nutzerwunsch 15.12.2026: Batterie-Richtung, Hausverbrauch und Quelle
+    stehen in der Status-Zeile - die Energiebilanz ist damit lesbar."""
+    state = _state_fuer_energiezeile(batpower=312.0, hausverbrauch=640.0,
+                                     quelle="PV")
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "Batt=+312W laedt" in zeile, zeile
+    assert "Haus=640W" in zeile, zeile
+    assert "Quelle=PV" in zeile, zeile
+
+
+@pytest.mark.asyncio
+async def test_statuszeile_zeigt_batterie_entlaedt(monkeypatch, caplog, tmp_path):
+    state = _state_fuer_energiezeile(batpower=-450.0, hausverbrauch=640.0,
+                                     quelle="Batterie")
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "Batt=-450W entlaedt" in zeile, zeile
+    assert "Quelle=Batterie" in zeile, zeile
+
+
+@pytest.mark.asyncio
+async def test_statuszeile_batterie_idle_und_unbekannt(monkeypatch, caplog, tmp_path):
+    zeile, _ = await _hole_status_und_sensorzeilen(
+        _state_fuer_energiezeile(batpower=0.0), monkeypatch, caplog, tmp_path)
+    assert "Batt=0W" in zeile, zeile
+    zeile, _ = await _hole_status_und_sensorzeilen(
+        _state_fuer_energiezeile(batpower=None), monkeypatch, caplog, tmp_path)
+    assert "Batt=n/a" in zeile, zeile
+
+
+@pytest.mark.asyncio
+async def test_statuszeile_laufzeit_nur_bei_ein(monkeypatch, caplog, tmp_path):
+    """Die Laufzeit des laufenden Zyklus macht Mindestlaufzeit/Taktschutz
+    im Log nachvollziehbar - und fehlt bewusst, wenn der Kompressor aus ist."""
+    state = _state_fuer_energiezeile(
+        kompressor_ein=True, laufzeit=timedelta(minutes=42, seconds=30))
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "Laufzeit=42min" in zeile, zeile
+    state_aus = _state_fuer_energiezeile(
+        kompressor_ein=False, laufzeit=timedelta(minutes=42))
+    zeile_aus, _ = await _hole_status_und_sensorzeilen(state_aus, monkeypatch,
+                                                       caplog, tmp_path)
+    assert "Laufzeit" not in zeile_aus, zeile_aus
+
+
+@pytest.mark.asyncio
+async def test_sensorzeile_n_a_statt_null(monkeypatch, caplog, tmp_path):
+    """Review 14.12.2026: Ein fehlender Fuehler stand als '0.0°C' im Log und
+    las sich wie eine echte Messung bei 0 Grad."""
+    state = _state_fuer_energiezeile()
+    state.sensors = SimpleNamespace(t_oben=None, t_mittig=43.0, t_unten=None,
+                                    t_verd=12.0)
+    _, sen = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                 tmp_path)
+    assert "Oben=n/a" in sen, sen
+    assert "Unten=n/a" in sen, sen
+    assert "0.0°C" not in sen, sen
+    assert "Mittig=43.0°C" in sen, sen
