@@ -2134,13 +2134,23 @@ async def log_system_state(state):
             f"Haus={_fmt_w(getattr(state.solar, 'hausverbrauch', None))} | "
             f"Quelle={quelle_txt} | "
             f"Alter={alter_txt}{stale_flag}"
-            # PV-Fenster (Nutzerfrage 18.10.2026): ausserhalb zaehlt die
-            # PV-Momentanmessung nicht mehr als Quelle - das gehoert sichtbar
-            # in die Statuszeile, sonst wirkt der wartende Zustand wie eine
-            # Stoerung.
-            + (" | kein PV-Fenster" if getattr(
-                state.control, "pv_fenster_ausserhalb", False) else "")
         )
+        # PV-Fenster (Nutzerfrage 18.10.2026): ausserhalb zaehlt die
+        # PV-Momentanmessung nicht mehr als Quelle - das gehoert sichtbar
+        # in die Statuszeile, sonst wirkt der wartende Zustand wie eine
+        # Stoerung. Innerhalb zeigt die Zeile jetzt das Fensterende (Ende der
+        # letzten Prognose-Stunde), damit erkennbar ist, wie lange die
+        # PV-Quelle noch zaehlt (Nutzerwunsch 15.12.2026).
+        _pv_stunde = getattr(state.control, "pv_fenster_stunde", None)
+        if getattr(state.control, "pv_fenster_ausserhalb", False):
+            log_line += " | kein PV-Fenster"
+        elif _pv_stunde is not None and getattr(
+                state.control, "pv_fenster_aktiv", True):
+            try:
+                _pv_ende = (int(float(_pv_stunde)) + 1) % 24
+                log_line += f" | PV-Fenster bis {_pv_ende:02d}:00"
+            except (TypeError, ValueError):
+                pass
         # Laufzeit des laufenden Zyklus: macht Mindestlaufzeit/Taktschutz im
         # Log nachvollziehbar (nur wenn der Kompressor laeuft).
         if state.control.kompressor_ein:
@@ -2169,20 +2179,36 @@ async def log_system_state(state):
             log_line += f" | NOT-AUS: {state.control.notaus_grund or 'aktiv'}"
         if state.control.active_rule_name:
             log_line += f" | Regel: {state.control.active_rule_name}"
-        if state.control.previous_modus:
+        # Modus nur nennen, wenn er von der aktiven Regel abweicht (Modus =
+        # zuletzt bestaetigter Gewinner; waehrend eines laufenden Zyklus ist
+        # das i. d. R. dieselbe Regel) - spart doppelte Angaben (Review
+        # 15.12.2026).
+        if (state.control.previous_modus
+                and state.control.previous_modus != state.control.active_rule_name):
             log_line += f" | Modus: {state.control.previous_modus}"
         logging.info(log_line)
 
     # 3. LCD Update
-    pv_w = state.solar.feedinpower if state.solar.feedinpower else 0
+    # Fehlende Messwerte erscheinen als "--" statt "0.0" (Review 15.12.2026):
+    # ein ausgefallener Fuehler sah auf dem Display wie eine echte Messung
+    # bei 0 Grad aus. Eine echte 0.0 bleibt "0.0".
+    def _lcd_wert(wert, nachkomma=1):
+        if wert is None:
+            return "--"
+        try:
+            return f"{float(wert):.{nachkomma}f}"
+        except (TypeError, ValueError):
+            return "--"
+
+    pv_w = getattr(state.solar, "feedinpower", None)
     rule_name = getattr(state.control, 'active_rule_name', '') or ''
     if rule_name and len(rule_name) > 12:
         rule_name = rule_name[:12]
     await _schreibe_lcd_sicher(state, [
-        f"E:{state.sensors.t_oben if state.sensors.t_oben else 0:.1f} U:{state.sensors.t_unten if state.sensors.t_unten else 0:.1f}",
-        f"M:{state.sensors.t_mittig if state.sensors.t_mittig else 0:.1f} V:{state.sensors.t_verd if state.sensors.t_verd else 0:.0f}",
-        f"{'ON' if state.control.kompressor_ein else 'OFF'} PV:{pv_w:.0f}W {rule_name[:7]}",
-        f"{state.solar.soc if state.solar.soc else 0}% {state.control.previous_modus[:7] if state.control.previous_modus else ''}",
+        f"E:{_lcd_wert(getattr(state.sensors, 't_oben', None))} U:{_lcd_wert(getattr(state.sensors, 't_unten', None))}",
+        f"M:{_lcd_wert(getattr(state.sensors, 't_mittig', None))} V:{_lcd_wert(getattr(state.sensors, 't_verd', None), 0)}",
+        f"{'ON' if state.control.kompressor_ein else 'OFF'} PV:{_lcd_wert(pv_w, 0)}W {rule_name[:7]}",
+        f"{_lcd_wert(getattr(state.solar, 'soc', None), 0)}% {state.control.previous_modus[:7] if state.control.previous_modus else ''}",
     ])
 
     # 4. CSV Logging

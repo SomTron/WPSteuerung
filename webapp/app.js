@@ -171,7 +171,11 @@
         // Renderlogik (renderApp + updateValues) ist jetzt EINE Funktion
         // regelnHtmlBauen(); getBoilerRange bezieht die Einschaltpunkt-
         // Linie in die Achsenspreizung ein.
-        const APP_VERSION = '1.10.63';
+        // 1.10.64 (15.12.2026): Batterie-Leistung zeigt die Richtung
+        // ("laedt 312 W" / "entlaedt 450 W") statt nur des Rohwerts;
+        // neue Zeile "Energiequelle" (PV/Batterie/Netz) wie in der
+        // Log-Statuszeile.
+        const APP_VERSION = '1.10.64';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -252,6 +256,18 @@
             const minute = Math.round((h - hour) * 60);
             const carry = minute === 60;
             return String((hour + (carry ? 1 : 0)) % 24).padStart(2, '0') + ':' + String(carry ? 0 : minute).padStart(2, '0');
+        }
+
+        // Batterie-Leistung mit Richtung (Nutzerwunsch 15.12.2026): Der
+        // Solax-Rohwert allein (+/-) ist nicht selbsterklaerend.
+        //   + = laedt, - = entlaedt (energy_source.py).
+        // Rueckgabe OHNE Einheit - " W" steht im Template dahinter.
+        function formatBatterieLeistung(wert) {
+            if (wert == null || wert === '' || !Number.isFinite(Number(wert))) return NO_DATA;
+            const w = Number(wert);
+            if (w > 0.5) return 'lädt ' + Math.round(w);
+            if (w < -0.5) return 'entlädt ' + Math.round(-w);
+            return '0';
         }
 
         // Gemeinsame Etappen-Uebersicht ueber BEIDE CalcStart-Regeln.
@@ -2423,7 +2439,10 @@
             // direkte Zugriff ein TypeError auf null - und der wuerde den Rest
             // von updateValues abbrechen.
             setText('energy-soc', energy.soc ?? 0);
-            setText('energy-battery', energy.battery_power ?? 0);
+            setText('energy-battery', formatBatterieLeistung(energy.battery_power));
+            // Aktuelle Energiequelle (PV/Batterie/Netz) - dieselbe Quelle wie
+            // in der Log-Statuszeile (Nutzerwunsch 15.12.2026).
+            setText('energy-source', energy.energy_source || mode.source_current || NO_DATA);
             setText('energy-feedin', energy.feed_in ?? 0);
             setText('energy-ac', energy.ac_power ?? NO_DATA);
             // PV-Erzeugung und Hausverbrauch kommen aus der Gleichstromseite
@@ -2615,7 +2634,8 @@
                             <div class="energy-flow-row"><span class="energy-flow-label">Hausverbrauch</span><div class="temp-bar"><div class="temp-bar-fill is-home" id="energy-flow-haus"></div></div><span class="energy-flow-value" id="energy-flow-haus-val">—</span></div>
                             <div class="energy-flow-row"><span class="energy-flow-label">Netzbezug</span><div class="temp-bar"><div class="temp-bar-fill is-grid" id="energy-flow-grid"></div></div><span class="energy-flow-value" id="energy-flow-grid-val">—</span></div>
                         </div>
-                        <div class="info-row"><span class="info-label">Batterie-Leistung</span><span class="info-value"><span id="energy-battery">${energy.battery_power ?? 0}</span> W</span></div>
+                        <div class="info-row"><span class="info-label">Batterie-Leistung</span><span class="info-value"><span id="energy-battery">${formatBatterieLeistung(energy.battery_power)}</span> W</span></div>
+                        <div class="info-row"><span class="info-label">Energiequelle</span><span class="info-value" id="energy-source">${escapeHtml(energy.energy_source || mode.source_current || NO_DATA)}</span></div>
                         <div class="info-row"><span class="info-label">Einspeisung</span><span class="info-value"><span id="energy-feedin">${energy.feed_in ?? 0}</span> W</span></div>
                         <div class="info-row"><span class="info-label" title="Tatsächliche Erzeugung der Strings (Gleichstromseite)">PV-Erzeugung</span><span class="info-value"><span id="energy-pv">${energy.pv_generation_w ?? NO_DATA}</span> W</span></div>
                         <div class="info-row"><span class="info-label" title="Alter der Solax-Livedaten. Der Wechselrichter aktualisiert nur etwa alle 5 Minuten (API-Rate-Limit) - Regelentscheidungen nutzen daher bis zu ~5 min alte Werte. Der Stale-Schutz greift erst bei 15 min.">Datenalter (Solar)</span><span class="info-value" id="energy-age">${NO_DATA}</span></div>

@@ -991,6 +991,20 @@ def test_chart_achse_bezieht_einschaltpunkt_ein():
     assert "Number.isFinite(n)" in block
 
 
+def test_webapp_zeigt_batterie_richtung_und_energiequelle():
+    """Nutzerwunsch 15.12.2026: Batterie-Leistung mit Richtung
+    ("laedt 312 W" / "entlaedt 450 W") statt nur des Vorzeichen-Rohwerts;
+    zusaetzlich die aktuelle Energiequelle (PV/Batterie/Netz)."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert "function formatBatterieLeistung(" in app_js
+    assert "setText('energy-battery', formatBatterieLeistung(energy.battery_power))" in app_js
+    assert "'lädt ' + Math.round(w)" in app_js
+    assert "'entlädt ' + Math.round(-w)" in app_js
+    assert "${formatBatterieLeistung(energy.battery_power)}</span> W" in app_js
+    assert 'id="energy-source"' in app_js
+    assert "energy.energy_source" in app_js
+
+
 def test_steuerbefehl_hat_timeout():
     """Review 14.12.2026: sendControl hatte keinen Timeout - ein haengender
     /control-Aufruf blieb fuer den Nutzer stumm (kein Feedback, keine

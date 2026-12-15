@@ -359,3 +359,85 @@ async def test_sensorzeile_n_a_statt_null(monkeypatch, caplog, tmp_path):
     assert "Unten=n/a" in sen, sen
     assert "0.0°C" not in sen, sen
     assert "Mittig=43.0°C" in sen, sen
+
+
+@pytest.mark.asyncio
+async def test_statuszeile_zeigt_pv_fenster_ende(monkeypatch, caplog, tmp_path):
+    """Nutzerwunsch 15.12.2026: Innerhalb des Fensters zeigt die Statuszeile,
+    bis wann PV als Quelle zaehlt (Ende der letzten Prognose-Stunde)."""
+    state = _state_fuer_energiezeile(quelle="PV")
+    state.control.pv_fenster_stunde = 14.0
+    state.control.pv_fenster_aktiv = True
+    state.control.pv_fenster_ausserhalb = False
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "PV-Fenster bis 15:00" in zeile, zeile
+    assert "kein PV-Fenster" not in zeile, zeile
+
+    # Ausserhalb bleibt der bisherige Hinweis - und kein "bis".
+    state.control.pv_fenster_ausserhalb = True
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "kein PV-Fenster" in zeile, zeile
+    assert "PV-Fenster bis" not in zeile, zeile
+
+    # Master-Schalter aus -> gar kein Fenster-Hinweis.
+    state.control.pv_fenster_ausserhalb = False
+    state.control.pv_fenster_aktiv = False
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "PV-Fenster" not in zeile, zeile
+
+
+@pytest.mark.asyncio
+async def test_statuszeile_modus_nur_bei_abweichung(monkeypatch, caplog, tmp_path):
+    """Review 15.12.2026: 'Modus' war doppelt, wenn er der aktiven Regel
+    entsprach (Regel: Einspeisung | Modus: Einspeisung)."""
+    state = _state_fuer_energiezeile()
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "Regel: Einspeisung" in zeile, zeile
+    assert "Modus:" not in zeile, zeile
+
+    state.control.previous_modus = "Abweichung"
+    zeile, _ = await _hole_status_und_sensorzeilen(state, monkeypatch, caplog,
+                                                   tmp_path)
+    assert "Modus: Abweichung" in zeile, zeile
+
+
+@pytest.mark.asyncio
+async def test_lcd_zeigt_strich_fuer_fehlende_werte(monkeypatch, caplog, tmp_path):
+    """Review 15.12.2026: Fehlende Messwerte erschienen auf dem LCD als
+    '0.0' und sahen wie eine echte Messung bei 0 Grad aus."""
+    import main
+
+    zeilen = []
+
+    def merke(*args, **kwargs):
+        zeilen.append(args)
+        return True
+
+    state = _state_fuer_energiezeile(batpower=0.0)
+    state.sensors = SimpleNamespace(t_oben=None, t_mittig=43.0, t_unten=None,
+                                    t_verd=None)
+    state.solar.feedinpower = None
+    state.solar.soc = None
+    caplog.clear()
+    monkeypatch.setattr(main, "check_log_throttle", lambda *a, **k: True)
+    monkeypatch.setattr(main, "hardware_manager", SimpleNamespace(write_lcd=merke))
+    monkeypatch.setattr(main, "HEIZUNGSDATEN_CSV", str(tmp_path / "heiz.csv"))
+    monkeypatch.setattr(main, "build_heizungsdaten_zeile", lambda s: ["1", "2"])
+    monkeypatch.setattr(main, "write_last_state_snapshot", lambda s: None)
+    monkeypatch.setattr(main, "_lcd_fehler_zaehler", 0)
+    monkeypatch.setattr(main, "_lcd_pause_bis_mono", None)
+    monkeypatch.setattr(main, "_lcd_letzter_write_mono", None)
+    monkeypatch.setattr(main, "LCD_MIN_WRITE_SEC", 0.0)
+    with caplog.at_level(logging.INFO):
+        await main.log_system_state(state)
+    assert zeilen, "kein LCD-Write erfolgt"
+    lcd = "\n".join(str(z) for z in zeilen[0])
+    assert "E:-- U:--" in lcd, lcd
+    assert "M:43.0 V:--" in lcd, lcd
+    assert "PV:--W" in lcd, lcd
+    assert "--% " in lcd, lcd
+    assert "0.0" not in lcd, lcd

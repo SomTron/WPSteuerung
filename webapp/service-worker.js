@@ -51,7 +51,9 @@
 // v41 (14.12.2026): Aufraeumen (1.10.63): ein Renderpfad fuer die
 // Regelkarten (regelnHtmlBauen), Achsenspreizung mit Einschaltpunkt -
 // Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v41';
+// v42 (15.12.2026): Batterie-Richtung + Energiequelle im Energie-Card
+// (1.10.64) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v42';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.
