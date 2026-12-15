@@ -263,6 +263,57 @@ def test_fremder_lauf_wird_nicht_auf_batteriegrenze_abgewuergt():
     assert "42.0C" in e3.grund, e3.grund
 
 
+def test_szenario_adaptivepv_zyklus_uebernahme_durch_pv_ueberschuss():
+    """Der eigentliche Ablauf vom 15.12.2026 als Szenario (Log-Zahlen).
+
+    Der Fehler lag im Zusammenspiel zweier Regeln und war mit Einzel-Tests
+    nicht sichtbar: AdaptivePV startet (Einspeisung 820 W), dann absorbiert
+    die Batterie den PV-Strom (Einspeisung 0 W, Batterie +3889 W) -> AdaptivePV
+    meldet nicht mehr EIN (misst Einspeisung). PV_Ueberschuss uebernimmt den
+    laufenden Zyklus und muss dessen Ziel 48 C behalten (nicht 42 C)."""
+    from json_config import AdaptivePVConfig
+    from regel_adaptive_pv import evaluate_adaptive_pv
+
+    adapt_cfg = AdaptivePVConfig()
+    temps_start = {"unten": 36.9, "mittig": 43.4, "oben": 43.8}
+
+    # 13:22 - Start: Einspeisung 820 W >= Schwelle 300 W -> AdaptivePV EIN.
+    start = evaluate_adaptive_pv(
+        adapt_cfg, temps_start, 820.0, 1464.0, False, 13, 19, 8,
+        pv_acpower=4767.0, battery_power=0.0, soc=92.0,
+    )
+    assert start.einschalten is True, start.grund
+    assert "AdaptivePV: PV 820W >= 300W" in start.grund, start.grund
+
+    # 13:26 - Batterie zieht den PV-Strom: Einspeisung 0 W, Batterie +3889 W.
+    temps_lauf = {"unten": 38.4, "mittig": 43.4, "oben": 43.8}
+    adapt_aus = evaluate_adaptive_pv(
+        adapt_cfg, temps_lauf, 0.0, 1464.0, True, 13, 19, 8,
+        pv_acpower=4767.0, battery_power=3889.0, soc=92.0,
+    )
+    assert adapt_aus.einschalten is not True, adapt_aus.grund
+
+    # PV_Ueberschuss uebernimmt den fremden laufenden Zyklus (Startregel
+    # AdaptivePV) - dabei gilt die normale Grenze 48 C, nicht die
+    # Batterie-Grenze 42 C.
+    ueb = _eval(feedin=0.0, battery=3889.0, kompressor=True,
+                start_regel="AdaptivePV", temps=temps_lauf)
+    assert ueb.einschalten is True, ueb.grund
+    assert "bis 48.0C" in ueb.grund, ueb.grund
+
+    # 13:35 - unten 42.0 C: KEIN AUS (das war der Befund: AUS bei 42.0C).
+    ueb_42 = _eval(feedin=216.0, battery=3038.0, kompressor=True,
+                   start_regel="AdaptivePV",
+                   temps={"unten": 42.0, "mittig": 43.5, "oben": 43.9})
+    assert ueb_42.einschalten is True, ueb_42.grund
+
+    # Erst bei 48 C endet der Lauf regulaer.
+    ueb_48 = _eval(feedin=216.0, battery=3038.0, kompressor=True,
+                   start_regel="AdaptivePV",
+                   temps={"unten": 48.0, "mittig": 48.5, "oben": 48.9})
+    assert ueb_48.einschalten is False, ueb_48.grund
+
+
 def test_einspeisung_hat_vorrang_und_heizt_bis_48():
     """Echter Einspeise-Ueberschuss -> volles Ziel 48 C, nicht 42 C."""
     e = _eval(feedin=900.0, battery=800.0,
