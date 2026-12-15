@@ -41,18 +41,19 @@ def test_zielzeit_vor_nachtsperre_ist_gesund():
 
 
 def test_zielzeit_hinter_nachtsperre_wird_abgekappt():
-    """target=20 Uhr, Sperre ab 19: Vorheizen wird um 19 Uhr abgeschnitten."""
+    """target=20 Uhr, Sperre ab 19: Zielzeit wird auf Sperrenbeginn 19:00 gelegt."""
     tot, letzte, hinweis = calcstart_nachtsperre_konflikt(20.0, 19, 8)
     assert tot is False
     assert letzte == 18
-    assert "abgeschnitten" in hinweis
+    assert "Sperrenbeginn 19:00" in hinweis, hinweis
+    assert "gelegt" in hinweis, hinweis
 
 
 def test_mittagssperre_kappt_vormittags_heizen_ab():
-    """Nicht-ueber-Mitternacht-Sperre (8-14): target=10 -> ab 8 Uhr kaputt."""
+    """Nicht-ueber-Mitternacht-Sperre (8-14): target=10 -> Sperrenbeginn 8:00."""
     tot, _, hinweis = calcstart_nachtsperre_konflikt(10.0, 8, 14)
     assert tot is False
-    assert "abgeschnitten" in hinweis
+    assert "Sperrenbeginn 8:00" in hinweis, hinweis
 
 
 def test_leere_sperre_macht_nie_tot():
@@ -145,29 +146,32 @@ async def test_pcl_keine_warnung_bei_gesunder_config(caplog):
 
 @pytest.mark.asyncio
 async def test_pcl_gelernte_zielzeit_loest_neue_warnung_aus(caplog):
-    """Lern-Engine schiebt Ziel in die Sperre -> Warnung; Drift -> keine Wiederholung.
+    """Lern-Engine schiebt Ziel in die Sperre -> INFO 'Zielzeit auf
+    Sperrenbeginn gelegt' einmal je Lage; EWMA-Drift -> keine Wiederholung.
 
     Befund 11.12.2026: Die Signatur enthielt die ROHE EWMA-Zielzeit.
     Sie driftete staendig (19,08 -> 21,53 Uhr), also warnte der Guard
     bei jeder Drift neu (19 Meldungen in 5 Tagen). Jetzt zaehlt die
     gekappte (wirksame) Zielzeit - 21,0 und 22,5 Uhr sind dieselbe
-    Lage (Sperrenbeginn 19) und loesen keine neue Warnung aus.
+    Lage (Sperrenbeginn 19) und loesen keine neue Meldung aus.
+    Seit 15.12.2026 ist das Legen der Zielzeit auf den Sperrenbeginn
+    gewolltes Verhalten -> INFO statt WARNING.
     """
     state = baue_pcl_state()
     FakeLearningEngine.ziel = 21.0  # hinter Nachtsperren-Beginn (19)
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await determine_mode_and_setpoints(state, 40.0, 42.0, learning_engine=FakeLearningEngine())
-        erste = sum(1 for r in caplog.records if "CalcStart" in r.message)
+        erste = sum(1 for r in caplog.records if "Sperrenbeginn" in r.message)
         assert erste >= 1
 
         await determine_mode_and_setpoints(state, 40.0, 42.0, learning_engine=FakeLearningEngine())
-        zweite = sum(1 for r in caplog.records if "CalcStart" in r.message)
-        assert zweite == erste  # gleiche Signatur -> gedrosselt
+        zweite = sum(1 for r in caplog.records if "Sperrenbeginn" in r.message)
+        assert zweite == erste  # gleiche Signatur -> einmal
 
         FakeLearningEngine.ziel = 22.5  # EWMA-Drift, aber gleiche gekappte Lage
         await determine_mode_and_setpoints(state, 40.0, 42.0, learning_engine=FakeLearningEngine())
-        dritte = sum(1 for r in caplog.records if "CalcStart" in r.message)
+        dritte = sum(1 for r in caplog.records if "Sperrenbeginn" in r.message)
         assert dritte == zweite  # stabile Signatur -> keine Wiederholung
 
 
@@ -225,7 +229,7 @@ def test_calcstart_rechnet_abends_gegen_19_statt_21_uhr():
     # Sperre (19:00) gekappt; die Zapfzeit bleibt im Dict sichtbar.
     assert res.regel_dict["target_hour"] == 19.0
     assert res.regel_dict["learned_zapf_hour"] == 21.25
-    assert "gekappt" in res.grund
+    assert "Nachtsperren-Beginn 19:00" in res.grund, res.grund
 
 
 # ── Review 15.12.2026: Format der Zielzeit + Vorlauf im Guard ────────────
@@ -248,34 +252,35 @@ def test_nachtsperre_hinweis_formatiert_stunden_als_uhrzeit():
 async def test_pcl_guard_prueft_wirksame_zielzeit_mit_vorlauf(caplog):
     """Review 15.12.2026: Der Guard verglich die gelernte ZAPFZEIT mit der
     Nachtsperre, obwohl die Regel mit Zapfzeit minus Vorlauf (1 h) plant.
-    Zapfzeit 20:00 -> wirksame Zielzeit 19:00 = Sperrenbeginn: kein Hinweis."""
+    Zapfzeit 20:00 -> wirksame Zielzeit 19:00 = Sperrenbeginn: keine Meldung."""
     state = baue_pcl_state()
     FakeLearningEngine.ziel = 20.0
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await determine_mode_and_setpoints(
             state, 40.0, 42.0, learning_engine=FakeLearningEngine())
 
-    assert not any("CalcStart-Hinweis" in r.message for r in caplog.records), (
+    assert not any("Sperrenbeginn" in r.message for r in caplog.records), (
         [r.message for r in caplog.records if "CalcStart" in r.message])
 
 
 @pytest.mark.asyncio
-async def test_pcl_hinweis_nennt_wirksame_zielzeit_und_gelernte_zapfzeit(caplog):
-    """Die Warnung zeigt die wirksame Zielzeit (Zapfzeit - Vorlauf) und nennt
-    die Herkunft - damit ist bei 'abends' erkennbar, woher die Zeit kommt."""
+async def test_pcl_info_nennt_wirksame_zielzeit_und_gelernte_zapfzeit(caplog):
+    """Die Meldung zeigt die wirksame Zielzeit (Zapfzeit - Vorlauf) und nennt
+    die Herkunft - damit ist bei 'abends' erkennbar, woher die Zeit kommt.
+    Seit 15.12.2026 INFO: die Zielzeit wird auf den Sperrenbeginn gelegt."""
     state = baue_pcl_state()
     FakeLearningEngine.ziel = 20.64  # Zapfzeit 20:38
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await determine_mode_and_setpoints(
             state, 40.0, 42.0, learning_engine=FakeLearningEngine())
 
-    treffer = [r.message for r in caplog.records
-               if "CalcStart-Hinweis" in r.message]
-    assert treffer, "keine Warnung"
-    msg = treffer[0]
-    assert "19:00" in msg, msg                # Sperrenbeginn (Abschnitt)
+    treffer = [r for r in caplog.records if "Sperrenbeginn" in r.message]
+    assert treffer, "keine Meldung"
+    assert treffer[0].levelno == logging.INFO, treffer[0].levelname
+    msg = treffer[0].message
+    assert "19:00" in msg, msg                # Sperrenbeginn
     assert "19:38" in msg, msg                # wirksame Zielzeit 20:38 - 1h
     assert "20.64" not in msg, msg            # keine Dezimalstunden mehr
     assert "gelernte Zapfzeit 20:38" in msg, msg

@@ -551,7 +551,7 @@ def evaluate_calculated_start(
     ):
         kappungs_hinweis = (
             f" [Zielzeit {_uhr_text(_ziel_uhr_ungekappt)} auf "
-            f"{nachtsperre_start}:00 (Nachtsperren-Beginn) gekappt]"
+            f"Nachtsperren-Beginn {nachtsperre_start}:00 gelegt]"
         )
 
     soll_effektiv_c = float(calc_cfg.solltemperatur_c) + max(

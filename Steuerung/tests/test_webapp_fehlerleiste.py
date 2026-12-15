@@ -175,7 +175,12 @@ def test_webapp_zeigt_berechnete_startzeit_und_gemeinsame_etappen():
     assert "gelernten Mittagstiefs" not in html, (
         "alte Bezeichnung 'Mittagstief' in der Legende"
     )
-    assert "const zielHinweis = zielGelernt ? ' (gelernt)' : '';" in html, (
+    # Seit 15.12.2026 zweistufig: auf den Nachtsperren-Beginn gelegte
+    # Zielzeit "(Nachtsperre)", sonst gelernte "(gelernt)".
+    assert "const zielHinweis = zielGekappt ? ' (Nachtsperre)'" in html, (
+        "die Zielzeit-Kennzeichnung fehlt"
+    )
+    assert "' (gelernt)'" in html, (
         "die gelernte Zielzeit ist nicht gekennzeichnet"
     )
     assert "etappenHtml += '<div class=\"rule-etappen-sammel\"" not in html, (

@@ -1012,6 +1012,17 @@ def test_webapp_zeigt_einschaltplan_nur_fuer_naechsten_calcstart():
     assert ".u-einschaltplan" in css
 
 
+def test_webapp_kennzeichnet_auf_nachtsperre_gelegte_zielzeit():
+    """Nutzerentscheid 15.12.2026: Liegt die gelernte Zapfzeit (minus
+    Vorlauf) hinter der Nachtsperre, ist die Zielzeit auf den Sperrenbeginn
+    gelegt. Die WebApp kennzeichnet das als "(Nachtsperre)" statt faelschlich
+    als "(gelernt)"."""
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert "const zielGekappt = calc && Number.isFinite(_zielRoh)" in app_js
+    assert "? ' (Nachtsperre)'" in app_js
+    assert "' (gelernt)'" in app_js
+
+
 def test_webapp_zeigt_batterie_richtung_und_energiequelle():
     """Nutzerwunsch 15.12.2026: Batterie-Leistung mit Richtung
     ("laedt 312 W" / "entlaedt 450 W") statt nur des Vorzeichen-Rohwerts;

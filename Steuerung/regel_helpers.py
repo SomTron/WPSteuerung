@@ -206,13 +206,17 @@ def calcstart_nachtsperre_konflikt(
         letzte_stunde + 1, nachtsperre_start, nachtsperre_ende
     )
     if folge_stunde_gesperrt and (letzte_stunde + 1) < ziel_uhr:
+        # Nutzerentscheid 15.12.2026: Liegt die Zielzeit hinter dem
+        # Nachtsperren-Beginn, wird die wirksame Zielzeit auf den
+        # Sperrenbeginn GELEGT - die Regel plant dann gegen diese Zeit.
+        # Der Hinweis meldet genau das (kein "nicht erreicht"-Alarm mehr).
         return (
             False,
             letzte_stunde,
             (
-                f"CalcStart-Vorheizen wird um {letzte_stunde + 1}:00 Uhr von der "
-                f"Nachtsperre abgeschnitten (Zielzeit {_uhr_text(ziel_uhr)} wird "
-                f"nicht voll erreicht)"
+                f"CalcStart-Zielzeit {_uhr_text(ziel_uhr)} liegt hinter der "
+                f"Nachtsperre -> Zielzeit wird auf Sperrenbeginn "
+                f"{letzte_stunde + 1}:00 Uhr gelegt"
             ),
         )
 

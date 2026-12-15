@@ -386,7 +386,10 @@ def _pruefe_calcstart_nachtsperre(state, gelernte_zielzeit):
             if calc_tot:
                 logging.error(f"CalcStart-Konflikt: {calc_hinweis}{_quelle_txt}")
             else:
-                logging.warning(f"CalcStart-Hinweis: {calc_hinweis}{_quelle_txt}")
+                # Kein Alarm: Die Zielzeit auf den Nachtsperren-Beginn zu legen
+                # ist das gewollte Verhalten (Nutzerentscheid 15.12.2026) -
+                # einmal pro Prozess als INFO dokumentieren.
+                logging.info(f"CalcStart: {calc_hinweis}{_quelle_txt}")
     except (TypeError, ValueError):
         pass  # ungueltige Lernwerte: Regel-Engine faengt das selbst ab
 

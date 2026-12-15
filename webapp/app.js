@@ -179,7 +179,9 @@
         // CalcStart-Karte - nur beim naechsten anstehenden CalcStart
         // (vormittags Mittag, nachmittags Abend), berechnet aus dem
         // Etappen-Start (Ziel minus Heizzeit/Aufschlaege).
-        const APP_VERSION = '1.10.65';
+        // 1.10.66 (15.12.2026): Auf den Nachtsperren-Beginn gelegte Zielzeit
+        // wird als "(Nachtsperre)" statt "(gelernt)" gekennzeichnet.
+        const APP_VERSION = '1.10.66';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -402,7 +404,20 @@
                     // GELERNTE Zapfzeit (z. B. Abend 18:53 statt 17:00).
                     const zielGelernt = calc && r.ziel_uhr != null
                         && Math.abs(Number(calc.target_hour) - Number(r.ziel_uhr)) > 0.01;
-                    const zielHinweis = zielGelernt ? ' (gelernt)' : '';
+                    // Liegt die gelernte Zapfzeit (minus Vorlauf) hinter der
+                    // Nachtsperre, ist die Zielzeit auf den Sperrenbeginn
+                    // GELEGT (z. B. 19:00). Das als "(Nachtsperre)" ausweisen
+                    // statt faelschlich als "(gelernt)" (Nutzerentscheid
+                    // 15.12.2026).
+                    const _zapf = Number(calc && calc.learned_zapf_hour);
+                    const _vorlauf = Number(calc && calc.ziel_vorlauf_h);
+                    const _zielRoh = Number.isFinite(_zapf)
+                        ? Math.max(0, _zapf - (Number.isFinite(_vorlauf) ? _vorlauf : 0))
+                        : NaN;
+                    const zielGekappt = calc && Number.isFinite(_zielRoh)
+                        && Number(calc.target_hour) < _zielRoh - 0.01;
+                    const zielHinweis = zielGekappt ? ' (Nachtsperre)'
+                        : (zielGelernt ? ' (gelernt)' : '');
                     const etappen = calc && Array.isArray(calc.etappen) ? calc.etappen : [];
                     // "Einschalten geplant um HH:MM" (Nutzerwunsch 15.12.2026):
                     // NUR beim naechsten anstehenden CalcStart (vormittags
