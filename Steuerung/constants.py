@@ -207,6 +207,9 @@ RELAY_OFF_STATE: int = 0
 # der ersten Statuszeile - ein haengender Display-Write ist im synchronen
 # Pfad die einzige Stelle, die genau dieses Bild ohne Neustart erzeugt.
 LCD_WRITE_TIMEOUT_SEC: float = 2.0
+# Full-Refresh nach Reinit/Start geschrieben bis zu 80 Zeichen. Diese seltene
+# Operation bekommt eine eigene Deadline; inkrementelle Updates bleiben bei 2 s.
+LCD_FULL_REFRESH_TIMEOUT_SEC: float = 5.0
 LCD_PAUSE_NACH_FEHLERN_SEC: int = 300
 LCD_FEHLER_BIS_PAUSE: int = 3
 # Sporadische I2C-Haenger (Befund 13.12.2026, 15:16/15:23) fallen einzeln

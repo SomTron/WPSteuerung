@@ -121,6 +121,7 @@ from constants import (
     RAM_KRITISCH_VERFUEGBAR_KB,  # noqa: F401  (von main_diagnose ueber main. genutzt)
     AUSWERTUNG_CACHE_REFRESH_SEC,
     LCD_WRITE_TIMEOUT_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
+    LCD_FULL_REFRESH_TIMEOUT_SEC,  # noqa: F401
     LCD_PAUSE_NACH_FEHLERN_SEC,  # noqa: F401
     LCD_FEHLER_BIS_PAUSE,  # noqa: F401
     LCD_FEHLER_FENSTER_SEC,  # noqa: F401  (per monkeypatch in Tests steuerbar)
@@ -1999,6 +2000,9 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
             and jetzt_mono - _lcd_letzter_write_mono < LCD_MIN_WRITE_SEC
             and not _lcd_pause_reset_noetig):
         return
+    timeout = LCD_WRITE_TIMEOUT_SEC
+    if getattr(manager, "_lcd_vollrefresh_noetig", False):
+        timeout = LCD_FULL_REFRESH_TIMEOUT_SEC
     _lcd_schreib_lock.acquire()
     ausgang: dict[str, object] = {}
 
@@ -2025,7 +2029,7 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
     try:
         await asyncio.wait_for(
             asyncio.to_thread(thread.join),
-            timeout=LCD_WRITE_TIMEOUT_SEC,
+            timeout=timeout,
         )
     except asyncio.TimeoutError:
         if _lcd_warnung_darf(state, "timeout"):
@@ -2046,7 +2050,7 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
             logging.warning(
                 "LCD-Write nach %.1fs nicht fertig (I2C haengt?)%s - "
                 "Anzeige uebersprungen, CSV/Regelung laufen weiter",
-                LCD_WRITE_TIMEOUT_SEC, _detail,
+                timeout, _detail,
             )
         _lcd_fehler_vermerken(state)
         return

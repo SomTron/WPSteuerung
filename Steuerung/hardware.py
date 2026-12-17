@@ -30,6 +30,8 @@ class HardwareManager(HardwareInterface):
         # bei Reinit geleert (dann Full-Refresh).
         self._lcd_cache: list[str] = []
         self._lcd_cache_zeit: float = 0.0
+        # True, wenn der naechste Schreibvorgang ein Full-Refresh ist.
+        self._lcd_vollrefresh_noetig: bool = True
         # Diagnose (Review 15.12.2026): letzter Schreibschritt und letzter
         # Fehlertext - landet bei einem Timeout in der Warnung der
         # Hauptschleife, damit "I2C haengt?" nicht mehr geraten werden muss.
@@ -167,6 +169,7 @@ class HardwareManager(HardwareInterface):
             return False
         zeilen = [line1.ljust(20)[:20], line2.ljust(20)[:20],
                   line3.ljust(20)[:20], line4.ljust(20)[:20]]
+        self._lcd_vollrefresh_noetig = not self._lcd_cache
         try:
             for idx, text in enumerate(zeilen):
                 alt = self._lcd_cache[idx] if idx < len(self._lcd_cache) else None
@@ -179,12 +182,14 @@ class HardwareManager(HardwareInterface):
                 self.lcd.write_string(text[von:bis])
             self._lcd_cache = zeilen
             self._lcd_cache_zeit = time.monotonic()
+            self._lcd_vollrefresh_noetig = False
             self._lcd_fortschritt = ""
             self._lcd_letzter_fehler = ""
             return True
         except Exception as e:
             # KEIN Retry in derselben Deadline (s. Docstring).
             self._lcd_cache = []
+            self._lcd_vollrefresh_noetig = True
             self._lcd_reinit_noetig = True
             self._lcd_fortschritt = ""
             self._lcd_letzter_fehler = f"{type(e).__name__}: {e}"

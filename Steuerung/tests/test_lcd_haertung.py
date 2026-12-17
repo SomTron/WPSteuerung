@@ -178,6 +178,27 @@ async def test_lcd_timeout_warnung_wird_gedrosselt(monkeypatch, tmp_path, caplog
 
 
 @pytest.mark.asyncio
+async def test_vollrefresh_nutzt_laengere_deadline(monkeypatch, caplog):
+    """Ein langsamer, aber erfolgreicher Full-Refresh loest kein Timeout aus."""
+    import logging as _logging
+
+    def slow_write(*_args):
+        time.sleep(0.1)
+        return True
+
+    manager = SimpleNamespace(
+        write_lcd=slow_write,
+        _lcd_vollrefresh_noetig=True,
+    )
+    monkeypatch.setattr(main, "hardware_manager", manager)
+    monkeypatch.setattr(main, "LCD_WRITE_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(main, "LCD_FULL_REFRESH_TIMEOUT_SEC", 0.2)
+    with caplog.at_level(_logging.WARNING):
+        await main._schreibe_lcd_sicher(_state(), ["a", "b", "c", "d"])
+    assert not [r for r in caplog.records if "LCD-Write nach" in r.getMessage()]
+
+
+@pytest.mark.asyncio
 async def test_lcd_bus_erholung_nach_pause(monkeypatch, tmp_path):
     """Nach einer Pause wird das LCD neu initialisiert, bevor wieder
     geschrieben wird. KEIN GPIO-Bus-Bit-Banging mehr (Review 15.12.2026:

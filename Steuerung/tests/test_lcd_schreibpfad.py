@@ -102,6 +102,19 @@ def test_reinit_fehlschlag_liefert_false(monkeypatch):
     assert hw.write_lcd("a", "b", "c", "d") is False
 
 
+def test_vollrefresh_flag_wird_bei_erfolg_und_fehler_gesetzt():
+    lcd = _FakeLcd()
+    hw = _hw(lcd)
+    assert hw._lcd_vollrefresh_noetig is True
+    assert hw.write_lcd("a", "b", "c", "d") is True
+    assert hw._lcd_vollrefresh_noetig is False
+
+    fehler_lcd = _FakeLcd(fehler_ab=1)
+    fehler_hw = _hw(fehler_lcd)
+    assert fehler_hw.write_lcd("a", "b", "c", "d") is False
+    assert fehler_hw._lcd_vollrefresh_noetig is True
+
+
 def test_ohne_lcd_hardware_ist_write_lcd_harmlos(monkeypatch):
     """Entwicklungs-/Mock-Fall (kein RPLCD installiert): stilles True."""
     monkeypatch.setattr(hardware, "CharLCD", None)
