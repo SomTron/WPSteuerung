@@ -85,6 +85,13 @@ class DashboardViewModel(
             repository.getStatus().fold(
                 onSuccess = { status ->
                     _uiState.value = DashboardUiState.Success(status)
+                    // Befund 17.12.2026: _isBademodus startete immer mit false und
+                    // wurde nie vom Serverstand uebernommen. Ein aktivierter
+                    // Bademodus liess sich dann nur ueber einen doppelten Tipp
+                    // (erst "an" senden, dann "aus") beenden. Der Schalter im
+                    // Screen zeigt status.mode.bathActive - der Befehl muss
+                    // denselben Stand als Basis nehmen.
+                    _isBademodus.value = status.mode.bathActive
                     _isRefreshing.value = false
                 },
                 onFailure = { error ->
@@ -212,6 +219,10 @@ class DashboardViewModel(
         return ergebnis.fold(
             onSuccess = { status ->
                 _uiState.value = DashboardUiState.Success(status)
+                // Bademodus-Zustand aus dem Serverstand spiegeln (Befund
+                // 17.12.2026) - sonst toggelt ein Tipp gegen einen veralteten
+                // internen Stand und deaktiviert nicht.
+                _isBademodus.value = status.mode.bathActive
                 null
             },
             onFailure = { error ->

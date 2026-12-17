@@ -62,7 +62,9 @@
 // v46 (17.12.2026): CSP-Verstoss-Meldung mit Quelle (sourceFile:Zeile:Spalte,
 // Sample) - sonst steht im Log weiter nur "style-src-elem blockiert inline"
 // ohne Hinweis, wer das <style>-Element einfuegt (1.10.68) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v46';
+// v47 (17.12.2026): Modus-Schalter aktualisieren data-active/aria-checked
+// (Bademodus liess sich nicht mehr deaktivieren, 1.10.69) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v47';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

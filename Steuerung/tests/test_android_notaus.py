@@ -150,6 +150,20 @@ def test_bademodus_fehlerpfad_ist_bedient():
     )
 
 
+def test_bademodus_zustand_wird_vom_server_gespiegelt():
+    """Befund 17.12.2026: `_isBademodus` startete immer mit false.
+
+    Der Screen zeigt `status.mode.bathActive`, `toggleBademodus()` rechnete
+    aber gegen `_isBademodus.value`. War der Bademodus auf dem Server aktiv,
+    sendete der erste Tipp erneut `active=true`; erst ein zweiter Tipp
+    deaktivierte. Beide Statuspfade (loadStatus und Hintergrund-Poll) muessen
+    den Zustand deshalb aus der Antwort uebernehmen.
+    """
+    viewmodel = _viewmodel()
+    assert viewmodel.count('_isBademodus.value = status.mode.bathActive') >= 2, (
+        "Bademodus-Zustand wird nicht in beiden Statuspfaden gespiegelt")
+
+
 def test_auto_refresh_meldet_fehler_ins_log():
     """Im 5-s-Takt ist ein stiller Fehler unsichtbar.
 

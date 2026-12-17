@@ -849,6 +849,30 @@ def test_csp_meldung_nennt_quelle_und_zeile():
     assert "ev.effectiveDirective" in block
 
 
+def test_modus_schalter_aktualisieren_data_active():
+    """Befund 17.12.2026: Bademodus liess sich in der WebApp nicht mehr
+    deaktivieren.
+
+    Der Klick-/Tastatur-Handler liest den Zustand aus `data-active` am
+    `.toggle-switch`. Das Attribut wurde nur beim Erst-Render (renderApp)
+    gesetzt; updateValues() setzte bei den 5-s-Updates nur die CSS-Klasse des
+    inneren Switch. Nach dem Aktivieren blieb `data-active="false"` stehen -
+    jeder weitere Klick sendete deshalb erneut `active=true`.
+    """
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    assert "function setzeSchalterZustand(" in app_js
+    assert "el.setAttribute('data-active', wert)" in app_js
+    assert "el.setAttribute('aria-checked', wert)" in app_js
+    # updateValues() spiegelt den Serverstand auf beide Modus-Schalter.
+    assert "setzeSchalterZustand('bademodus', !!mode.bath_active)" in app_js
+    assert "setzeSchalterZustand('urlaubsmodus', !!mode.holiday_active)" in app_js
+    # toggleMode sendet den umgekehrten Zustand und pflegt den Schalter nach.
+    block = app_js[app_js.index("async function toggleMode"):][:500]
+    assert "const neu = !currentState" in block
+    assert "setzeSchalterZustand(modeName, neu)" in block
+    assert "sendControl('set_mode', { mode: modeName, active: neu })" in block
+
+
 def test_webapp_hat_keine_inline_style_elemente():
     """Die WebApp selbst darf keine Inline-Styles erzeugen (strikte CSP ohne
     'unsafe-inline'). Geprueft wird die gesamte Huelle:

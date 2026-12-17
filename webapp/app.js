@@ -204,11 +204,11 @@
         // unerreichbarem Ziel den Hinweis "Kein Einschalten geplant - Ziel
         // HH:MM bereits erreicht/nicht erreichbar" und die Etappen-Zeile
         // "kein Heizbedarf, Ziel HH:MM" statt einer sinnlosen Startzeit.
-        // 1.10.68 (17.12.2026): CSP-Verstoss-Meldung nennt Quelle
-        // (sourceFile:Zeile:Spalte) und Sample - ein von aussen injiziertes
-        // <style>-Element (Erweiterung/Uebersetzer) ist damit von eigenem
-        // Code unterscheidbar (Befund "style-src-elem blockiert inline").
-        const APP_VERSION = '1.10.68';
+        // 1.10.69 (17.12.2026): Modus-Schalter (Bademodus/Urlaubsmodus)
+        // fuehren data-active/aria-checked bei jedem Statusabruf nach; vorher
+        // blieb data-active nach dem Aktivieren auf "false" und der Bademodus
+        // liess sich in der WebApp nicht mehr deaktivieren.
+        const APP_VERSION = '1.10.69';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -1629,6 +1629,7 @@
                         : 'Befehl angenommen.');
                 }
                 await fetchStatus();
+                return true;
             } catch (error) {
                 const fehlerText = error.name === 'AbortError'
                     ? 'Zeitüberschreitung - Befehl nicht bestätigt'
@@ -1645,6 +1646,7 @@
                     errorMsg.textContent = fehlerText;
                     errorPanel.hidden = false;
                 }
+                return false;
             } finally {
                 clearTimeout(timeoutId);
             }
@@ -2531,6 +2533,11 @@
             setText('mode-current', mode.current || 'Normal');
             setClass('switch-bath', 'switch' + (mode.bath_active ? ' active' : ''));
             setClass('switch-holiday', 'switch' + (mode.holiday_active ? ' active' : ''));
+            // Zustaende fuer Klick-/Tastatur-Handler mitfuehren (Befund 17.12.2026:
+            // data-active blieb nach dem Aktivieren auf "false" stehen, der
+            // Bademodus war danach nicht mehr deaktivierbar).
+            setzeSchalterZustand('bademodus', !!mode.bath_active);
+            setzeSchalterZustand('urlaubsmodus', !!mode.holiday_active);
             setClass('switch-solar', 'switch' + (mode.solar_active ? ' active' : ''));
             setClass('switch-night', 'switch' + (mode.nightsperre_active ? ' active' : ''));
             setClass('switch-sommer', 'switch' + (mode.sommer_modus_aktiv ? ' active' : ''));
@@ -3059,8 +3066,33 @@
             })();
         }
 
-                function toggleMode(modeName, currentState) {
-            sendControl('set_mode', { mode: modeName, active: !currentState });
+                // Aktualisiert den Zustand eines Modus-Schalters (Bademodus/Urlaubsmodus)
+        // am DOM. Der Klick-/Tastatur-Handler liest `data-active`, und
+        // updateValues() setzte bisher nur die CSS-Klasse des inneren Switch.
+        // Befund 17.12.2026: Nach dem Aktivieren blieb data-active="false" -
+        // ein erneuter Klick sendete deshalb wieder active=true, der
+        // Bademodus liess sich in der WebApp nicht mehr deaktivieren.
+        function setzeSchalterZustand(modus, aktiv) {
+            const el = document.querySelector(
+                '[data-action="toggle-mode"][data-mode="' + modus + '"]');
+            if (!el) return false;
+            const wert = aktiv ? 'true' : 'false';
+            el.setAttribute('data-active', wert);
+            el.setAttribute('aria-checked', wert);
+            return true;
+        }
+
+        async function toggleMode(modeName, currentState) {
+            const neu = !currentState;
+            // Sofort das Ziel am Schalter hinterlegen: der Statusabruf nach
+            // dem Befehl setzt den echten Stand; ein schneller zweiter Klick
+            // darf nicht denselben Wert noch einmal senden.
+            setzeSchalterZustand(modeName, neu);
+            const ok = await sendControl('set_mode', { mode: modeName, active: neu });
+            if (ok !== true) {
+                // Fehlgeschlagen: Anzeige auf den bekannten Stand zurueck.
+                setzeSchalterZustand(modeName, currentState);
+            }
         }
 
         function toggleRuleDetail(ruleId) {
