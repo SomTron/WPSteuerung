@@ -51,6 +51,9 @@ def _lcd_zustand_zuruecksetzen(monkeypatch):
     monkeypatch.setattr(main, "LCD_WARNUNG_DROSSEL_SEC", 300)
     monkeypatch.setattr(main, "LCD_MIN_WRITE_SEC", 0.0)
     monkeypatch.setattr(main, "LCD_BUS_RESET_SEC", 3600)
+    for task in list(main._lcd_watch_tasks):
+        task.cancel()
+    main._lcd_watch_tasks.clear()
     yield
     # Haengende Test-Threads loesen; Lock freigeben, damit Folge-Tests sauber sind.
     if main._lcd_schreib_lock.locked():
@@ -195,7 +198,33 @@ async def test_vollrefresh_nutzt_laengere_deadline(monkeypatch, caplog):
     monkeypatch.setattr(main, "LCD_FULL_REFRESH_TIMEOUT_SEC", 0.2)
     with caplog.at_level(_logging.WARNING):
         await main._schreibe_lcd_sicher(_state(), ["a", "b", "c", "d"])
+        await asyncio.gather(*list(main._lcd_watch_tasks))
     assert not [r for r in caplog.records if "LCD-Write nach" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_vollrefresh_blockiert_hauptschleife_nicht(monkeypatch):
+    freigabe = threading.Event()
+
+    def slow_write(*_args):
+        freigabe.wait(timeout=2)
+        return True
+
+    manager = SimpleNamespace(
+        write_lcd=slow_write,
+        _lcd_vollrefresh_noetig=True,
+    )
+    monkeypatch.setattr(main, "hardware_manager", manager)
+    monkeypatch.setattr(main, "LCD_FULL_REFRESH_TIMEOUT_SEC", 0.5)
+    try:
+        await asyncio.wait_for(
+            main._schreibe_lcd_sicher(_state(), ["a", "b", "c", "d"]),
+            timeout=0.1,
+        )
+        assert not freigabe.is_set()
+    finally:
+        freigabe.set()
+    await asyncio.gather(*list(main._lcd_watch_tasks))
 
 
 @pytest.mark.asyncio

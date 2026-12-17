@@ -201,7 +201,7 @@ class TestZyklusstartFlag:
         )
         assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
 
-    def test_flag_am_start_bestimmt_laufende_bewertung(self, tmp_path):
+    def test_flagwechsel_waehrend_zyklus_wird_uebersprungen(self, tmp_path):
         eng = _engine(tmp_path)
         start = _WERKTAG
         tup = {"unten": 35.0, "mittig": 37.0, "oben": 40.0}
@@ -213,7 +213,37 @@ class TestZyklusstartFlag:
             start + timedelta(minutes=60), tup, False,
             calcstart_soll_c=42.0, start_korrektur_aktiv=False,
         )
-        assert eng.get_start_korrektur_min(3) > 0.0
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+
+class TestZykluskontextwechsel:
+    def test_moduswechsel_waehrend_zyklus_wird_uebersprungen(self, tmp_path):
+        eng = _engine(tmp_path)
+        start = _WERKTAG
+        tup = {"unten": 35.0, "mittig": 37.0, "oben": 40.0}
+        eng.update(
+            start, tup, True, calcstart_soll_c=42.0,
+            lauf_start_regel="CalcStart-Abend", start_korrektur_aktiv=True,
+        )
+        eng.update(
+            start + timedelta(minutes=60), tup, False,
+            calcstart_soll_c=45.0, start_korrektur_aktiv=False,
+        )
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
+
+    def test_zielwechsel_waehrend_zyklus_wird_uebersprungen(self, tmp_path):
+        eng = _engine(tmp_path)
+        start = _WERKTAG
+        tup = {"unten": 35.0, "mittig": 37.0, "oben": 40.0}
+        eng.update(
+            start, tup, True, calcstart_soll_c=42.0,
+            lauf_start_regel="CalcStart-Abend", start_korrektur_aktiv=True,
+        )
+        eng.update(
+            start + timedelta(minutes=60), tup, False,
+            calcstart_soll_c=45.0, start_korrektur_aktiv=True,
+        )
+        assert eng.get_start_korrektur_min(3) == pytest.approx(0.0)
 
 
 class TestPersistenz:

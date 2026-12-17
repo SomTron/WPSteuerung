@@ -943,7 +943,9 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         if gewinner is not None:
             ziel_c = _extract_ausschaltpunkt(gewinner, effektive_config)
         if ziel_c is None:
-            ziel_c = effektive_config.abweichung.solltemperatur_c
+            # Kein Gewinner: denselben effektiven Zielwert wie bei den
+            # gesetzten Setpoints verwenden (CalcStart-/Modus-Offsets inkl.).
+            _, ziel_c = _setpoints_ohne_gewinner(state, effektive_config)
         if regelfuehler is None or regelfuehler is t_unten:
             rate = gelernte_rate_unten or _rate_fuer_entscheidung(state, regelfuehler)
         else:

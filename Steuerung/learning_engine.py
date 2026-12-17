@@ -875,6 +875,7 @@ class LearningEngine:
         # Start-Korrektur-Flag des aktuellen Zyklus; Sondermodi werden beim
         # Zyklusstart erfasst und nicht erst am Zyklusende neu bewertet.
         self._cycle_start_korrektur_aktiv: Optional[bool] = None
+        self._cycle_start_korrektur_soll_c: Optional[float] = None
         self._last_temps: Optional[Dict[str, Optional[float]]] = None
         self._last_temp_time: Optional[datetime] = None
         # Laufender Zapfungs-Vorgang (max. Abfall/Flanke werden verfolgt,
@@ -3060,6 +3061,7 @@ class LearningEngine:
                 if start_korrektur_aktiv is not None
                 else bool(getattr(self.data.config, "start_korrektur_aktiv", True))
             )
+            self._cycle_start_korrektur_soll_c = calcstart_soll_c
             self._cycle_feedin_ws = 0.0
             self._cycle_soc_sum_ws = 0.0
             self._cycle_secs = 0.0
@@ -3068,6 +3070,7 @@ class LearningEngine:
             self._finalize_cycle(
                 now, temp_dict, calcstart_soll_c=calcstart_soll_c,
                 calcstart_ziel=self._cycle_calcstart_ziel,
+                start_korrektur_aktiv=start_korrektur_aktiv,
             )
 
         # Zapfung erkennen (nur bei ausgeschaltetem Kompressor)
@@ -3366,7 +3369,8 @@ class LearningEngine:
 
     def _finalize_cycle(self, now: datetime, temp_dict: Dict[str, Optional[float]],
                         calcstart_soll_c: Optional[float] = None,
-                        calcstart_ziel: Optional[Dict[str, Any]] = None):
+                        calcstart_ziel: Optional[Dict[str, Any]] = None,
+                        start_korrektur_aktiv: Optional[bool] = None):
         """Wertet einen abgeschlossenen Heizzyklus aus."""
         if self._cycle_start_time is None or self._cycle_start_temps is None:
             return
@@ -3378,6 +3382,7 @@ class LearningEngine:
         if duration_min < 5:
             self._cycle_start_time = None
             self._cycle_start_korrektur_aktiv = None
+            self._cycle_start_korrektur_soll_c = None
             return
 
         # Robustifizierung: Fehlende Sensorwerte NICHT als 0.0 C
@@ -3617,6 +3622,7 @@ class LearningEngine:
         self._vermerke_startkorrektur(
             now, start, temp_dict, calcstart_soll_c=calcstart_soll_c,
             calcstart_ziel=calcstart_ziel,
+            start_korrektur_aktiv=start_korrektur_aktiv,
         )
 
         self._cycle_start_time = None
@@ -3624,6 +3630,7 @@ class LearningEngine:
         self._cycle_start_regel = None
         self._cycle_calcstart_ziel = None
         self._cycle_start_korrektur_aktiv = None
+        self._cycle_start_korrektur_soll_c = None
 
     # ── Start-Korrektur (Ziel-Verfehlung / Zu-frueh) ───────
 
@@ -3661,7 +3668,8 @@ class LearningEngine:
     def _vermerke_startkorrektur(self, now: datetime, start: datetime,
                                  temp_dict: Dict[str, Optional[float]],
                                  calcstart_soll_c: Optional[float] = None,
-                                 calcstart_ziel: Optional[Dict[str, Any]] = None):
+                                 calcstart_ziel: Optional[Dict[str, Any]] = None,
+                                 start_korrektur_aktiv: Optional[bool] = None):
         """EWMA-Start-Korrektur je Tagtyp UND Etappe (Mittag/Abend).
 
         Aus der Temperaturabweichung am Zyklus-Ende wird ueber die gelernte
@@ -3674,9 +3682,22 @@ class LearningEngine:
         Abend 120 l ab 40 C) - siehe unten (Review 14.12.2026).
         """
         cfg = self.data.config
-        # Das Flag wurde beim Zyklusstart erfasst. Sondermodi pausieren damit
-        # die Start-Korrektur, ohne Heizraten- oder übriges Lernen zu stoppen.
+        # Flag und Ziel wurden beim Zyklusstart erfasst. Sondermodi pausieren
+        # die Start-Korrektur. Ein Modus- oder Zielwechsel waehrend des Laufs
+        # macht die Bewertung fuer diesen Zyklus ungueltig.
         if self._cycle_start_korrektur_aktiv is False:
+            return
+        if start_korrektur_aktiv is None:
+            start_korrektur_aktiv = getattr(cfg, "start_korrektur_aktiv", True)
+        if (
+            self._cycle_start_korrektur_aktiv is not None
+            and start_korrektur_aktiv != self._cycle_start_korrektur_aktiv
+        ):
+            return
+        if (
+            self._cycle_start_korrektur_soll_c is not None
+            and calcstart_soll_c != self._cycle_start_korrektur_soll_c
+        ):
             return
         if not getattr(cfg, "start_korrektur_aktiv", True):
             return

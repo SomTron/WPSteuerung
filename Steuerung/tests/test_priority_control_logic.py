@@ -466,6 +466,22 @@ class TestSommerModus:
             assert config.abweichung.solltemperatur_c == 40.0
 
     @pytest.mark.asyncio
+    async def test_heizplan_fallback_nutzt_effektives_calcstart_soll(self, mock_state_sommer):
+        import priority_control_logic as pcl
+
+        mock_state_sommer.sommer_modus_aktiv = True
+        mock_state_sommer.bademodus_aktiv = False
+        mock_state_sommer.solar.energy_source = "Netz"
+        mock_state_sommer.solar.acpower = 0.0
+        mock_state_sommer.solar.feedinpower = 0.0
+
+        with patch("priority_control_logic.bewerte_alle_regeln", return_value=(None, [])), \
+                patch("priority_control_logic._logge_heizplan") as logge:
+            await pcl.determine_mode_and_setpoints(mock_state_sommer, 39.0, 42.0)
+
+        assert logge.call_args.args[5] == 39.0
+
+    @pytest.mark.asyncio
     async def test_forecast_werte_an_der_regelgrenze_normalisiert(self, mock_state_sommer):
         """kWh aus Open-Meteo werden vor allen Regeln in Wh/m² übergeben."""
         import priority_control_logic as pcl

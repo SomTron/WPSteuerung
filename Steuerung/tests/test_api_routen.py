@@ -677,7 +677,10 @@ def _historie_warten(monkeypatch, **kw):
     deadline = time.time() + 5.0
     while time.time() < deadline:
         cache = getattr(api, "_ERROR_CACHE", {})
-        if cache.get("eintraege") is not None:
+        if (
+            cache.get("eintraege") is not None
+            and cache.get("pfad") == api.ERROR_LOG_DATEI
+        ):
             break
         time.sleep(0.02)
     # TTL abgelaufen markieren, damit der naechste Aufruf den frischen

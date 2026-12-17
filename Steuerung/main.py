@@ -1975,6 +1975,66 @@ def _lcd_bus_erholung(state, manager) -> None:
         logging.debug("LCD-Erholung fehlgeschlagen", exc_info=True)
 
 
+_lcd_watch_tasks: set[asyncio.Task] = set()
+
+
+def _lcd_timeout_verarbeiten(state, manager, timeout: float) -> None:
+    if _lcd_warnung_darf(state, "timeout"):
+        _detail = ""
+        try:
+            _teile = [
+                str(getattr(manager, "_lcd_fortschritt", "") or ""),
+                str(getattr(manager, "_lcd_letzter_fehler", "") or ""),
+            ]
+            _teile = [t for t in _teile if t]
+            if _teile:
+                _detail = " (" + "; ".join(_teile) + ")"
+        except Exception:  # Diagnose darf nie werfen
+            _detail = ""
+        logging.warning(
+            "LCD-Write nach %.1fs nicht fertig (I2C haengt?)%s - "
+            "Anzeige uebersprungen, CSV/Regelung laufen weiter",
+            timeout, _detail,
+        )
+    _lcd_fehler_vermerken(state)
+
+
+def _lcd_ergebnis_verarbeiten(state, manager, ausgang: dict[str, object]) -> None:
+    global _lcd_letzter_write_mono
+    if "fehler" in ausgang:
+        if _lcd_warnung_darf(state, "fehler"):
+            logging.error("LCD-Write fehlgeschlagen: %s", ausgang["fehler"])
+        _lcd_fehler_vermerken(state)
+    elif ausgang.get("ergebnis") is False:
+        if _lcd_warnung_darf(state, "fehler"):
+            _fehl = str(getattr(manager, "_lcd_letzter_fehler", "") or "unbekannt")
+            logging.warning(
+                "LCD-Write fehlgeschlagen (%s) - Anzeige uebersprungen, "
+                "naechster Zyklus initialisiert neu", _fehl)
+        _lcd_fehler_vermerken(state)
+    else:
+        _lcd_letzter_write_mono = _state_monotonic(state)
+    # Erfolg loescht das Fehlerfenster NICHT mehr: sonst setzt ein einzelner
+    # erfolgreicher Write die Haenger-Historie zurueck und die Pause greifen
+    # bei sporadischen Haengern nie (Befund 13.12.2026).
+
+
+async def _lcd_watch_thread(state, manager, thread, ausgang, timeout: float) -> None:
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(thread.join), timeout=timeout
+        )
+    except asyncio.TimeoutError:
+        _lcd_timeout_verarbeiten(state, manager, timeout)
+        return
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.debug("LCD-Watcher fehlgeschlagen", exc_info=True)
+        return
+    _lcd_ergebnis_verarbeiten(state, manager, ausgang)
+
+
 async def _schreibe_lcd_sicher(state, zeilen) -> None:
     """LCD-Write entkoppelt ausfuehren; Fehler/Timeout nie weiterreichen.
 
@@ -2000,9 +2060,8 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
             and jetzt_mono - _lcd_letzter_write_mono < LCD_MIN_WRITE_SEC
             and not _lcd_pause_reset_noetig):
         return
-    timeout = LCD_WRITE_TIMEOUT_SEC
-    if getattr(manager, "_lcd_vollrefresh_noetig", False):
-        timeout = LCD_FULL_REFRESH_TIMEOUT_SEC
+    vollrefresh = bool(getattr(manager, "_lcd_vollrefresh_noetig", False))
+    timeout = LCD_FULL_REFRESH_TIMEOUT_SEC if vollrefresh else LCD_WRITE_TIMEOUT_SEC
     _lcd_schreib_lock.acquire()
     ausgang: dict[str, object] = {}
 
@@ -2026,6 +2085,16 @@ async def _schreibe_lcd_sicher(state, zeilen) -> None:
         _lcd_schreib_lock.release()
         _lcd_fehler_vermerken(state)
         return
+    if vollrefresh:
+        # Full-Refresh nicht in der Hauptschleife abwarten. Der Watcher
+        # uebernimmt Timeout, Fehlerzaehlung und Erfolg asynchron.
+        task = asyncio.create_task(
+            _lcd_watch_thread(state, manager, thread, ausgang, timeout)
+        )
+        _lcd_watch_tasks.add(task)
+        task.add_done_callback(_lcd_watch_tasks.discard)
+        return
+
     try:
         await asyncio.wait_for(
             asyncio.to_thread(thread.join),

@@ -320,20 +320,27 @@ def _parse_fehlerzeilen(text: str) -> list:
     return eintraege
 
 
-def _read_error_tail(max_bytes: int = ERROR_TAIL_BYTES) -> list:
+def _read_error_tail(
+    max_bytes: int = ERROR_TAIL_BYTES, pfad: Optional[str] = None
+) -> list:
     """Liest den Tail des Fehlerlogs robust - ueber alle Generationen hinweg."""
+    if pfad is None:
+        pfad = api.ERROR_LOG_DATEI
     try:
-        dateien = generationen(api.ERROR_LOG_DATEI)
+        dateien = generationen(pfad)
     except OSError:
         return []
     if not dateien:
         return []
-    text = tail_bytes_ueber_alle(api.ERROR_LOG_DATEI, max_bytes)
+    text = tail_bytes_ueber_alle(pfad, max_bytes)
     return _parse_fehlerzeilen(text)
 
 
 _ERROR_REFRESH_LAUEFT: bool = False
 _ERROR_REFRESH_LOCK = _threading.Lock()
+_ERROR_REFRESH_GENERATION: int = 0
+_ERROR_REFRESH_CACHE = None
+_ERROR_REFRESH_PFAD = None
 
 
 def _fehler_refresh_starten() -> None:
@@ -341,31 +348,54 @@ def _fehler_refresh_starten() -> None:
 
     Wie der SD-Check (Befund 14.12.2026): Der 512-KB-Tail-Read darf
     den /errors-Request nicht aufhalten - die WebApp bricht sonst ab,
-    obwohl ein gueltiger Cache-Stand vorhanden waere.
+    obwohl ein gueltiger Cache-Stand vorhanden waere. Cache und Pfad werden
+    beim Start festgehalten; alte Jobs duerfen spaeter keinen fremden Cache
+    oder Logpfad ueberschreiben.
     """
-    global _ERROR_REFRESH_LAUEFT
+    global _ERROR_REFRESH_LAUEFT, _ERROR_REFRESH_GENERATION
+    global _ERROR_REFRESH_CACHE, _ERROR_REFRESH_PFAD
     with _ERROR_REFRESH_LOCK:
-        if _ERROR_REFRESH_LAUEFT:
+        cache = api._ERROR_CACHE
+        pfad = api.ERROR_LOG_DATEI
+        if (
+            _ERROR_REFRESH_LAUEFT
+            and _ERROR_REFRESH_CACHE is cache
+            and _ERROR_REFRESH_PFAD == pfad
+        ):
             return
+        _ERROR_REFRESH_GENERATION += 1
+        generation = _ERROR_REFRESH_GENERATION
+        _ERROR_REFRESH_CACHE = cache
+        _ERROR_REFRESH_PFAD = pfad
         _ERROR_REFRESH_LAUEFT = True
 
     def _job() -> None:
         global _ERROR_REFRESH_LAUEFT
         try:
-            eintraege = _read_error_tail()
-        except Exception as exc:  # Diagnose darf die API nie ausfallen lassen
-            logging.warning("Fehlerlog nicht lesbar: %s", exc)
-            eintraege = []
-        api._ERROR_CACHE["eintraege"] = eintraege
-        api._ERROR_CACHE["zeit"] = datetime.now()
-        with _ERROR_REFRESH_LOCK:
-            _ERROR_REFRESH_LAUEFT = False
+            try:
+                eintraege = _read_error_tail(pfad=pfad)
+            except Exception as exc:  # Diagnose darf die API nie ausfallen lassen
+                logging.warning("Fehlerlog nicht lesbar: %s", exc)
+                eintraege = []
+            with _ERROR_REFRESH_LOCK:
+                if generation != _ERROR_REFRESH_GENERATION:
+                    return
+                if api._ERROR_CACHE is not cache or api.ERROR_LOG_DATEI != pfad:
+                    return
+                cache["eintraege"] = eintraege
+                cache["zeit"] = datetime.now()
+                cache["pfad"] = pfad
+        finally:
+            with _ERROR_REFRESH_LOCK:
+                if generation == _ERROR_REFRESH_GENERATION:
+                    _ERROR_REFRESH_LAUEFT = False
 
     try:
         _threading.Thread(target=_job, name="fehlerlog-tail", daemon=True).start()
     except Exception:
         with _ERROR_REFRESH_LOCK:
-            _ERROR_REFRESH_LAUEFT = False
+            if generation == _ERROR_REFRESH_GENERATION:
+                _ERROR_REFRESH_LAUEFT = False
         logging.debug("Fehlerlog-Refresh nicht startbar", exc_info=True)
 
 
@@ -376,9 +406,11 @@ def fehler_historie(limit: int = 100, nur_ab_warnung: bool = True):
     bei kaltem/abgelaufenem Stand den Refresh im Hintergrund an - er
     wartet nie auf den SD-Read."""
     jetzt = datetime.now()
-    cache = api._ERROR_CACHE
-    eintraege = cache.get("eintraege")
-    geholt = cache.get("zeit")
+    with _ERROR_REFRESH_LOCK:
+        cache = api._ERROR_CACHE
+        eintraege = cache.get("eintraege")
+        geholt = cache.get("zeit")
+        cache_pfad = cache.get("pfad")
     if (
         eintraege is None
         or geholt is None
@@ -395,7 +427,7 @@ def fehler_historie(limit: int = 100, nur_ab_warnung: bool = True):
         "eintraege": begrenzt,
         "anzahl": len(begrenzt),
         "gesamt_geprueft": len(eintraege),
-        "quelle": os.path.basename(api.ERROR_LOG_DATEI),
+        "quelle": os.path.basename(cache_pfad or api.ERROR_LOG_DATEI),
         "abgerufen": jetzt.isoformat(timespec="seconds"),
         "letzter_fehler": begrenzt[0] if begrenzt else None,
         "zeitraum_von": zeiten[-1] if zeiten else None,
