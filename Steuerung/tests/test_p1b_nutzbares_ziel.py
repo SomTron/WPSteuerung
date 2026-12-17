@@ -44,6 +44,60 @@ def test_etappe_ohne_nutzvolumen_unveraendert():
     assert stunden > 0.0  # unten noch nicht auf Soll
 
 
+def test_abend_etappe_untens_fuehler_ziel_bleibt_pflicht_trotz_volumen():
+    """Befund 17.12.2026: 171 l nutzbar (>= 120 l) bei unten 28,8 C liess
+    CalcStart-Abend "alle Etappenziele erreicht" melden - die WP blieb aus.
+    Das Fuehler-Ziel (unten >= 42 C) ist Pflicht; das Volumen kommt dazu.
+    """
+    rh._ETAPPEN_CACHE.clear()
+    temps = {"unten": 28.8, "mittig": 42.1, "oben": 42.7}
+    etappe = CalcEtappeConfig(
+        name="Abend", temperaturfuehler="unten", solltemperatur_c=42.0,
+        nutzbares_volumen_l=120.0)
+    stunden, erreichbar = rh._etappen_heizzeit_h(temps, etappe, monat=12)
+    assert stunden > 1.0, (
+        "unten 28,8 C darf trotz 171 l nutzbar nicht als Ziel erreicht gelten")
+    assert erreichbar is True
+
+
+def test_calcstart_abend_startet_bei_kaltem_unterem_fuehler():
+    """Live-Fall 17.12.2026 17:45: Deployment-Config, Ziel 18:00.
+
+    Oben 42,7 / Mitte 42,1 / Unten 28,8 C -> benoetigte Heizzeit 2,0 h >
+    0,25 h Restzeit -> CalcStart-Abend muss EIN melden (statt "alle
+    Etappenziele erreicht").
+    """
+    from json_config import WPSteuerungConfigManager
+    from regel_calculated_start import evaluate_calculated_start
+
+    mgr = WPSteuerungConfigManager()
+    mgr.load_config()
+    cfg = mgr.config
+    abend = next(e for e in cfg.calculated_start.etappen if e.name == "Abend")
+    rh._ETAPPEN_CACHE.clear()
+    ergebnis = evaluate_calculated_start(
+        cfg.calculated_start,
+        {"unten": 28.8, "mitte": 42.1, "mittig": 42.1, "oben": 42.7},
+        now_hour=17, now_minute=45,
+        nachtsperre_start=cfg.sicherheit.nachtsperre_start,
+        nachtsperre_ende=cfg.sicherheit.nachtsperre_ende,
+        feedin_watt=-344.0,
+        soc=15.0,
+        solar_stale=True,
+        pv_quelle_erlaubt=False,
+        etappen_filter=["abend"],
+        name_override="CalcStart-Abend",
+        now_month=12,
+        netz_fallback_ab_uhr_override=int(
+            getattr(abend, "netz_fallback_ab_uhr", 16) or 16),
+        boiler_max_fuehler=cfg.sicherheit.boiler_max_fuehler,
+        boiler_volumen_l=cfg.boiler_modell.volumen_l,
+        boiler_nutztemp_c=cfg.boiler_modell.nutztemp_c,
+    )
+    assert ergebnis.einschalten is True, ergebnis.grund
+    assert "alle Etappenziele erreicht" not in ergebnis.grund
+
+
 def test_boiler_modell_werte_aus_config():
     """Volumen/Nutztemp kommen aus der Config, nicht hart 300/40."""
     rh._ETAPPEN_CACHE.clear()

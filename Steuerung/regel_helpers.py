@@ -589,8 +589,22 @@ def _etappen_heizzeit_h(
             _volumen_l = float(volumen_l)
 
     def _ziel_erfuellt(temps: Dict[str, float]) -> bool:
+        # BEFUND 17.12.2026: Das Fuehler-Ziel ist PFLICHT, das nutzbare
+        # Volumen (wenn konfiguriert) kommt zusaetzlich dazu (UND statt ODER).
+        # Vorher galt bei gesetztem `nutzbares_volumen_l` NUR das Volumen:
+        # Live 17:45 Uhr, Etappe Abend (unten >= 42 C, 120 l): oben 42,7 /
+        # mitte 42,1 / unten 28,8 C -> schaetze_warmwasser = 171 l >= 120 l
+        # -> "Etappenziel erreicht", obwohl der untere Fuehler 13 K unter
+        # Soll stand. CalcStart-Abend heizte nicht ("alle Etappenziele
+        # erreicht"), die WP blieb bis zur Abendzapfung aus. Mit UND gilt:
+        # unten muss 42 C erreichen UND es muessen >= 120 l nutzbar sein
+        # (bei unten >= 42 C ist das trivial erfuellt; die Volumen-Pruefung
+        # schuetzt weiterhin den P1b-Fall "oben heiss, unten kalt", z.B.
+        # Fuehler-Ziel oben 40 C bei nur ~30 l nutzbar).
+        if not bool(temps[feld] >= ziel):
+            return False
         if nutz_vol_ziel is None:
-            return bool(temps[feld] >= ziel)
+            return True
         try:
             from boiler_modell import schaetze_warmwasser
 
@@ -605,7 +619,8 @@ def _etappen_heizzeit_h(
             )
             return bool(float(liter) >= nutz_vol_ziel)
         except Exception:
-            return bool(temps[feld] >= ziel)
+            # Ohne Modell zaehlt das bereits erfuellte Fuehler-Ziel.
+            return True
 
     # #2/#4: Der Parameter ist Teil des Cache-Keys (saisonale Modelle koennen
     # sich unterscheiden).
