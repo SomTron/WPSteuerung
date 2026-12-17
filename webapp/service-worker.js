@@ -59,7 +59,10 @@
 // kennzeichnen (1.10.66) - Huelle neu laden.
 // v45 (15.12.2026): CalcStart-Karte zeigt auch ohne Heizbedarf einen Hinweis
 // ("Kein Einschalten geplant - Ziel bereits erreicht", 1.10.67) - Huelle neu laden.
-const CACHE_NAME = 'wp-webapp-shell-v45';
+// v46 (17.12.2026): CSP-Verstoss-Meldung mit Quelle (sourceFile:Zeile:Spalte,
+// Sample) - sonst steht im Log weiter nur "style-src-elem blockiert inline"
+// ohne Hinweis, wer das <style>-Element einfuegt (1.10.68) - Huelle neu laden.
+const CACHE_NAME = 'wp-webapp-shell-v46';
 // v31 (02.12.2026): WebApp-Haertung - Null-Guards in Chart-Button-Handlern,
 // NaN-Schutz in der Etappen-Uebersicht, escapeHtml escaped ', Chart-Lade-Retry,
 // FIFO-Drossel - Huelle neu laden, sonst laeuft die alte Fassung weiter.

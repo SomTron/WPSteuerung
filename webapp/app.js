@@ -98,10 +98,28 @@
         // Browser-Konsole stehen - auf dem Handy unsichtbar. Der Listener
         // meldet wie die uebrigen JS-Fehler ans Steuerungs-Log
         // (zeigeJsFehler -> meldeAnServer, 60-s-Drossel je Text dort).
+        // CSP-Verstoss mit Quelle melden (Befund 17.12.2026): Die nackte
+        // Meldung "style-src-elem blockiert inline" verraet nicht, WER das
+        // <style>-Element einfuegt. `style-src-elem` steht fuer ein inline
+        // eingefuegtes <style>-Element (Style-Attribute waeren
+        // `style-src-attr`, CSSOM wie `el.style.width = ...` ist CSP-frei).
+        // Der eigene Code erzeugt nirgends ein <style>-Element - ohne
+        // sourceFile/lineNumber/columnNumber/sample ist aber nicht zu
+        // unterscheiden, ob eine Browser-Erweiterung/ein Uebersetzer oder
+        // ein alter gecachter Huelle-Stand den Verstoss ausloest.
         window.addEventListener('securitypolicyviolation', function (ev) {
-            const direktive = ev.violatedDirective || 'unbekannt';
+            const direktive = ev.violatedDirective || ev.effectiveDirective || 'unbekannt';
             const blockiert = ev.blockedURI || 'inline';
-            zeigeJsFehler('CSP-Verstoss: ' + direktive + ' blockiert ' + blockiert, 'csp');
+            const datei = ev.sourceFile ? String(ev.sourceFile).split('/').pop() : '';
+            const stelle = datei
+                ? ' (' + datei + (ev.lineNumber ? ':' + ev.lineNumber : '')
+                    + (ev.columnNumber ? ':' + ev.columnNumber : '') + ')'
+                : '';
+            const auszug = ev.sample ? ' [' + String(ev.sample).slice(0, 80) + ']' : '';
+            zeigeJsFehler(
+                'CSP-Verstoss: ' + direktive + ' blockiert ' + blockiert + stelle + auszug,
+                'csp'
+            );
         });
 
         const API_BASE = window.location.origin;
@@ -186,7 +204,11 @@
         // unerreichbarem Ziel den Hinweis "Kein Einschalten geplant - Ziel
         // HH:MM bereits erreicht/nicht erreichbar" und die Etappen-Zeile
         // "kein Heizbedarf, Ziel HH:MM" statt einer sinnlosen Startzeit.
-        const APP_VERSION = '1.10.67';
+        // 1.10.68 (17.12.2026): CSP-Verstoss-Meldung nennt Quelle
+        // (sourceFile:Zeile:Spalte) und Sample - ein von aussen injiziertes
+        // <style>-Element (Erweiterung/Uebersetzer) ist damit von eigenem
+        // Code unterscheidbar (Befund "style-src-elem blockiert inline").
+        const APP_VERSION = '1.10.68';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');

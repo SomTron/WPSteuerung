@@ -833,6 +833,62 @@ def test_hsts_nur_https_und_csp_verstoesse_werden_gemeldet():
     assert "zeigeJsFehler(" in app_js
 
 
+def test_csp_meldung_nennt_quelle_und_zeile():
+    """Befund 17.12.2026: "style-src-elem blockiert inline" nennt nicht, WER
+    das <style>-Element einfuegt. Die Meldung muss deshalb sourceFile,
+    Zeile/Spalte und sample mitnehmen - so ist ein von aussen injiziertes
+    Element (Browser-Erweiterung/Uebersetzer) von eigenem Code unterscheidbar.
+    """
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    block = app_js[app_js.index("securitypolicyviolation"):]
+    block = block[:2000]
+    assert "ev.sourceFile" in block
+    assert "ev.lineNumber" in block
+    assert "ev.columnNumber" in block
+    assert "ev.sample" in block
+    assert "ev.effectiveDirective" in block
+
+
+def test_webapp_hat_keine_inline_style_elemente():
+    """Die WebApp selbst darf keine Inline-Styles erzeugen (strikte CSP ohne
+    'unsafe-inline'). Geprueft wird die gesamte Huelle:
+    - kein <style>-Element in HTML/JS (das waere ein style-src-elem-Verstoss),
+    - kein style-Attribut in HTML-Markup (style-src-attr-Verstoss),
+    - kein createElement('style')/setAttribute('style')/cssText im JS.
+    Dynamische Balkenhoehen laufen ueber CSSOM (el.style.height = ...) und
+    sind CSP-frei; deshalb wird `fillStyle`/`.style.` hier nicht gesucht.
+    """
+    index_html = (WEBAPP / "index.html").read_text(encoding="utf-8")
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    app_css = (WEBAPP / "app.css").read_text(encoding="utf-8")
+    # JS/CSS-Kommentare entfernen: Doku-Beispiele wie "<style>-Element" sind
+    # kein Markup und wuerden die Suche sonst faelschlich treffen.
+    js_ohne_kommentare = re.sub(r"/\*.*?\*/", "", app_js, flags=re.DOTALL)
+    js_ohne_kommentare = re.sub(r"(?m)^\s*//.*$", "", js_ohne_kommentare)
+    css_ohne_kommentare = re.sub(r"/\*.*?\*/", "", app_css, flags=re.DOTALL)
+
+    for name, text in (("index.html", index_html),
+                       ("app.js", js_ohne_kommentare),
+                       ("app.css", css_ohne_kommentare)):
+        assert not re.search(r"<\s*style\b", text, re.IGNORECASE), (
+            f"{name} enthaelt ein inline <style>-Element (style-src-elem)")
+
+    # style-Attribut in HTML-Markup der Huelle/Templates. Das Muster trifft
+    # nur echte Attribute (`style="..."`/`style='...'`), nicht fillStyle.
+    for name, text in (("index.html", index_html),
+                       ("app.js", js_ohne_kommentare)):
+        assert not re.search(r"<[^>]*\sstyle\s*=\s*[\"']", text, re.IGNORECASE), (
+            f"{name} enthaelt ein style-Attribut (style-src-attr)")
+    for muster, hinweis in (
+        (r"createElement\s*\(\s*[\"'`]style[\"'`]", "createElement('style')"),
+        (r"setAttribute\s*\(\s*[\"'`]style[\"'`]", "setAttribute('style', ...)"),
+        (r"\.cssText\s*=", "cssText-Zuweisung"),
+        (r"insertRule\s*\(", "CSSStyleSheet.insertRule"),
+    ):
+        assert not re.search(muster, js_ohne_kommentare), (
+            f"app.js nutzt {hinweis} - das wuerde die strikte CSP brechen")
+
+
 def test_service_worker_aktualisiert_huelle_im_hintergrund():
     """Punkt 6: app.js/app.css/vendor werden stale-while-revalidate (nicht
     cache-first) geliefert - eine geaenderte Huelle kommt ohne vergessenen

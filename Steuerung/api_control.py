@@ -8,14 +8,28 @@ import logging
 import math
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 
 import api
 
 router = APIRouter()
 
+# Hinweis Rate-Limiting (Befund 17.12.2026): Hier stand bisher
+# `dependencies=[Depends(api.limiter.limit("10/minute"))]`. `Limiter.limit()`
+# liefert aber einen Funktions-Decorator (`inner(func)`), kein
+# Dependency-Callable: FastAPI hielt `func` fuer einen Pflicht-Query-Parameter
+# und beantwortete JEDEN echten HTTP-POST auf /control, /config, /command
+# (und GET /config/export) mit HTTP 422 ("query.func Field required").
+# In der WebApp kamen Kompressor-Ein/Aus und Bademodus deshalb nie an - die
+# Tests riefen die Endpunkte direkt auf und sahen die 422 nie.
+# Das Limit wird vollstaendig von der eigenen RateLimitMiddleware in api.py
+# durchgesetzt (10/min fuer /control, /command, /config; 30/min fuer
+# /config/export; eigener Zaehler je API-Key) - siehe
+# tests/test_rate_limit_middleware.py. Deshalb hier keine slowapi-Dependency
+# mehr (sie waere ohnehin eine Doppelzaehlung mit der Middleware).
 
-@router.post("/config", dependencies=[Depends(api.limiter.limit("10/minute"))])
+
+@router.post("/config")
 def update_config(
     config: "api.ConfigUpdate",
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
@@ -65,7 +79,7 @@ def update_config(
     }
 
 
-@router.post("/control", dependencies=[Depends(api.limiter.limit("10/minute"))])
+@router.post("/control")
 async def control_system(
     cmd: "api.ControlCommand",
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
@@ -111,7 +125,7 @@ async def control_system(
     return {"status": "success", "message": f"{cmd.command} accepted"}
 
 
-@router.get("/config/export", dependencies=[Depends(api.limiter.limit("30/minute"))])
+@router.get("/config/export")
 def export_config(
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
 ):
@@ -136,7 +150,7 @@ def export_config(
         raise HTTPException(status_code=500, detail="Konfiguration konnte nicht exportiert werden") from exc
 
 
-@router.post("/command", dependencies=[Depends(api.limiter.limit("10/minute"))])
+@router.post("/command")
 async def handle_command(
     cmd: "api.ControlCommand",
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),

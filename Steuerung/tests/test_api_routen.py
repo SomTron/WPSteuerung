@@ -503,6 +503,78 @@ async def test_control_ohne_set_kompressor_liefert_503():
         api.shared_state, api.control_funcs = original_state, original_funcs
 
 
+def test_control_route_ist_per_http_erreichbar(monkeypatch):
+    """Regression 17.12.2026: /control beantwortete jeden echten POST mit 422.
+
+    Befund: Der Kompressor liess sich ueber die WebApp nicht einschalten und
+    der Bademodus nicht aktivieren. Ursache war die Dekoration
+    `dependencies=[Depends(api.limiter.limit("10/minute"))]` in
+    api_control.py: `Limiter.limit()` liefert einen Funktions-Decorator
+    (`inner(func)`), kein Dependency-Callable. FastAPI hielt `func` fuer
+    einen Pflicht-Query-Parameter und wies jeden POST mit
+    `422 {"loc": ["query", "func"], ...}` ab. Die bisherigen Tests riefen
+    `control_system` direkt auf und sahen die 422 nie - hier jetzt ueber
+    einen echten HTTP-Client.
+    """
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    befehle = []
+    monkeypatch.setattr(api, "API_KEY", "test-secret")
+    monkeypatch.setattr(api, "shared_state", SimpleNamespace())
+    monkeypatch.setattr(api, "control_state", None)
+    monkeypatch.setattr(
+        api, "control_funcs",
+        {"enqueue_control": lambda command, params: befehle.append((command, params))},
+    )
+
+    client = TestClient(api.app, raise_server_exceptions=False)
+    headers = {"X-API-Key": "test-secret"}
+
+    antwort = client.post(
+        "/control", json={"command": "force_on", "params": {}}, headers=headers,
+    )
+    assert antwort.status_code == 200, antwort.text
+    assert antwort.json()["status"] == "queued"
+
+    antwort = client.post(
+        "/control",
+        json={"command": "set_mode", "params": {"mode": "bademodus", "active": True}},
+        headers=headers,
+    )
+    assert antwort.status_code == 200, antwort.text
+    assert antwort.json()["status"] == "queued"
+
+    assert befehle == [
+        ("force_on", {}),
+        ("set_mode", {"mode": "bademodus", "active": True}),
+    ]
+
+
+def test_schreibrouten_haben_keinen_func_query_parameter():
+    """Strukturvertrag: keine slowapi-Dependency mehr an den Schreib-Routen.
+
+    `limiter.limit(...)` in `dependencies=[...]` erzeugt den Pflicht-Query-
+    Parameter `func` und damit HTTP 422 fuer jeden Aufruf (siehe Test oben).
+    Die Limits setzt die RateLimitMiddleware in api.py durch
+    (tests/test_rate_limit_middleware.py).
+    """
+    for pfad in ("/config", "/control", "/command", "/config/export"):
+        routen = [
+            route for route in api.app.routes
+            if getattr(route, "path", None) == pfad
+        ]
+        assert routen, f"Route {pfad} fehlt"
+        for route in routen:
+            dependant = getattr(route, "dependant", None)
+            namen = [p.name for p in getattr(dependant, "query_params", [])]
+            assert "func" not in namen, (
+                f"{pfad} verlangt den Query-Parameter 'func' - "
+                "dort steckt wieder Depends(limiter.limit(...)) im Dekorator"
+            )
+
+
 # ------------------------------------------------------------- Fehlerhistorie
 
 
