@@ -1623,8 +1623,33 @@ async def check_and_send_alerts(session, state):
     # Der technische Statuswechsel wird weiterhin für andere Zwecke geloggt/gespeichert
     state.control.last_blocking_reason = current_blocking
 
+def _wende_set_mode_an(state, params):
+    """Setzt Bademodus/Urlaubsmodus und persistiert sie (auch bei Sensorfehler).
+
+    Befund 17.12.2026: Der Bademodus-Schalter hing an ``run_logic_step`` und
+    damit an ``data_update_ok`` - bei kaputter Sensorlage wurde ``set_mode``
+    still verworfen. Ein Bedienmodus braucht keine Sensordaten, deshalb wird
+    er wie Not-Aus/Aufhebung vor der Kontrollphase angewandt.
+    """
+    daten = params or {}
+    mode = daten.get("mode")
+    active = bool(daten.get("active"))
+    if mode == "bademodus":
+        state.bademodus_aktiv = active
+    elif mode == "urlaubsmodus":
+        state.urlaubsmodus_aktiv = active
+    else:
+        return False
+    try:
+        import modi_persistenz
+        modi_persistenz.speichere_modi(state)
+    except Exception:
+        logging.exception("Modi-Zustand konnte nicht gespeichert werden")
+    return True
+
+
 async def _fuehre_sperrbefehle_aus(session, state, befehle):
-    """Fuehrt Not-Aus und Aufhebung sofort aus und gibt den Rest zurueck.
+    """Fuehrt Not-Aus, Aufhebung und set_mode sofort aus; Rest zurueck.
 
     Bewusst getrennt von ``run_logic_step``: dort liegt die Abarbeitung
     der manuellen Befehle, und ``_run_control_phase`` ruft dieses nur auf,
@@ -1632,7 +1657,8 @@ async def _fuehre_sperrbefehle_aus(session, state, befehle):
     (``data_update_ok``) - und die Befehlsschiene wird gar nicht geleert.
     Ein Not-Aus, der genau bei kaputter Sensorlage liegen bleibt, ist der
     schlimmste Fall: Die Anlage laeuft weiter, weil niemand den Befehl
-    abholt.
+    abholt. Dasselbe gilt fuer Bademodus/Urlaubsmodus: sie brauchen keine
+    Sensorwerte und duerfen nicht an einem Sensorfehler scheitern.
 
     Nach einem Not-Aus wird der Rest verworfen: die Regelung endet gleich
     ohnehin, und ein wartendes ``force_on`` darf danach nichts einschalten.
@@ -1655,6 +1681,9 @@ async def _fuehre_sperrbefehle_aus(session, state, befehle):
                 )
             # Bei gescheiterter Loeschung bleibt die Sperre stehen und der
             # Zustand unveraendert - im Zweifel blockiert, nicht freigegeben.
+            continue
+        if command == "set_mode":
+            _wende_set_mode_an(state, params)
             continue
         rest.append((command, params))
     return rest
@@ -1687,16 +1716,9 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
                 # Kein zweites, abweichendes Nachpflegen hier.
                 pass
         elif command == "set_mode":
-            mode = params.get("mode")
-            active = bool(params.get("active"))
-            if mode == "bademodus":
-                state.bademodus_aktiv = active
-                import modi_persistenz
-                modi_persistenz.speichere_modi(state)
-            elif mode == "urlaubsmodus":
-                state.urlaubsmodus_aktiv = active
-                import modi_persistenz
-                modi_persistenz.speichere_modi(state)
+            # Direkte Aufrufer (Tests) reichen set_mode hier herein; der
+            # Main-Loop verarbeitet ihn bereits in _fuehre_sperrbefehle_aus.
+            _wende_set_mode_an(state, params)
         elif command == "force_on":
             manual_force_on = True
             state.control.manual_force_on_pending = True
@@ -1811,8 +1833,12 @@ async def run_logic_step(session, state, learning_engine=None, befehle=None):
             ok = await set_kompressor_status(state, True, force=True, end_grund="api_manuell")
             if not ok:
                 state.control.blocking_reason = "Manuelles Einschalten blockiert: Sicherheitsprüfung/GPIO"
+                # Befund 17.12.2026: Der Fehlschlag blieb im Log unsichtbar -
+                # in der WebApp sah es aus, als haette der Knopf keine Funktion.
+                logging.warning(state.control.blocking_reason)
             else:
                 state.control.manual_force_on_pending = False
+                logging.info("Manuelles Einschalten ueber WebApp/API ausgefuehrt")
             return bool(ok)
         # 4. Prioritaeten-Engine: Regel bewerten
         result = await pcl.determine_mode_and_setpoints(state, state.sensors.t_unten, state.sensors.t_mittig, learning_engine=learning_engine)

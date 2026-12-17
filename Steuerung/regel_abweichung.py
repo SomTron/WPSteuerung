@@ -65,7 +65,14 @@ def evaluate_abweichung(
         prioritaet=abw.prioritaet,
         # BEFUND 11.11.2026: `aktiv` wurde ignoriert (hart True) - ein
         # "aktiv": false in der JSON hatte keine Wirkung.
-        aktiv=bool(getattr(abw, "aktiv", True)),
+        # BEFUND 17.12.2026: Im Deployment steht `aktiv: false` (geheizt wird
+        # ueber CalcStart/PV-Regeln). Der Bademodus hebt aber nur das
+        # Abweichungs-Soll um +3 K an - ohne diese Ausnahme blieb der
+        # Schalter komplett wirkungslos (Log: "Bademodus aktiv: Solltemperatur
+        # +3.0C auf 45.0C", gleichzeitig "Modus: Keine Regel aktiv"). Der
+        # Bademodus ist eine ausdrueckliche Nutzer-Anforderung ("Wasser
+        # heisser") und aktiviert die Regel deshalb auch bei aktiv=false.
+        aktiv=bool(getattr(abw, "aktiv", True)) or bool(bademodus_aktiv),
     )
     result.temperaturfuehler = abw.temperaturfuehler
     if not result.aktiv:

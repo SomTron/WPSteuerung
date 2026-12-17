@@ -400,13 +400,36 @@ async def test_sperrbefehle_werden_vor_den_phasen_ausgefuehrt(monkeypatch, tmp_p
 
 @pytest.mark.asyncio
 async def test_sperrbefehle_lassen_force_on_durch(monkeypatch, tmp_path):
-    """Ein force_on vor einem notaus_aus wird weitergegeben, nicht geschluckt."""
+    """set_mode wird sofort angewandt, force_on geht an die Kontrollphase."""
     m, _calls, _sperrdatei = _baue_main_mocks(monkeypatch, tmp_path)
+    state = _baue_state()
+    state.bademodus_aktiv = False
     rest = await m._fuehre_sperrbefehle_aus(
-        None, _baue_state(),
+        None, state,
         [("force_on", {}), ("set_mode", {"mode": "bademodus", "active": True})],
     )
-    assert [c for c, _p in rest] == ["force_on", "set_mode"], rest
+    assert [c for c, _p in rest] == ["force_on"], rest
+    assert state.bademodus_aktiv is True
+
+
+@pytest.mark.asyncio
+async def test_set_mode_wird_auch_ohne_sensorlage_angewandt(monkeypatch, tmp_path):
+    """Befund 17.12.2026: Bademodus-Schalter hing an data_update_ok.
+
+    Bei fehlgeschlagenem Sensor-Update kehrt `_run_control_phase` frueh
+    zurueck - ein set_mode-Befehl wurde dann still verworfen und in der
+    WebApp blieb der Schalter wirkungslos. Die Vorab-Abarbeitung wendet ihn
+    unabhaengig von der Sensorlage an.
+    """
+    m, _calls, _sperrdatei = _baue_main_mocks(monkeypatch, tmp_path)
+    state = _baue_state()
+    state.bademodus_aktiv = False
+    state.urlaubsmodus_aktiv = False
+    rest = await m._fuehre_sperrbefehle_aus(
+        None, state, [("set_mode", {"mode": "bademodus", "active": True})]
+    )
+    assert rest == []
+    assert state.bademodus_aktiv is True
 
 
 def test_der_loop_holt_die_queue_vor_der_kontrollphase():
@@ -461,6 +484,7 @@ def _baue_state():
             notaus_aktiv=False, notaus_grund=None, notaus_ts=None,
         ),
         legionellen_aktiv=True, legionellen_temp_override=42.0,
+        urlaubsmodus_start=None, urlaubsmodus_ende=None,
         stats=SimpleNamespace(), local_tz=TZ,
         bot_token=None,
         config=SimpleNamespace(Telegram=SimpleNamespace(CHAT_ID="1", BOT_TOKEN="t")),

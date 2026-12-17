@@ -88,6 +88,13 @@ main.run_logic_step()
   - **Bricht die Nachtsperre** für die Abweichungs-Regel: `evaluate_abweichung`
     erlaubt dann das Einschalten auch zwischen 19–8 Uhr
     („der Nutzer möchte warmes Wasser, auch nachts").
+  - **Aktiviert die Abweichungs-Regel auch bei `aktiv: false`** (Befund
+    17.12.2026): Im Deployment ist `abweichung.aktiv=false` (Heizen läuft über
+    CalcStart/PV-Regeln). Die +3 K wirken aber nur in der Abweichungs-Regel –
+    ohne diese Ausnahme blieb der Bademodus-Schalter wirkungslos
+    („Bademodus aktiv: Solltemperatur +3.0C auf 45.0C", gleichzeitig
+    „Modus: Keine Regel aktiv"). Der Bademodus ist eine ausdrückliche
+    Nutzer-Anforderung und schaltet die Regel daher frei.
 - **Deaktivierung:** Schalter/Telegram „🛁 Bademodus aus" → Flag auf `False`.
 
 ### 2.3 🌴 Urlaubsmodus (Sparmodus/Abwesenheit)

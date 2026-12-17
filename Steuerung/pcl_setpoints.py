@@ -166,8 +166,22 @@ def _begrenze_ohne_pv(
     name = ergebnis.name
     if name in {"Legionellen", "Notfallschutz"}:
         return float(setpoint)
+    bademodus = bool(getattr(state, "bademodus_aktiv", False))
     # Bademodus ist eine ausdrückliche Nutzer-Ausnahme vom Basisziel.
-    if name == "Abweichung" and bool(getattr(state, "bademodus_aktiv", False)):
+    # Befund 17.12.2026: Die Kappe 42 C gilt fuer den GEWINNER - gewinnt eine
+    # hoeher priorisierte Regel (z.B. CalcStart-Abend, Prio 82), waehrend die
+    # Abweichungs-Regel nur auf 45 C will, wuerde der Ausschaltpunkt sonst
+    # wieder auf 42 C gedeckelt und der Bademodus bliebe wirkungslos. Mit
+    # Bademodus wird die Basis deshalb auf das angehobene Abweichungs-Soll
+    # (effektive_config, Basis + Erhoehung) angehoben.
+    basis_comfort = pcl.BASIS_COMFORT_TEMP_C
+    if bademodus:
+        basis_comfort = max(
+            basis_comfort,
+            float(getattr(getattr(config, "abweichung", None),
+                          "solltemperatur_c", basis_comfort) or basis_comfort),
+        )
+    if name == "Abweichung" and bademodus:
         return float(setpoint)
     if _pv_quelle_aktiv(state):
         solarziel = min(_solarziel_c(config), pcl.MAX_SOLAR_BUFFER_TEMP_C)
@@ -175,7 +189,7 @@ def _begrenze_ohne_pv(
             return solarziel
         # Eine bestaetigte PV-Abschaltung darf nicht auf 42 C verwassert werden.
         return min(float(setpoint), solarziel)
-    return min(float(setpoint), pcl.BASIS_COMFORT_TEMP_C)
+    return min(float(setpoint), basis_comfort)
 
 
 def _extract_ausschaltpunkt(
