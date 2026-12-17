@@ -101,6 +101,15 @@ class ControlState:
         self.zyklus_id: int = 0
         self._hardware_wechsel_historie: deque = deque(maxlen=32)
         self.requested_rule_name: Optional[str] = None
+        # Gewinner der letzten Regel-Bewertung (None = keine Regel mit klarer
+        # EIN/AUS-Entscheidung). Anders als `requested_rule_name` enthaelt es
+        # NIE eine bloss wartende Regel; anders als `effective_rule_name` ist
+        # es kein laufender Hardware-Zyklus, sondern die aktuelle Entscheidung.
+        # Fuer die WebApp-Karte "Aktive Regel" (Befund 17.12.2026: Liste und
+        # Zusammenfassung markierten sonst die Startregel des laufenden Zyklus
+        # als "Gewinner", waehrend die Karte eine andere gewuenschte Regel
+        # nannte).
+        self.winner_rule_name: Optional[str] = None
         self.effective_rule_name: Optional[str] = None
         self.effective_source: Optional[str] = None
         self.source_at_start: Optional[str] = None

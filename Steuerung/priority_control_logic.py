@@ -461,8 +461,10 @@ def _schreibe_setpoints(state, gewinner, alle_ergebnisse, effektive_config):
     if gewinner is None:
         waiting = _wartende_quellenregel(alle_ergebnisse)
         state.control.requested_rule_name = waiting.name if waiting else None
+        state.control.winner_rule_name = None
     else:
         state.control.requested_rule_name = gewinner.name
+        state.control.winner_rule_name = gewinner.name
 
     state.control.source_current = _aktuelle_quellenbezeichnung(state)
     if state.control.kompressor_ein:

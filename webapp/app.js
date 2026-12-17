@@ -208,7 +208,12 @@
         // fuehren data-active/aria-checked bei jedem Statusabruf nach; vorher
         // blieb data-active nach dem Aktivieren auf "false" und der Bademodus
         // liess sich in der WebApp nicht mehr deaktivieren.
-        const APP_VERSION = '1.10.69';
+        // 1.10.70 (17.12.2026): Regelkarte stimmig - "Gewinner" in Liste und
+        // Zusammenfassung ist der aktuelle Gewinner (winner_rule) statt der
+        // Startregel des laufenden Zyklus, "Fuehler" ohne doppeltes Prefix
+        // und zeigt den Fuehler der Entscheidungsregel, "Kompressor laeuft"
+        // statt "EINSCHALTEN empfohlen" bei laufendem Zyklus.
+        const APP_VERSION = '1.10.70';
         document.title = `WP Steuerung v${APP_VERSION}`;
         document.addEventListener('DOMContentLoaded', () => {
             const versionBadge = document.getElementById('app-version');
@@ -437,7 +442,7 @@
         // Einspeisung noch die Etappen-Zeilen, hatte einen kuerzeren
         // Entscheidungsblock und sortierte nicht - bis der erste Poll ihn
         // ersetzte (Aufraeumen 14.12.2026).
-        function regelnHtmlBauen(regeln, regelErgebnisse, aktiveRegel) {
+        function regelnHtmlBauen(regeln, regelErgebnisse, gewinnerRegel) {
             if (!Array.isArray(regeln)) {
                 return '<div class="rule-detail">Keine Konfiguration geladen</div>';
             }
@@ -447,7 +452,11 @@
             const naechsterCalc = naechsterCalcStart(ergebnisse, jetztStunde());
             const regelnSortiert = regeln.slice().sort(function(a, b) { return b.prio - a.prio; });
             return regelnSortiert.map(function(r, idx) {
-                const isWinner = aktiveRegel === r.name;
+                // Gewinner der aktuellen Bewertung (nicht die Startregel des
+                // laufenden Zyklus - Befund 17.12.2026: die Liste markierte
+                // sonst eine andere Regel als "GEWINNER" als die Karte
+                // "Gewuenschte Regel" nannte).
+                const isWinner = gewinnerRegel === r.name;
                 let detail = '';
                 let etappenHtml = '';
                 let einschaltTxt = '';
@@ -586,6 +595,16 @@
             if (!el) return false;
             el.className = wert;
             return true;
+        }
+
+        // Uebersetzt den Fuehler-Schluessel einer Regel ('mitte'/'mittig'/
+        // 'unten'/'oben') in die Anzeigeform der Karte.
+        function fuehlerAnzeigeName(wert) {
+            const s = String(wert || '').trim().toLowerCase();
+            if (s === 'mitte' || s === 'mittig') return 'Mittig';
+            if (s === 'unten') return 'Unten';
+            if (s === 'oben') return 'Oben';
+            return '';
         }
 
         // Setzt die dynamischen Balken-Hoehen (data-bh in px, data-bp in
@@ -1832,11 +1851,26 @@
 
             // Aktive Regel
             const ruleName = mode.active_rule || 'Keine';
+            // Gewinner der aktuellen Bewertung. Nicht verwechseln mit
+            // `active_rule`: das ist die Startregel des laufenden Zyklus und
+            // kann waehrend des Laufs von einem anderen Gewinner abgeloest
+            // werden (Bsp. 17.12.2026: Zyklus von CalcStart-Abend gestartet,
+            // Bademodus-Abweichung uebernimmt die Setpoints 40.1/45 C).
+            const gewinnerName = (mode.winner_rule !== undefined && mode.winner_rule !== null)
+                ? (mode.winner_rule || '')
+                : (mode.requested_rule || '');
             setText('rule-name', ruleName);
-            setText('rule-requested', mode.requested_rule || '—');
+            setText('rule-requested', mode.requested_rule || mode.winner_rule || '—');
             setText('rule-source', mode.source_at_start || mode.effective_source || '—');
             setText('rule-source-current', mode.source_current || mode.effective_source || '—');
-            setText('rule-sensor', mode.active_rule_sensor ? 'Fuehler: ' + mode.active_rule_sensor : '');
+            // Fuehler der Entscheidungsregel - die Zeile heisst bereits
+            // "Fuehler", der fruehere Prefix erzeugte "Fuehler: Fuehler: Unten".
+            const entscheidungsRegel = gewinnerName || mode.requested_rule || '';
+            const ergEntscheidung = (statusData.regel_ergebnisse || []).find(
+                function (e) { return e && entscheidungsRegel && e.name === entscheidungsRegel; });
+            const sensorEntscheidung = fuehlerAnzeigeName(
+                ergEntscheidung && ergEntscheidung.temperaturfuehler);
+            setText('rule-sensor', sensorEntscheidung || mode.active_rule_sensor || '');
             const rd = document.getElementById('rule-decision');
             // Normalzustand vs. Stoerung kommt aus der API (`blocking_kind`):
             // "boiler_bereits_warm" und "boiler_max_erreicht" (planmaessiger
@@ -1850,6 +1884,12 @@
                 setText('rule-decision', mode.blocking_reason);
                 setClass('rule-decision', bkKind === 'info' ? 'badge badge-info' : 'badge badge-warning');
             }
+            else if (isRunning) {
+                // Laeuft bereits: "EINSCHALTEN empfohlen" war irrefuehrend
+                // (Befund 17.12.2026, Karte zeigte es trotz laufendem Zyklus).
+                setText('rule-decision', 'Kompressor läuft');
+                setClass('rule-decision', 'badge badge-success');
+            }
             else if (mode.soll_einschalten) { setText('rule-decision', 'EINSCHALTEN empfohlen'); setClass('rule-decision', 'badge badge-success'); }
             else { setText('rule-decision', 'AUS - kein Bedarf'); setClass('rule-decision', 'badge badge-danger'); }
 
@@ -1857,7 +1897,7 @@
             if (priority && priority.regeln) {
                 const container = document.getElementById('rules-list');
                 if (container) {
-                    const rulesHtml = regelnHtmlBauen(priority.regeln, statusData.regel_ergebnisse, ruleName);
+                    const rulesHtml = regelnHtmlBauen(priority.regeln, statusData.regel_ergebnisse, gewinnerName);
                     // Nur neu rendern, wenn sich das Regel-HTML tatsaechlich
                     // geaendert hat (Entscheidung/Wechsel) - sonst bleibt der
                     // DOM (und Fokus/Scroll) bei jedem 5-s-Poll unangetastet.
@@ -1876,7 +1916,7 @@
                 const ausCnt = aktive.filter(e => e.einschalten === false).length;
                 sumEl.textContent = aktive.length + ' Regeln bewerten aktiv · ' + einsCnt +
                     ' wollen heizen · ' + ausCnt + ' sagen AUS' +
-                    (ruleName && ruleName !== 'Keine' ? ' · Gewinner: ' + ruleName : '');
+                    (gewinnerName ? ' · Gewinner: ' + gewinnerName : '');
             }
 
             // Selbstlernen anzeigen
@@ -2655,8 +2695,11 @@
             // (regelnHtmlBauen). Das erzeugte HTML wird als lastRulesHtml
             // gemerkt, damit das unmittelbar folgende updateValues() die
             // Liste nicht erneut aufbaut (identischer Inhalt).
+            const gewinnerRegelRender = (mode.winner_rule !== undefined && mode.winner_rule !== null)
+                ? (mode.winner_rule || '')
+                : (mode.requested_rule || '');
             const regelnHtml = regelnHtmlBauen(priority && priority.regeln,
-                statusData.regel_ergebnisse, mode.active_rule || 'Keine');
+                statusData.regel_ergebnisse, gewinnerRegelRender);
             lastRulesHtml = regelnHtml;
 
             const nachtsperreTxt = priority ? (priority.nachtsperre_start || '') + ' - ' + (priority.nachtsperre_ende || '') : '—';

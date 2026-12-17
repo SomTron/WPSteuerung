@@ -194,6 +194,10 @@ def _status_daten(rechne_auswertung: bool = False):
                 "grund": e.grund,
                 "reason_code": getattr(e, "reason_code", None),
                 "regel_dict": getattr(e, "regel_dict", None),
+                # Fuehler, auf den die Regel schaut (WebApp-Karte "Fuehler"
+                # zeigt damit den Fuehler der Entscheidungsregel, nicht einen
+                # stehengebliebenen der Startregel - Befund 17.12.2026).
+                "temperaturfuehler": getattr(e, "temperaturfuehler", None),
             })
 
     # Entscheidungs-Historie + KPIs (gecacht fuer schnelle Antwortzeiten auf dem Pi).

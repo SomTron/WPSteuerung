@@ -144,6 +144,30 @@ class TestSommerModusImModePayload:
         assert payload["source_at_start"] == "—"
         assert payload["source_current"] == "Netz"
 
+    def test_winner_rule_ist_der_aktuelle_gewinner(self):
+        """Befund 17.12.2026: Die WebApp braucht den Gewinner der aktuellen
+        Bewertung getrennt von der Startregel des laufenden Zyklus
+        (active_rule) und von der wartenden Wunschregel (requested_rule)."""
+        state = baue_vollen_state()
+        state.control.kompressor_ein = True
+        state.control.active_rule_name = "CalcStart-Abend"
+        state.control.effective_rule_name = "CalcStart-Abend"
+        state.control.requested_rule_name = "Abweichung"
+        state.control.winner_rule_name = "Abweichung"
+
+        payload = build_mode_payload(state, priority_info_override={})
+        assert payload["active_rule"] == "CalcStart-Abend"
+        assert payload["requested_rule"] == "Abweichung"
+        assert payload["winner_rule"] == "Abweichung"
+
+        # Ohne Gewinner (nur wartende Regel) bleibt winner_rule leer.
+        state2 = baue_vollen_state()
+        state2.control.requested_rule_name = "Abweichung"
+        state2.control.winner_rule_name = None
+        assert build_mode_payload(state2, priority_info_override={})["winner_rule"] == ""
+        # Alter/teilweiser State ohne Feld stuerzt nicht ab.
+        assert build_mode_payload(SimpleNamespace(), priority_info_override=None)["winner_rule"] == ""
+
     def test_webapp_erwartete_schluessel_vorhanden(self):
         """Der Vertrag mit webapp/index.html (sommer-info-Zeile)."""
         erwartet = {

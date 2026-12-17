@@ -849,6 +849,32 @@ def test_csp_meldung_nennt_quelle_und_zeile():
     assert "ev.effectiveDirective" in block
 
 
+def test_regelkarte_zeige_gewinner_und_entscheidung_stimmig():
+    """Befund 17.12.2026: Die Karte "Aktive Regel" war in sich widerspruechlich.
+
+    Sie zeigte als Aktive Regel die Startregel des laufenden Zyklus
+    (CalcStart-Abend), als Gewuenschte Regel den aktuellen Gewinner
+    (Abweichung) und die Setpoints des Gewinners (40,1/45 C). Die
+    Prioritaeten-Liste markierte aber die Startregel als GEWINNER. Dazu kam
+    "Fuehler: Fuehler: Unten" (doppeltes Label) und "EINSCHALTEN empfohlen"
+    trotz bereits laufendem Kompressor.
+    """
+    app_js = (WEBAPP / "app.js").read_text(encoding="utf-8")
+    # Gewinner-Markierung nutzt den aktuellen Gewinner, nicht die Startregel.
+    assert "const isWinner = gewinnerRegel === r.name" in app_js
+    assert "const isWinner = aktiveRegel === r.name" not in app_js
+    assert "mode.winner_rule !== undefined && mode.winner_rule !== null" in app_js
+    assert "Gewinner: ' + gewinnerName" in app_js
+    # Fuehler: kein doppelter Prefix, Fuehler der Entscheidungsregel.
+    assert "'Fuehler: ' + mode.active_rule_sensor" not in app_js
+    assert "function fuehlerAnzeigeName(" in app_js
+    assert "ergEntscheidung && ergEntscheidung.temperaturfuehler" in app_js
+    # Laufender Kompressor: "Kompressor laeuft" statt "EINSCHALTEN empfohlen".
+    update = _funktionsblock(app_js, "function updateValues()")
+    assert "else if (isRunning)" in update
+    assert "Kompressor läuft" in update
+
+
 def test_modus_schalter_aktualisieren_data_active():
     """Befund 17.12.2026: Bademodus liess sich in der WebApp nicht mehr
     deaktivieren.
@@ -1051,7 +1077,7 @@ def test_regelkarten_haben_nur_einen_renderpfad():
     render = _funktionsblock(app_js, "function renderApp()")
     update = _funktionsblock(app_js, "function updateValues()")
     assert "regelnHtmlBauen(priority && priority.regeln" in render
-    assert "regelnHtmlBauen(priority.regeln, statusData.regel_ergebnisse, ruleName)" in update
+    assert "regelnHtmlBauen(priority.regeln, statusData.regel_ergebnisse, gewinnerName)" in update
     # Kein zweiter, eigener Kartenaufbau mehr.
     assert "priority.regeln.map((r, idx)" not in app_js
     assert "const regelnSortiert = priority.regeln" not in app_js

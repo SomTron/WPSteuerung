@@ -224,6 +224,9 @@ def build_mode_payload(state, priority_info_override=None):
         "active_rule": effective_rule or active_rule or "",
         "effective_rule": effective_rule or "",
         "requested_rule": (getattr(control, 'requested_rule_name', None) or ""),
+        # Gewinner der aktuellen Regel-Bewertung (kann sich vom laufenden
+        # Zyklus unterscheiden; leer = keine Regel mit klarer Entscheidung).
+        "winner_rule": (getattr(control, 'winner_rule_name', None) or ""),
         "effective_source": effective_source or "Netz",
         "source_at_start": source_at_start or "Netz",
         "source_current": (getattr(control, 'source_current', None) or "Netz"),
