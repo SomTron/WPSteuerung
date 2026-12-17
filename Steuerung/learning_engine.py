@@ -872,6 +872,9 @@ class LearningEngine:
         # Zielkriterium des laufenden Zyklus (Etappen-Nutzvolumen, Review
         # 14.12.2026) - siehe _vermerke_startkorrektur.
         self._cycle_calcstart_ziel: Optional[Dict[str, Any]] = None
+        # Start-Korrektur-Flag des aktuellen Zyklus; Sondermodi werden beim
+        # Zyklusstart erfasst und nicht erst am Zyklusende neu bewertet.
+        self._cycle_start_korrektur_aktiv: Optional[bool] = None
         self._last_temps: Optional[Dict[str, Optional[float]]] = None
         self._last_temp_time: Optional[datetime] = None
         # Laufender Zapfungs-Vorgang (max. Abfall/Flanke werden verfolgt,
@@ -2758,6 +2761,7 @@ class LearningEngine:
         kaltwasser_c: Optional[float] = None,
         speicher_volumen_l: Optional[float] = None,
         calcstart_ziel: Optional[Dict[str, Any]] = None,
+        start_korrektur_aktiv: Optional[bool] = None,
     ):
         """
         Wird jeden Regelzyklus aufgerufen.
@@ -3050,6 +3054,11 @@ class LearningEngine:
             # beim Zyklus-Ende ist der Lauf-Kontext ggf. schon gewechselt.
             self._cycle_calcstart_ziel = (
                 calcstart_ziel if isinstance(calcstart_ziel, dict) else None
+            )
+            self._cycle_start_korrektur_aktiv = (
+                bool(start_korrektur_aktiv)
+                if start_korrektur_aktiv is not None
+                else bool(getattr(self.data.config, "start_korrektur_aktiv", True))
             )
             self._cycle_feedin_ws = 0.0
             self._cycle_soc_sum_ws = 0.0
@@ -3368,6 +3377,7 @@ class LearningEngine:
 
         if duration_min < 5:
             self._cycle_start_time = None
+            self._cycle_start_korrektur_aktiv = None
             return
 
         # Robustifizierung: Fehlende Sensorwerte NICHT als 0.0 C
@@ -3613,6 +3623,7 @@ class LearningEngine:
         self._cycle_start_temps = None
         self._cycle_start_regel = None
         self._cycle_calcstart_ziel = None
+        self._cycle_start_korrektur_aktiv = None
 
     # ── Start-Korrektur (Ziel-Verfehlung / Zu-frueh) ───────
 
@@ -3663,6 +3674,10 @@ class LearningEngine:
         Abend 120 l ab 40 C) - siehe unten (Review 14.12.2026).
         """
         cfg = self.data.config
+        # Das Flag wurde beim Zyklusstart erfasst. Sondermodi pausieren damit
+        # die Start-Korrektur, ohne Heizraten- oder übriges Lernen zu stoppen.
+        if self._cycle_start_korrektur_aktiv is False:
+            return
         if not getattr(cfg, "start_korrektur_aktiv", True):
             return
         if calcstart_soll_c is None:

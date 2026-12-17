@@ -197,6 +197,7 @@ class TestEtappenspezifischesSoll:
         class _Fake:
             def __init__(self):
                 self.kwargs = None
+                self.zapfmenge = 0.0
                 self.data = SimpleNamespace(
                     config=SimpleNamespace(speicher_volumen_l=300.0))
             def update(self, **kw):
@@ -206,7 +207,7 @@ class TestEtappenspezifischesSoll:
             def get_learned_target_hour(self):
                 return 17.0
             def get_learned_zapfmenge_je_wochentag(self, wd):
-                return 0.0
+                return self.zapfmenge
             def get_learned_evening_window(self, *a, **k):
                 return None
             def get_forecast_ratio(self):
@@ -219,7 +220,8 @@ class TestEtappenspezifischesSoll:
                 return 0.0
         return _Fake()
 
-    def _hole(self, monkeypatch, lauf_regel, etappen, feld="calcstart_soll_c"):
+    def _hole(self, monkeypatch, lauf_regel, etappen, feld="calcstart_soll_c",
+              zapfmenge=0.0, bade=False, urlaub=False, sommer=False):
         from types import SimpleNamespace
         from datetime import datetime
         from json_config import WPSteuerungConfig
@@ -228,17 +230,27 @@ class TestEtappenspezifischesSoll:
         monkeypatch.setattr(pcl, "_now_for_state",
                             lambda s: datetime(2026, 10, 15, 10, 0))
         eng = self._fake_engine()
+        eng.zapfmenge = zapfmenge
         cfg = WPSteuerungConfig()
         cfg.calculated_start.etappen = etappen
         state = SimpleNamespace(
+            priority_config=cfg,
+            config=cfg,
+            bademodus_aktiv=bade,
+            urlaubsmodus_aktiv=urlaub,
+            sommer_modus_aktiv=sommer,
             control=SimpleNamespace(kompressor_ein=False,
                                     _lauf_start_regel=lauf_regel),
             solar=SimpleNamespace(acpower=None, pv_erzeugung=None, soc=None,
                                   hausverbrauch=None),
         )
-        pcl_pv._hole_gelernte_werte(
+        if bade or urlaub or sommer:
+            cfg = pcl._baue_effektive_config(state)
+        ergebnis = pcl_pv._hole_gelernte_werte(
             state, eng, {"unten": 30.0, "mittig": 35.0, "oben": 40.0},
             cfg, 0.0, None, None, 10.0, datetime(2026, 10, 15, 10, 0), None)
+        if feld == "zapf_vorhaltung_k":
+            return ergebnis[5]
         return eng.kwargs.get(feld)
 
     def test_etappensoll_wird_verwendet(self, monkeypatch):
@@ -252,6 +264,34 @@ class TestEtappenspezifischesSoll:
                                solltemperatur_c=40.0, temperaturfuehler="mitte")]
         # Andere Regel -> kein Etappensoll -> Basis (42).
         assert self._hole(monkeypatch, "CalcStart-Abend", et) == 42.0
+
+    def test_zapf_vorhaltung_nutzt_etappensoll(self, monkeypatch):
+        et = [CalcEtappeConfig(name="Mittag", ziel_uhr=13.0,
+                               solltemperatur_c=40.0, temperaturfuehler="mitte")]
+        wert = self._hole(
+            monkeypatch, "CalcStart-Mittag", et,
+            feld="zapf_vorhaltung_k", zapfmenge=100.0,
+        )
+        assert wert == pytest.approx(100.0 * (40.0 - 10.0) / (1.163 * 300.0))
+
+    def test_bademodus_nutzt_erhoehtes_ziel(self, monkeypatch):
+        et = [CalcEtappeConfig(name="Abend", ziel_uhr=18.0,
+                               solltemperatur_c=42.0, temperaturfuehler="unten")]
+        wert = self._hole(
+            monkeypatch, "CalcStart-Abend", et,
+            feld="zapf_vorhaltung_k", zapfmenge=100.0, bade=True,
+        )
+        assert wert == pytest.approx(100.0 * (45.0 - 10.0) / (1.163 * 300.0))
+
+    @pytest.mark.parametrize("modus", ["bade", "urlaub", "sommer"])
+    def test_sondermodi_pausieren_start_korrektur(self, monkeypatch, modus):
+        assert self._hole(
+            monkeypatch, "CalcStart-Abend", [],
+            feld="start_korrektur_aktiv", **{modus: True},
+        ) is False
+        assert self._hole(
+            monkeypatch, "CalcStart-Abend", [], feld="start_korrektur_aktiv",
+        ) is True
 
     def test_etappen_ziel_erreicht_die_lernengine(self, monkeypatch):
         """Review 14.12.2026: Die Lernengine misst die Start-Korrektur am

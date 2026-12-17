@@ -264,6 +264,22 @@ def _nachtsperre_kwargs(effektive_config, learning_engine=None):
     return kwargs
 
 
+def _start_korrektur_kwargs(learning_engine, aktiv: bool):
+    """Uebergibt das Start-Korrektur-Flag nur an kompatible Engines."""
+    if learning_engine is None:
+        return {}
+    try:
+        import inspect
+        params = inspect.signature(learning_engine.update).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "start_korrektur_aktiv" not in params and not any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return {}
+    return {"start_korrektur_aktiv": bool(aktiv)}
+
+
 def _hole_gelernte_werte(
     state,
     learning_engine,
@@ -328,15 +344,9 @@ def _hole_gelernte_werte(
         getattr(_bm, "kaltwasser_c", None)
         if getattr(_bm, "kaltwasser_c", None) is not None
         else getattr(_cfg_menge, "kaltwasser_c", 10.0) or 10.0)
-    if gelernte_zapfmenge_l > 0 and _vol_l > 0:
-        # Waermebilanz: Q * (T - T_kalt) / (rho * c_p * V), 1,163 Wh/(l*K).
-        _soll_c = float(
-            getattr(effektive_config.abweichung, "solltemperatur_c", 42.0))
-        zapf_vorhaltung_k = (
-            gelernte_zapfmenge_l * (_soll_c - _kalt_c) / (1.163 * _vol_l))
     _calc_soll_basis = float(
         getattr(effektive_config.calculated_start, "solltemperatur_c", 0.0)
-        or 0.0)
+        or getattr(effektive_config.abweichung, "solltemperatur_c", 42.0))
     # #6: Etappenspezifisches Soll. Weicht das Ziel der Etappe (z. B. "Mittag"
     # mit 40 C) vom Basis-Soll ab, wird die Ziel-Verfehlung gegen das ETAPPEN-
     # Soll gemessen - sonst waere die Messung bei abweichenden Etappenzielen
@@ -370,8 +380,20 @@ def _hole_gelernte_werte(
                             getattr(_bm, "nutztemp_c", None) or 40.0),
                     }
                 break
+    if gelernte_zapfmenge_l > 0 and _vol_l > 0:
+        # Waermebilanz mit demselben wirksamen CalcStart-Soll wie die
+        # Start-Korrektur, inklusive Etappen- und Modus-Offsets.
+        zapf_vorhaltung_k = (
+            gelernte_zapfmenge_l * (_calc_soll_basis - _kalt_c)
+            / (1.163 * _vol_l)
+        )
     # #1: Soll INKL. Vorhaltung - Grundlage der Ziel-Verfehlungsmessung.
     _calc_soll_eff = (_calc_soll_basis + max(0.0, zapf_vorhaltung_k)) or None
+    sondermodus = bool(
+        getattr(state, "bademodus_aktiv", False)
+        or getattr(state, "urlaubsmodus_aktiv", False)
+        or getattr(state, "sommer_modus_aktiv", False)
+    )
 
     learning_engine.update(
         now=pcl._now_for_state(state),
@@ -425,6 +447,7 @@ def _hole_gelernte_werte(
         # Start-Regel des laufenden Zyklus - nur CalcStart-Laeufe zaehlen fuer
         # die Start-Korrektur (keine Legionellen-/PV-/Netz-Laeufe).
         lauf_start_regel=getattr(state.control, "_lauf_start_regel", None),
+        **_start_korrektur_kwargs(learning_engine, not sondermodus),
     )
     gelernte_rate_unten = learning_engine.get_learned_heating_rate(
         now_local.month, "unten"
