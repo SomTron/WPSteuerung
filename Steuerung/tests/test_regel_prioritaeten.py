@@ -24,6 +24,7 @@ def _matrix():
     c = WPSteuerungConfig()
     return {
         "notfallschutz": c.notfallschutz.prioritaet,
+        "urlaubsmodus": c.notfallschutz.prioritaet - 1,
         "wochenende": c.wochenende.prioritaet,
         "legionellen": c.legionellen.prioritaet,
         "einspeisung": c.einspeisung.prioritaet,
@@ -58,6 +59,18 @@ def test_safety_first_reihenfolge():
             f"{name} ({prio}) darf den Notfallschutz ({notfall}) "
             "nicht erreichen oder ueberragen"
         )
+
+
+def test_urlaubsmodus_blockiert_heizen_aber_nicht_notfallschutz():
+    m = _matrix()
+    for name, prio in m.items():
+        if name in {"notfallschutz", "urlaubsmodus"}:
+            continue
+        assert prio < m["urlaubsmodus"], (
+            f"{name} ({prio}) darf den Urlaubsmodus ({m['urlaubsmodus']}) "
+            "nicht ueberstimmen"
+        )
+    assert m["notfallschutz"] > m["urlaubsmodus"]
 
 
 def test_blockierer_ueber_sparregeln():

@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 
 import api
+from modi import setze_modus
 
 router = APIRouter()
 
@@ -99,10 +100,8 @@ async def control_system(
             return {"status": "queued", "message": f"{cmd.params['mode']} queued"}
         mode = cmd.params["mode"]
         active = cmd.params["active"]
-        if mode == "bademodus":
-            state.bademodus_aktiv = active
-        else:
-            state.urlaubsmodus_aktiv = active
+        if not setze_modus(state, mode, active):
+            raise HTTPException(status_code=422, detail="Unbekannter Modus")
         return {"status": "success", "message": f"{mode} set to {active}"}
 
     if not api.control_funcs:

@@ -178,47 +178,46 @@ def pv_fenster_messung_oeffnet(pv_erzeugung_watt: object, min_w: float) -> bool:
 
 
 def _baue_effektive_config(state):
-    """Erzeugt die effektive Config mit Bademodus-/Urlaubs-/Sommer-Offsets.
+    """Erzeugt die effektive Config fuer Modus-Offsets auf einer Kopie.
 
-    Ausgelagert aus `determine_mode_and_setpoints` (Refactoring 11/2026): der
-    Block war der Anfang des 850-Zeilen-Monolithen und haengt nur an `state`
-    und der Config - ideal zum Auslagern. Die Original-Config wird nie
-    veraendert (deepcopy), die Kopie erhaelt die Offset-Logik.
-
-    Reihenfolge ist absichtlich: Bademodus (+), Urlaub (-), Sommer (-).
-    Der Bademodus setzt den Sommer-Offset aus, damit die Temp-Anhebung nicht
-    neutralisiert wird.
+    Der Bademodus erhoeht ausschliesslich die CalcStart-Zieltemperaturen.
+    Der Urlaubsmodus wird dagegen als eigene Regel in `priority_control`
+    behandelt und veraendert hier keine Sollwerte. Der Bademodus setzt den
+    Sommer-Offset aus, damit seine Anhebung nicht neutralisiert wird.
     """
     import copy
 
     effektive_config = copy.deepcopy(state.priority_config)
 
     if state.bademodus_aktiv:
-        # Bademodus: Zieltemperatur-Erhoehung aus der Config (fuer warmes Wasser)
-        erhoehung = effektive_config.bademodus.solltemperatur_erhoehung_c
-        effektive_config.abweichung.solltemperatur_c += erhoehung
+        erhoehung = float(effektive_config.bademodus.solltemperatur_erhoehung_c)
+        calc = effektive_config.calculated_start
+        # Das Sicherheitslimit tmax_c bleibt unveraendert. Ein Kelvin Abstand
+        # zwischen Ziel und Limit erhalten, damit die Hysterese bestehen bleibt.
+        obere_grenze = max(20.0, float(calc.tmax_c) - 1.0)
+        calc.solltemperatur_c = min(
+            float(calc.solltemperatur_c) + erhoehung, obere_grenze
+        )
+        for etappe in calc.etappen:
+            etappe.solltemperatur_c = min(
+                float(etappe.solltemperatur_c) + erhoehung, obere_grenze
+            )
         _debug_once(
             "bademodus",
-            f"Bademodus aktiv: Solltemperatur +{erhoehung}C auf {effektive_config.abweichung.solltemperatur_c}C",
+            f"Bademodus aktiv: CalcStart-Soll +{erhoehung:g}K auf "
+            f"{calc.solltemperatur_c:.1f}C; Etappenziele ebenfalls erhoeht",
         )
 
     if state.urlaubsmodus_aktiv:
-        # Urlaubsmodus: Solltemperatur senken (Sparmodus)
-        absenkung = (
-            float(state.config.Urlaubsmodus.URLAUBSABSENKUNG)
-            if hasattr(state.config, "Urlaubsmodus")
-            else 5.0
-        )
-        effektive_config.abweichung.solltemperatur_c -= absenkung
         _debug_once(
             "urlaubsmodus",
-            f"Urlaubsmodus aktiv: Solltemperatur -{absenkung}C auf {effektive_config.abweichung.solltemperatur_c}C",
+            "Urlaubsmodus aktiv: eigene Regel sperrt neue Heizstarts",
         )
 
     # Sommer-Modus: Solltemperatur senken bei mehrtägig guter PV-Prognose.
     # Im Sommer scheint fast jeden Tag die Sonne, daher braucht der Boiler nicht
     # jeden Tag auf 44°C+ hochgeheizt zu werden - morgen kommt ja wieder PV-Strom.
-    # Der Offset (default -3°C) reduziert die Zieltemperatur der Abweichungs-Regel.
+    # Der Offset (default -3°C) reduziert die CalcStart-Zieltemperaturen.
     if hasattr(state, "sommer_modus_aktiv") and state.sommer_modus_aktiv:
         # AUSNAHME Bademodus (Nutzeranforderung): Der Bademodus setzt den
         # Sommer-Offset temporaer aus, damit die Temp-Anhebung (+3K) nicht
@@ -229,7 +228,7 @@ def _baue_effektive_config(state):
         # loggte diese Zeile im 10-s-Takt durchgehend mit.
         _debug_once(
             "sommer_modus",
-            f"Sommer-Modus aktiv: Abweichungs-Soll {effektive_config.abweichung.solltemperatur_c:.1f}C, "
+            f"Sommer-Modus aktiv: CalcStart-Soll {effektive_config.calculated_start.solltemperatur_c:.1f}C, "
             f"PV-Ausschaltpunkte "
             f"{', '.join(f'{r.name}:{r.ausschalten_bei_c:.0f}C' for r in effektive_config.pv_regeln)}",
         )

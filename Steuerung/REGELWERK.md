@@ -388,7 +388,7 @@ warm. Regelfühler ist konfigurierbar (`temperaturfuehler`).
     blieb dauerhaft kalt, weil *keine* Regel den Schichtungs-Check umgehen konnte.
   ⚠️ Dieser Zweig liegt **vor** dem Quellen-Gate: bei `true` kann also auch ohne
   PV/Batterie geheizt werden.
-- Bademodus erhöht den Soll (+3 K), Urlaubsmodus senkt ihn (−5 K)
+- Bademodus erhöht die CalcStart-Ziele (+3 K); der Urlaubsmodus ist ein eigener Start-Sperrmodus unmittelbar unter dem Notfallschutz (Standard Prio 109)
 
 **Messbefund (15.09., 3 Wochen Entscheidungslog) – Begründung der Deployment-Werte:**
 410 von 435 Abweichungs-Entscheidungen fielen in 8–9 Uhr (direkt nach der

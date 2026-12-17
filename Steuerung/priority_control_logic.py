@@ -15,7 +15,7 @@ from typing import Callable, Optional
 from utils import safe_timedelta
 from clock import now_for
 from constants import (
-    BASIS_COMFORT_TEMP_C,
+    BASIS_COMFORT_TEMP_C,  # noqa: F401 - Re-Export fuer pcl_setpoints
     CONFIG_CHECK_INTERVAL_SEC,
     DEFAULT_PV_ARRAY_SIZE_QM,
     FORECAST_MAX_AGE_HOURS,
@@ -505,8 +505,8 @@ def _schreibe_setpoints(state, gewinner, alle_ergebnisse, effektive_config):
             elif "oben" in gewinner.grund.lower():
                 state.control.active_rule_sensor = "Oben"
 
-        # WICHTIG: effektive_config (mit Bademodus-/Urlaubs-Offsets) verwenden,
-        # nicht state.priority_config - sonst melden die Setpoints einen anderen
+        # WICHTIG: effektive_config (mit den Modus-Offsets) verwenden, nicht
+        # state.priority_config - sonst melden die Setpoints einen anderen
         # Sollwert, als die Regeln tatsaechlich ausgewertet haben.
         eps = _extract_einschaltpunkt(gewinner, effektive_config)
         ausp = _extract_ausschaltpunkt(gewinner, effektive_config)
@@ -523,15 +523,12 @@ def _schreibe_setpoints(state, gewinner, alle_ergebnisse, effektive_config):
             state.control.aktueller_einschaltpunkt = max(eps, ausp)
             state.control.aktueller_ausschaltpunkt = ausp
     else:
-        # Keine Regel will einschalten: Standard = ausschalten
-        state.control.aktueller_einschaltpunkt = (
-            state.priority_config.sicherheit.max_temp_c
-        )
-        state.control.aktueller_ausschaltpunkt = (
-            state.priority_config.sicherheit.max_temp_c
-            if _pv_quelle_aktiv(state)
-            else BASIS_COMFORT_TEMP_C
-        )
+        # Keine Regel will einschalten: dennoch die effektiven Modus- und
+        # Solar-Ziele verwenden, damit ein laufender Zyklus nicht faelschlich
+        # auf einen festen 42-°C-Wert begrenzt wird.
+        eps, ausp = _setpoints_ohne_gewinner(state, effektive_config)
+        state.control.aktueller_einschaltpunkt = eps
+        state.control.aktueller_ausschaltpunkt = ausp
 
     # Komfort-Einschaltstatus (fuer Komfort-Regel)
     state.control.komfort_aktiv = any(
@@ -697,7 +694,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
     pv_leistung = state.solar.feedinpower if state.solar.feedinpower else 0.0
 
     # === 2. Effektive Config + Forecast-Daten ===
-    # --- Bademodus/Urlaubsmodus/Sommer-Kopplung ---
+    # --- Modus-Offsets ---
     # Wir arbeiten mit einer Kopie der Config, um die original-Config nicht zu
     # aendern. Die Offset-Logik ist in `_baue_effektive_config` ausgelagert.
     effektive_config = _baue_effektive_config(state)
@@ -862,7 +859,7 @@ async def determine_mode_and_setpoints(state, t_unten, t_mittig, learning_engine
         fc_ratio=fc_ratio,
         surplus_profile=surplus_profil,
         recent_usage_events=recent_usage_events,
-        bademodus_aktiv=bool(state.bademodus_aktiv),
+        urlaubsmodus_aktiv=bool(state.urlaubsmodus_aktiv),
         legionellen_aktiv=bool(state.legionellen_aktiv),
         legionellen_last_done=state.legionellen_last_done,
         legionellen_started_at=state.legionellen_started_at,
@@ -2002,6 +1999,7 @@ from pcl_setpoints import (  # noqa: E402, F401
     _pv_quelle_aktiv,
     _solarziel_c,
     _begrenze_ohne_pv,
+    _setpoints_ohne_gewinner,
     _extract_ausschaltpunkt,
     _gelerntes_morgenfenster_mit_bonus,
 )

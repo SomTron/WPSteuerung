@@ -448,7 +448,7 @@ class TestSommerModus:
 
     @pytest.mark.asyncio
     async def test_sommer_modus_aktiv_offset_wird_angewendet(self, mock_state_sommer):
-        """Sommer-Modus: state.sommer_modus_aktiv=True -> Offset wird auf Abweichung angewendet."""
+        """Sommer-Modus: Offset wird auf CalcStart angewendet, nicht auf Abweichung."""
         import priority_control_logic as pcl
 
         mock_state_sommer.sommer_modus_aktiv = True  # Von check_periodic_tasks gesetzt
@@ -461,8 +461,9 @@ class TestSommerModus:
             config = kwargs.get('config')
             assert config is not None, "Config wurde nicht an bewerte_alle_regeln uebergeben"
 
-            # Offset von -3.0C muss auf Abweichung angewendet sein: 40.0 + (-3.0) = 37.0
-            assert config.abweichung.solltemperatur_c == 37.0,                 f"Solltemperatur sollte 37.0C sein, ist {config.abweichung.solltemperatur_c}C"
+            # CalcStart 42 - 3 = 39; Abweichungs-Soll bleibt 40.
+            assert config.calculated_start.solltemperatur_c == 39.0
+            assert config.abweichung.solltemperatur_c == 40.0
 
     @pytest.mark.asyncio
     async def test_forecast_werte_an_der_regelgrenze_normalisiert(self, mock_state_sommer):
@@ -500,9 +501,9 @@ class TestSommerModus:
 
     @pytest.mark.asyncio
     async def test_sommer_modus_senkt_pv_einschaltpunkte_synchron(self, mock_state_sommer):
-        """Sommer-Modus: Abweichung gesenkt UND PV-Einschaltpunkte synchron
+        """Sommer-Modus: CalcStart gesenkt UND PV-Einschaltpunkte synchron
         (-2K, 42->40), damit die Hysterese nicht schrumpft und es nicht taktet.
-        Komfort/Forecast bleiben unberuehrt."""
+        Komfort/Forecast/Abweichung bleiben unberuehrt."""
         import priority_control_logic as pcl
         from json_config import PVRegel
 
@@ -520,8 +521,9 @@ class TestSommerModus:
             args, kwargs = mock_bewerte.call_args
             config = kwargs.get('config')
 
-            # Abweichung gesenkt
-            assert config.abweichung.solltemperatur_c == 37.0,                 f"Abweichung sollte 37.0 sein, ist {config.abweichung.solltemperatur_c}"
+            # CalcStart gesenkt, Abweichung unveraendert
+            assert config.calculated_start.solltemperatur_c == 39.0
+            assert config.abweichung.solltemperatur_c == 40.0
             # Andere Regeln bleiben unveraendert
             assert config.komfort.ausschalten_bei_c == 42.0,                 f"Komfort sollte 42.0 bleiben, ist {config.komfort.ausschalten_bei_c}"
             assert config.forecast.tmax_c == 48.0,                 f"Forecast sollte 48.0 bleiben, ist {config.forecast.tmax_c}"
@@ -531,9 +533,9 @@ class TestSommerModus:
 
     @pytest.mark.asyncio
     async def test_bademodus_setzt_sommer_offset_aus(self, mock_state_sommer):
-        """Bademodus + Sommer-Modus: Der Bademodus setzt den Sommer-Offset
-        temporaer aus, damit die Temp-Anhebung (+3K) nicht neutralisiert wird.
-        Soll bleibt 40 + 3 = 43, keine PV-Absenkung."""
+        """Bademodus + Sommer: kein Sommer-Offset auf die PV-Regeln;
+        Bademodus erhoeht nur das CalcStart-Ziel, nicht den Abweichungs-Soll.
+        """
         import priority_control_logic as pcl
         from json_config import PVRegel
 
@@ -550,8 +552,8 @@ class TestSommerModus:
             args, kwargs = mock_bewerte.call_args
             config = kwargs.get('config')
 
-            # Bademodus +3 (40+3=43), Sommer-Offset AUSGESETZT
-            assert config.abweichung.solltemperatur_c == 43.0,                 f"Soll sollte 43.0 sein, ist {config.abweichung.solltemperatur_c}"
+            assert config.abweichung.solltemperatur_c == 40.0
+            assert config.calculated_start.solltemperatur_c == 45.0
             assert config.pv_regeln[0].einschalten_bei_c == 42.0
             assert config.pv_regeln[0].ausschalten_bei_c == 48.0
 

@@ -7,6 +7,7 @@ from typing import Optional
 
 from clock import now_for
 from constants import DEFAULT_TIMEZONE, TELEGRAM_RATE_LIMIT_SECONDS
+from modi import setze_modus
 
 # New Modules
 from telegram_api import (
@@ -226,7 +227,7 @@ async def aktivere_bademodus(ctx: TelegramContext):
     """Aktiviert den Bademodus."""
     session, chat_id, bot_token, state = (
         ctx.session, ctx.chat_id, ctx.bot_token, ctx.state)
-    state.bademodus_aktiv = True
+    setze_modus(state, "bademodus", True)
     import modi_persistenz
     modi_persistenz.speichere_modi(state)
     keyboard = get_keyboard(state)
@@ -238,7 +239,7 @@ async def deaktivere_bademodus(ctx: TelegramContext):
     """Deaktiviert den Bademodus."""
     session, chat_id, bot_token, state = (
         ctx.session, ctx.chat_id, ctx.bot_token, ctx.state)
-    state.bademodus_aktiv = False
+    setze_modus(state, "bademodus", False)
     import modi_persistenz
     modi_persistenz.speichere_modi(state)
     keyboard = get_keyboard(state)
@@ -300,7 +301,7 @@ async def set_urlaubsmodus_duration(ctx: TelegramContext, duration_text):
 
         local_tz = pytz.timezone(DEFAULT_TIMEZONE)
         now = now_for(state, fallback_tz=local_tz)
-        state.urlaubsmodus_aktiv = True
+        setze_modus(state, "urlaubsmodus", True)
         state.urlaubsmodus_start = now
         state.urlaubsmodus_ende = now + timedelta(days=duration_days)
         import modi_persistenz
@@ -325,7 +326,7 @@ async def handle_custom_duration(ctx: TelegramContext, message_text):
         duration_days = int(message_text.strip())
         local_tz = pytz.timezone(DEFAULT_TIMEZONE)
         now = now_for(state, fallback_tz=local_tz)
-        state.urlaubsmodus_aktiv = True
+        setze_modus(state, "urlaubsmodus", True)
         state.urlaubsmodus_start = now
         state.urlaubsmodus_ende = now + timedelta(days=duration_days)
         import modi_persistenz
@@ -341,7 +342,7 @@ async def deaktivere_urlaubsmodus(ctx: TelegramContext):
     """Deaktiviert den Urlaubsmodus."""
     session, chat_id, bot_token, state = (
         ctx.session, ctx.chat_id, ctx.bot_token, ctx.state)
-    state.urlaubsmodus_aktiv = False
+    setze_modus(state, "urlaubsmodus", False)
     import modi_persistenz
     modi_persistenz.speichere_modi(state)
     keyboard = get_keyboard(state)

@@ -432,6 +432,21 @@ async def test_set_mode_wird_auch_ohne_sensorlage_angewandt(monkeypatch, tmp_pat
     assert state.bademodus_aktiv is True
 
 
+@pytest.mark.asyncio
+async def test_set_mode_schaltet_anderen_modus_aus(monkeypatch, tmp_path):
+    m, _calls, _sperrdatei = _baue_main_mocks(monkeypatch, tmp_path)
+    state = _baue_state()
+    state.urlaubsmodus_aktiv = True
+
+    rest = await m._fuehre_sperrbefehle_aus(
+        None, state, [("set_mode", {"mode": "bademodus", "active": True})]
+    )
+
+    assert rest == []
+    assert state.bademodus_aktiv is True
+    assert state.urlaubsmodus_aktiv is False
+
+
 def test_der_loop_holt_die_queue_vor_der_kontrollphase():
     """Strukturvertrag: das Leeren darf nicht in der Kontrollphase liegen.
 

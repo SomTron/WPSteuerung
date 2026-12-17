@@ -310,18 +310,16 @@ def _baue_state(bademodus, erhoehung):
     )
 
 
-@pytest.mark.asyncio
-async def test_bademodus_erhoehung_aus_config():
-    """Mit Erhoehung +5K gewinnt Abweichung bei t_unten=41 (Soll 40+5=45, -3K Hysterese)."""
+def test_bademodus_erhoehung_aus_config():
+    """+5K erhoeht nur das CalcStart-Ziel; Abweichung und Original bleiben."""
     state = _baue_state(bademodus=True, erhoehung=5.0)
 
-    with patch('priority_control_logic.now_for', return_value=TZ.localize(datetime(2025, 6, 11, 18, 0))):  # Mi, ausserhalb Fenster
-        result = await pcl.determine_mode_and_setpoints(state, t_unten=41.0, t_mittig=42.0)
+    effektiv = pcl._baue_effektive_config(state)
 
-    gewinner = result["gewinner_ergebnis"]
-    assert gewinner is not None and gewinner.name == "Abweichung"
-    # einschaltpunkt = (42 + 5) - 3.0 = 44.0; ohne Bademodus waere Basis 42.
-    assert result["einschaltpunkt"] == 44.0
+    assert effektiv.calculated_start.solltemperatur_c == 47.0
+    assert effektiv.abweichung.solltemperatur_c == 42.0
+    assert state.priority_config.calculated_start.solltemperatur_c == 42.0
+    assert state.priority_config.abweichung.solltemperatur_c == 42.0
 
 
 @pytest.mark.asyncio

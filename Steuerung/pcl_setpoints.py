@@ -18,13 +18,24 @@ def wende_sommer_offset_an(config) -> None:
     Boiler-Buffer bewusst NICHT voll aufgebaut werden - die maximale
     Temperatur wird minimiert, da morgen wieder genug PV-Strom kommt.
 
-    - abweichung.solltemperatur_c += temperatur_offset_c (bisheriges Verhalten)
-    - NEU: PV-Regeln + AdaptivePV: ausschalten_bei_c += pv_ausschalt_offset_c
+    - calculated_start.solltemperatur_c und alle Etappenziele werden um
+      temperatur_offset_c veraendert; der Abweichungs-Soll bleibt unveraendert
+    - PV-Regeln + AdaptivePV: ausschalten_bei_c += pv_ausschalt_offset_c
       (PV-Shaping laeuft bei Dauer-Sonne z.B. nur bis 46 statt 48C),
       geklemmt, damit die Einschalthysterese erhalten bleibt.
     """
     offset = config.sommer_modus.temperatur_offset_c
-    config.abweichung.solltemperatur_c += offset
+    calc = config.calculated_start
+    untere_grenze = 20.0
+    obere_grenze = max(untere_grenze, float(calc.tmax_c) - 1.0)
+    calc.solltemperatur_c = min(
+        max(float(calc.solltemperatur_c) + offset, untere_grenze), obere_grenze
+    )
+    for etappe in calc.etappen:
+        etappe.solltemperatur_c = min(
+            max(float(etappe.solltemperatur_c) + offset, untere_grenze),
+            obere_grenze,
+        )
 
     pv_offset = config.sommer_modus.pv_ausschalt_offset_c
     einschalt_offset = getattr(
@@ -156,6 +167,59 @@ def _solarziel_c(config: WPSteuerungConfig) -> float:
     return min(ziele, default=float(config.sicherheit.max_temp_c))
 
 
+def _setpoints_ohne_gewinner(state, config: WPSteuerungConfig) -> tuple[float, float]:
+    """Liefert EIN-/AUS-Setpoint, wenn keine Regel eine klare Aktion hat.
+
+    Ohne PV gilt das effektive CalcStart-Ziel (inkl. Sommer-/Bademodus).
+    Mit PV gilt das tatsaechlich gueltige Solarziel statt pauschal 48 °C.
+    Bei gleichzeitig aktivem Urlaubsmodus wird fuer das normale Auslaufen der
+    urspruengliche CalcStart-Soll verwendet, nicht der Bademodus-Wert.
+    """
+    max_temp = float(config.sicherheit.max_temp_c)
+    if _pv_quelle_aktiv(state):
+        ausp = min(
+            _solarziel_c(config), pcl.MAX_SOLAR_BUFFER_TEMP_C, max_temp
+        )
+    else:
+        calc = getattr(config, "calculated_start", None)
+        if getattr(state, "urlaubsmodus_aktiv", False):
+            calc = getattr(
+                getattr(state, "priority_config", None), "calculated_start", calc
+            )
+        basis = float(
+            getattr(calc, "solltemperatur_c", pcl.BASIS_COMFORT_TEMP_C)
+        )
+        ausp = min(max(basis, 0.0), max_temp)
+    return max_temp, ausp
+
+
+def _calcstart_basis_soll(ergebnis: RegelErgebnis, config: WPSteuerungConfig) -> float:
+    """Wirksames CalcStart-Ziel inkl. der gewaehlten Etappe."""
+    calc = config.calculated_start
+    regel_dict = getattr(ergebnis, "regel_dict", None) or {}
+    plan = regel_dict.get("etappen") or []
+    dringend = next((e for e in plan if e.get("dringendste")), None)
+    if dringend is None:
+        etappen_name = None
+        if ergebnis.name.endswith("-Mittag"):
+            etappen_name = "mittag"
+        elif ergebnis.name.endswith("-Abend"):
+            etappen_name = "abend"
+        if etappen_name is not None:
+            dringend = next(
+                (
+                    e for e in plan
+                    if str(e.get("name", "")).strip().lower() == etappen_name
+                ),
+                None,
+            )
+    if dringend is None and len(plan) == 1:
+        dringend = plan[0]
+    if dringend is not None and dringend.get("solltemperatur_c") is not None:
+        return float(dringend["solltemperatur_c"])
+    return float(calc.solltemperatur_c)
+
+
 def _begrenze_ohne_pv(
     ergebnis: RegelErgebnis,
     setpoint: float,
@@ -167,22 +231,17 @@ def _begrenze_ohne_pv(
     if name in {"Legionellen", "Notfallschutz"}:
         return float(setpoint)
     bademodus = bool(getattr(state, "bademodus_aktiv", False))
-    # Bademodus ist eine ausdrückliche Nutzer-Ausnahme vom Basisziel.
-    # Befund 17.12.2026: Die Kappe 42 C gilt fuer den GEWINNER - gewinnt eine
-    # hoeher priorisierte Regel (z.B. CalcStart-Abend, Prio 82), waehrend die
-    # Abweichungs-Regel nur auf 45 C will, wuerde der Ausschaltpunkt sonst
-    # wieder auf 42 C gedeckelt und der Bademodus bliebe wirkungslos. Mit
-    # Bademodus wird die Basis deshalb auf das angehobene Abweichungs-Soll
-    # (effektive_config, Basis + Erhoehung) angehoben.
     basis_comfort = pcl.BASIS_COMFORT_TEMP_C
     if bademodus:
-        basis_comfort = max(
-            basis_comfort,
-            float(getattr(getattr(config, "abweichung", None),
-                          "solltemperatur_c", basis_comfort) or basis_comfort),
-        )
-    if name == "Abweichung" and bademodus:
-        return float(setpoint)
+        # Der Bademodus ist jetzt eine direkte CalcStart-Sollwert-erhoehung.
+        # Bei einer Gewinner-Etappe gilt deren erhoehtes Ziel, nicht das
+        # globale Soll der anderen CalcStart-Etappe.
+        if name.startswith("CalcStart"):
+            basis_comfort = _calcstart_basis_soll(ergebnis, config)
+        else:
+            basis_comfort = max(
+                basis_comfort, float(config.calculated_start.solltemperatur_c)
+            )
     if _pv_quelle_aktiv(state):
         solarziel = min(_solarziel_c(config), pcl.MAX_SOLAR_BUFFER_TEMP_C)
         if ergebnis.einschalten is True:

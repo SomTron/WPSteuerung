@@ -126,3 +126,22 @@ def test_korrupte_datei_ist_fail_safe():
 def test_fehlende_datei_ist_ok():
     s = _State()
     assert mp.lade_modi(s, _tmp()) is False
+
+
+def test_laden_bereinigt_beide_modi_mit_urlaub_vorrang():
+    pfad = _tmp()
+    try:
+        s1 = _State()
+        s1.bademodus_aktiv = True
+        s1.urlaubsmodus_aktiv = True
+        now = datetime.now()
+        s1.urlaubsmodus_start = now
+        s1.urlaubsmodus_ende = now + timedelta(days=7)
+        mp.speichere_modi(s1, pfad)
+
+        s2 = _State()
+        assert mp.lade_modi(s2, pfad, _utc_naiv()) is True
+        assert s2.urlaubsmodus_aktiv is True
+        assert s2.bademodus_aktiv is False
+    finally:
+        os.unlink(pfad)

@@ -77,36 +77,41 @@ main.run_logic_step()
 ### 2.2 🛁 Bademodus (erhöhter Warmwasserbedarf)
 
 - **Flag:** `state.bademodus_aktiv` (Boolean)
+- **Ausschließlichkeit:** Das Aktivieren des Bademodus deaktiviert den
+  Urlaubsmodus; umgekehrt deaktiviert das Aktivieren des Urlaubsmodus den
+  Bademodus. Deaktivieren eines Modus bleibt unabhängig.
 - **Schaltung:** Webapp-Schalter → `POST /control {command: "set_mode", mode:
   "bademodus"}`; Telegram-Button „🛁 Bademodus"; nur die Werte
   `bademodus`/`urlaubsmodus` sind als Modénamen erlaubt
   (`api.py: ALLOWED_MODES`).
-- **Wirkung** (`determine_mode_and_setpoints`):
-  - `abweichung.solltemperatur_c += bademodus.solltemperatur_erhoehung_c`
-  - Standard **+3.0 K** (aus `bademodus.solltemperatur_erhoehung_c`,
-    `wp_steuerung_parameter.json`)
-  - **Bricht die Nachtsperre** für die Abweichungs-Regel: `evaluate_abweichung`
-    erlaubt dann das Einschalten auch zwischen 19–8 Uhr
-    („der Nutzer möchte warmes Wasser, auch nachts").
-  - **Aktiviert die Abweichungs-Regel auch bei `aktiv: false`** (Befund
-    17.12.2026): Im Deployment ist `abweichung.aktiv=false` (Heizen läuft über
-    CalcStart/PV-Regeln). Die +3 K wirken aber nur in der Abweichungs-Regel –
-    ohne diese Ausnahme blieb der Bademodus-Schalter wirkungslos
-    („Bademodus aktiv: Solltemperatur +3.0C auf 45.0C", gleichzeitig
-    „Modus: Keine Regel aktiv"). Der Bademodus ist eine ausdrückliche
-    Nutzer-Anforderung und schaltet die Regel daher frei.
+- **Wirkung** (`_baue_effektive_config`):
+  - `calculated_start.solltemperatur_c` und alle
+    `calculated_start.etappen[].solltemperatur_c` werden um
+    `bademodus.solltemperatur_erhoehung_c` erhöht (Standard **+3.0 K**).
+  - `abweichung.solltemperatur_c` bleibt unverändert; die Abweichungs-Regel
+    wird durch den Bademodus **nicht** aktiviert.
+  - `calculated_start.tmax_c` bleibt als Sicherheitslimit unverändert. Ziel
+    und Limit behalten mindestens 1 K Abstand.
+  - Die Nachtsperre von CalcStart gilt weiterhin; es gibt keinen Bypass über
+    die Abweichungs-Regel.
 - **Deaktivierung:** Schalter/Telegram „🛁 Bademodus aus" → Flag auf `False`.
 
 ### 2.3 🌴 Urlaubsmodus (Sparmodus/Abwesenheit)
 
 - **Flag:** `state.urlaubsmodus_aktiv` (Boolean) + `urlaubsmodus_start/ende`
   (datetimes, nur Telegram-Variante)
+- **Ausschließlichkeit:** Der Urlaubsmodus und der Bademodus können nicht
+  gleichzeitig aktiv sein. Bei alten inkonsistenten Persistenz-Ständen hat der
+  Urlaubsmodus Vorrang.
 - **Schaltung:** Telegram „🌴 Urlaub" mit **Zeitauswahl (Dauer)**;
   Webapp-Schalter `set_mode/mode=urlaubsmodus`.
-- **Wirkung:** `abweichung.solltemperatur_c -= URLAUBSABSENKUNG`
-  (Standard **−15 K**, `[Urlaubsmodus] URLAUBSABSENKUNG`, `config.ini.example`).
-  Der Boiler wird nur noch im absoluten Notfall (Notfallschutz ≤ 36 °C)
-  geheizt.
+- **Wirkung:** Die eigene Regel `Urlaubsmodus` (unmittelbar unter dem
+  Notfallschutz, Standard **Prio 109**) blockiert neue Heizstarts. Ein bereits
+  laufender Zyklus darf normal beendet werden.
+  `abweichung.solltemperatur_c` wird nicht mehr verändert;
+  `[Urlaubsmodus].URLAUBSABSENKUNG` ist damit ein Legacy-Wert.
+- **Sicherheitsvorrang:** Der Notfallschutz (Prio **110**) bleibt über dem
+  Urlaubsmodus und kann auch während der Abwesenheit heizen.
 - **Besonderheit:** Telegram-Aktivierung fragt die Dauer ab (1–7 Tage) und
   setzt automatisch `urlaubsmodus_ende = now + duration`; die
   Telegram-UI deaktiviert nach Ablauf automatisch.
@@ -124,7 +129,8 @@ main.run_logic_step()
     deaktiviert den Modus **sofort** (konservativ); Datenlücke > 1 Tag bricht
     die Serie ebenfalls.
 - **Wirkung** (`wende_sommer_offset_an` auf die effektive Config):
-  - `abweichung.solltemperatur_c` − `temperatur_offset_c` (Standard **−3.0 K**)
+  - `calculated_start.solltemperatur_c` und alle Etappenziele − `temperatur_offset_c`
+    (Standard **−3.0 K**); `abweichung.solltemperatur_c` bleibt unverändert
   - Alle PV-Regeln `ausschalten_bei_c` − `pv_ausschalt_offset_c`
     (Standard **−2.0 K** → 46 °C statt 48 °C)
   - **Synchron dazu** `einschalten_bei_c` − `pv_einschalt_offset_c`
@@ -144,9 +150,9 @@ main.run_logic_step()
 | Modus | Flag (State) | Effektive Änderung | Standard | Quelle |
 |---|---|---|---|---|
 | Normal | `previous_modus="Normalmodus"` | – | – | – |
-| Bademodus | `bademodus_aktiv` | Abweichungs-Soll **+3.0 K**; Nachtsperren-Bypass | `bademodus.solltemperatur_erhoehung_c=3.0` | JSON |
-| Urlaubsmodus | `urlaubsmodus_aktiv` | Abweichungs-Soll **−15 K** | `[Urlaubsmodus].URLAUBSABSENKUNG=15` | INI |
-| Sommer-Modus | `sommer_modus_aktiv` | Soll **−3.0 K**, PV-Ausschaltpunkte **−2.0 K** nach 3 guten Tagen | `sommer_modus.*` | JSON |
+| Bademodus | `bademodus_aktiv` | CalcStart-Ziele **+3.0 K**, Sicherheitslimit unverändert; deaktiviert Urlaubsmodus | `bademodus.solltemperatur_erhoehung_c=3.0` | JSON |
+| Urlaubsmodus | `urlaubsmodus_aktiv` | Eigene Regel unmittelbar unter Notfallschutz (Standard **Prio 109**): keine neuen Starts; laufender Zyklus endet normal; deaktiviert Bademodus | – | State |
+| Sommer-Modus | `sommer_modus_aktiv` | CalcStart-Ziele **−3.0 K**, PV-Ausschaltpunkte **−2.0 K** nach 3 guten Tagen | `sommer_modus.*` | JSON |
 
 ---
 
@@ -239,10 +245,12 @@ Ablauf:
 Vor dem Regel-Aufruf passiert:
 
 1. **Effektive Config** (tiefe Kopie, Offsets je Bedienmodus, s. Kap. 2):
-   - Bademodus: `abweichung.solltemperatur_c += 3.0`
-   - Urlaubsmodus: `abweichung.solltemperatur_c -= URLAUBSABSENKUNG`
-   - Sommer-Modus: `wende_sommer_offset_an(effektive_config)` (Soll −3 K,
-     PV-Ausschaltpunkte −2 K)
+   - Bademodus: globales und etappenweises `calculated_start.solltemperatur_c`
+     um 3,0 K erhöhen; `tmax_c` bleibt unverändert
+   - Urlaubsmodus: keine Sollwert-Änderung; die eigene Regel unmittelbar unter
+     dem Notfallschutz (Standard Prio 109) wird in der Regel-Engine bewertet
+   - Sommer-Modus: `wende_sommer_offset_an(effektive_config)` (CalcStart-Ziele
+     −3 K, PV-Ausschaltpunkte −2 K)
 2. **Forecast-Werte** aus `state.solar` für die Regeln:
    - `forecast_wh_qm` = **morgen**-Prognose (Forecast/AdaptivePV)
    - `forecast_today_wh` = **heute**-Prognose (CalcStart)

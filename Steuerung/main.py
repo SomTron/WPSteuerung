@@ -1631,14 +1631,12 @@ def _wende_set_mode_an(state, params):
     still verworfen. Ein Bedienmodus braucht keine Sensordaten, deshalb wird
     er wie Not-Aus/Aufhebung vor der Kontrollphase angewandt.
     """
+    from modi import setze_modus
+
     daten = params or {}
     mode = daten.get("mode")
     active = bool(daten.get("active"))
-    if mode == "bademodus":
-        state.bademodus_aktiv = active
-    elif mode == "urlaubsmodus":
-        state.urlaubsmodus_aktiv = active
-    else:
+    if not setze_modus(state, mode, active):
         return False
     try:
         import modi_persistenz

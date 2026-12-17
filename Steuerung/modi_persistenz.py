@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from atomic_io import atomic_write_text
+from modi import erzwinge_modus_ausschliesslichkeit
 
 MODI_DATEI = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "modi_zustand.json"
@@ -114,6 +115,7 @@ def lade_modi(state: object, pfad: str = MODI_DATEI, jetzt_utc_naiv: Optional[da
             else:
                 logging.info("Urlaubsmodus aus Persistenz verworfen (Ende verstrichen)")
 
+        erzwinge_modus_ausschliesslichkeit(state)
         if wiederhergestellt:
             logging.warning(
                 "Modi-Zustand nach Neustart wiederhergestellt: %s",

@@ -376,6 +376,15 @@ async def test_control_set_mode_schaltet_und_validiert_aktiv(monkeypatch):
         )
         assert result["status"] == "success"
         assert api.shared_state.bademodus_aktiv is True
+
+        result = await api.control_system(
+            api.ControlCommand(command="set_mode", params={"mode": "urlaubsmodus", "active": True}),
+            "test-secret",
+        )
+        assert result["status"] == "success"
+        assert api.shared_state.urlaubsmodus_aktiv is True
+        assert api.shared_state.bademodus_aktiv is False
+
         with pytest.raises(ValidationError):
             api.ControlCommand(command="set_mode", params={"mode": "bademodus", "active": "true"})
     finally:

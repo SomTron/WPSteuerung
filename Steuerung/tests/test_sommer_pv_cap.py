@@ -29,7 +29,8 @@ def test_sommer_cap_pv_regeln():
     for pv in config.pv_regeln:
         assert pv.ausschalten_bei_c == 46.0  # 48 - 2 (pv_ausschalt_offset_c)
     assert config.adaptive_pv.tmax_c == 46.0
-    assert config.abweichung.solltemperatur_c == 39.0  # Default-Soll 42 - 3
+    assert config.abweichung.solltemperatur_c == 42.0
+    assert config.calculated_start.solltemperatur_c == 39.0
 
 
 def test_sommer_cap_klemmt_an_einschaltpunkt():
@@ -95,32 +96,57 @@ class _State:
         self.sommer_modus_aktiv = sommer
 
 
-def test_baue_effektive_config_bademodus_erhoeht_solltemperatur():
-    """Bademodus hebt die Solltemperatur (aus der Config) an."""
+def test_baue_effektive_config_bademodus_erhoeht_calcstart_soll():
+    """Bademodus hebt CalcStart an, nicht den Soll der Abweichungs-Regel."""
     config = WPSteuerungConfig()
-    soll = config.abweichung.solltemperatur_c
+    abweichung_soll = config.abweichung.solltemperatur_c
+    calc_soll = config.calculated_start.solltemperatur_c
     erhoehung = config.bademodus.solltemperatur_erhoehung_c
 
     effektiv = pcl._baue_effektive_config(_State(config, bademodus=True))
 
-    assert effektiv.abweichung.solltemperatur_c == soll + erhoehung
+    assert effektiv.abweichung.solltemperatur_c == abweichung_soll
+    assert effektiv.calculated_start.solltemperatur_c == calc_soll + erhoehung
     # Original-Config bleibt unveraendert.
-    assert config.abweichung.solltemperatur_c == soll
+    assert config.abweichung.solltemperatur_c == abweichung_soll
+    assert config.calculated_start.solltemperatur_c == calc_soll
 
 
 def test_baue_effektive_config_sommer_cap_und_bademodus_ausnahme():
     """Sommer-Offset wird angewandt - aber NICHT bei gleichzeitigem Bademodus."""
     config = WPSteuerungConfig()
     soll = config.abweichung.solltemperatur_c
+    calc_soll = config.calculated_start.solltemperatur_c
 
-    # Nur Sommer: Solltemperatur sinkt (Default -3C).
+    # Nur Sommer: CalcStart-Ziel sinkt, Abweichungs-Soll bleibt unveraendert.
     effektiv_sommer = pcl._baue_effektive_config(_State(config, sommer=True))
-    assert effektiv_sommer.abweichung.solltemperatur_c == soll - 3.0
+    assert effektiv_sommer.abweichung.solltemperatur_c == soll
+    assert effektiv_sommer.calculated_start.solltemperatur_c == calc_soll - 3.0
 
-    # Sommer + Bademodus: Sommer-Offset ausgesetzt, nur Bademodus-Erhoehung.
+    # Sommer + Bademodus: Sommer-Offset bleibt aus; Bademodus wirkt nur auf
+    # CalcStart und veraendert den Abweichungs-Soll nicht.
     config2 = WPSteuerungConfig()
     soll2 = config2.abweichung.solltemperatur_c
+    calc_soll2 = config2.calculated_start.solltemperatur_c
     erhoehung2 = config2.bademodus.solltemperatur_erhoehung_c
     effektiv_beide = pcl._baue_effektive_config(
         _State(config2, bademodus=True, sommer=True))
-    assert effektiv_beide.abweichung.solltemperatur_c == soll2 + erhoehung2
+    assert effektiv_beide.abweichung.solltemperatur_c == soll2
+    assert effektiv_beide.calculated_start.solltemperatur_c == calc_soll2 + erhoehung2
+
+
+def test_sommer_offset_klemmt_calcstart_und_etappen():
+    from json_config import CalcEtappeConfig
+
+    config = WPSteuerungConfig()
+    config.calculated_start.etappen = [
+        CalcEtappeConfig(name="Mittag", solltemperatur_c=40.0),
+        CalcEtappeConfig(name="Abend", solltemperatur_c=42.0),
+    ]
+    config.sommer_modus.temperatur_offset_c = -50.0
+
+    pcl.wende_sommer_offset_an(config)
+
+    assert config.calculated_start.solltemperatur_c == 20.0
+    assert [e.solltemperatur_c for e in config.calculated_start.etappen] == [20.0, 20.0]
+    assert config.abweichung.solltemperatur_c == 42.0

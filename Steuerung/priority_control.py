@@ -70,6 +70,7 @@ from regel_wochenende import evaluate_wochenende  # noqa: E402, F401
 from regel_komfort import evaluate_komfort  # noqa: E402, F401
 from regel_zeitfenster import evaluate_zeitfenster  # noqa: E402, F401
 from regel_notfallschutz import evaluate_notfallschutz  # noqa: E402, F401
+from regel_urlaubsmodus import evaluate_urlaubsmodus  # noqa: E402, F401
 
 def _speichervolumen_l(config) -> Optional[float]:
     """Speichervolumen des Boilers in Litern (oder None).
@@ -142,6 +143,8 @@ class RuleContext:
     fc_ratio: float = 1.0
     surplus_profile: Optional[Dict[str, float]] = None
     recent_usage_events: Optional[List[Dict]] = None
+    # Legacy-Feld fuer positionale Altaufrufe; der Bademodus steuert heute
+    # direkt die CalcStart-Sollwerte und nicht mehr diese Regel-Engine.
     bademodus_aktiv: bool = False
     legionellen_aktiv: bool = False
     legionellen_last_done: object = None
@@ -170,6 +173,7 @@ class RuleContext:
     # hart 300 l / 40 C aus wp.boiler_modell. None = Defaults.
     boiler_volumen_l: Optional[float] = None
     boiler_nutztemp_c: Optional[float] = None
+    urlaubsmodus_aktiv: bool = False
 
 
 #: Feldreihenfolge fuer den positionalen Rueckwaerts-Wrapper.
@@ -189,9 +193,9 @@ _CTX_FIELD_ORDER = (
     "start_korrektur_abend", "speicher_leistung_faktor", "boiler_max_fuehler",
     "sensor_notbetrieb", "lauf_startzeit",
     "boiler_volumen_l", "boiler_nutztemp_c",
-    # Am Ende angehaengt (12.12.2026): positionale Altaufrufe bleiben
-    # unveraendert gueltig.
+    # Am Ende angehaengt: positionale Altaufrufe bleiben unveraendert gueltig.
     "learned_mittag_target_hour",
+    "urlaubsmodus_aktiv",
 )
 
 
@@ -259,7 +263,7 @@ def _bewerte_alle_regeln(ctx: RuleContext):
     fc_ratio = ctx.fc_ratio
     surplus_profile = ctx.surplus_profile
     recent_usage_events = ctx.recent_usage_events
-    bademodus_aktiv = ctx.bademodus_aktiv
+    urlaubsmodus_aktiv = ctx.urlaubsmodus_aktiv
     legionellen_aktiv = ctx.legionellen_aktiv
     legionellen_last_done = ctx.legionellen_last_done
     legionellen_started_at = ctx.legionellen_started_at
@@ -336,6 +340,16 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         now_hour=now_hour,
         nacht_ende=nachtsperre_ende,
         lauf_seit_min=_lauf_seit_min,
+    )
+    ergebnisse.append(ergebnis)
+
+    # -0.5. Urlaubsmodus: unmittelbar unter dem Notfallschutz, damit auch
+    # individuell erhoeht priorisierte Heizregeln ihn nicht ueberstimmen.
+    # Die frueh erfasste Urlaubsregel gewinnt bei Gleichstand durch stabile Sortierung.
+    ergebnis = evaluate_urlaubsmodus(
+        aktiv=urlaubsmodus_aktiv,
+        kompressor_ein=kompressor_ein,
+        prioritaet=config.notfallschutz.prioritaet - 1,
     )
     ergebnisse.append(ergebnis)
 
@@ -476,7 +490,6 @@ def _bewerte_alle_regeln(ctx: RuleContext):
         nachtsperre_ende,
         feedin_watt=pv_leistung,
         soc=soc,
-        bademodus_aktiv=bademodus_aktiv,
         forecast_today_wh_qm=forecast_today_wh_qm,
         fc_ratio=fc_ratio,
         pv_acpower=_pv_signal,

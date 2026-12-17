@@ -60,19 +60,13 @@ def evaluate_abweichung(
 
     AUS erfolgt ueber den Regelfuehler: `soll - temp <= ausschalten_bei_abweichung_k`
     """
+    # `bademodus_aktiv` bleibt als Legacy-Parameter fuer direkte Altaufrufe
+    # erhalten, steuert aber keine dieser Regel mehr. Der Bademodus aendert
+    # jetzt ausschliesslich die CalcStart-Sollwerte.
     result = RegelErgebnis(
         name="Abweichung",
         prioritaet=abw.prioritaet,
-        # BEFUND 11.11.2026: `aktiv` wurde ignoriert (hart True) - ein
-        # "aktiv": false in der JSON hatte keine Wirkung.
-        # BEFUND 17.12.2026: Im Deployment steht `aktiv: false` (geheizt wird
-        # ueber CalcStart/PV-Regeln). Der Bademodus hebt aber nur das
-        # Abweichungs-Soll um +3 K an - ohne diese Ausnahme blieb der
-        # Schalter komplett wirkungslos (Log: "Bademodus aktiv: Solltemperatur
-        # +3.0C auf 45.0C", gleichzeitig "Modus: Keine Regel aktiv"). Der
-        # Bademodus ist eine ausdrueckliche Nutzer-Anforderung ("Wasser
-        # heisser") und aktiviert die Regel deshalb auch bei aktiv=false.
-        aktiv=bool(getattr(abw, "aktiv", True)) or bool(bademodus_aktiv),
+        aktiv=bool(getattr(abw, "aktiv", True)),
     )
     result.temperaturfuehler = abw.temperaturfuehler
     if not result.aktiv:
@@ -96,9 +90,7 @@ def evaluate_abweichung(
         return result
 
     # Bei Nachtsperre: Kein Einschalten (Blockierungsgrund anzeigen)
-    # AUSNAHME Bademodus: Der Nutzer moechte warmes Wasser, Nachtsperre
-    # darf dann nicht blockieren.
-    if nachtsperre and not bademodus_aktiv:
+    if nachtsperre:
         result.aktiv = False
         result.grund = (
             f"Nachtsperre (kein Einschalten, {abw.temperaturfuehler}={temp:.1f}C)"
