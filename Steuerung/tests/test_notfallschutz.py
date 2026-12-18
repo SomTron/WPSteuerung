@@ -243,7 +243,7 @@ class TestTagesCutoff:
     def test_der_eigene_notfalllauf_wird_beim_cutoff_beendet(self):
         erg = pc.evaluate_notfallschutz(
             NotfallschutzConfig(bis_uhr=22),
-            {"oben": 34.0, "mittig": 34.0, "unten": 34.0},
+            {"oben": 37.0, "mittig": 37.0, "unten": 37.0},
             kompressor_ein=True, notfall_aktiv=True, now_hour=22,
         )
         assert erg.einschalten is False
@@ -306,10 +306,10 @@ class TestTagesCutoff:
             assert erg.einschalten is True, f"{stunde:02d}:00 sollte starten duerfen"
 
     def test_nachtlauf_wird_beendet(self):
-        """Auch nachts muss ein eigener Notfalllauf enden (hier 03:00)."""
+        """Ohne Untertemperatur endet auch nachts ein eigener Notfalllauf."""
         erg = pc.evaluate_notfallschutz(
             NotfallschutzConfig(bis_uhr=22),
-            {"oben": 34.0, "mittig": 34.0, "unten": 34.0},
+            {"oben": 37.0, "mittig": 37.0, "unten": 37.0},
             kompressor_ein=True, notfall_aktiv=True, now_hour=3,
         )
         assert erg.einschalten is False
@@ -702,10 +702,10 @@ class TestNotfallschutzNachtMindestdauer:
         assert "Cutoff" not in erg.grund or "noch nicht scharf" in erg.grund
 
     def test_harter_cutoff_nach_ablauf(self):
-        """35 min gelaufen (>= 30) -> Cutoff beendet den Lauf wie bisher."""
+        """35 min und keine Untertemperatur -> Cutoff beendet den Lauf."""
         erg = pc.evaluate_notfallschutz(
             self._cfg(nacht_mindestdauer_min=30.0),
-            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            {"oben": 37.0, "mittig": 37.0, "unten": 37.0},
             kompressor_ein=True, notfall_aktiv=True, now_hour=23,
             lauf_seit_min=35.0,
         )
@@ -713,20 +713,40 @@ class TestNotfallschutzNachtMindestdauer:
         assert "Cutoff" in erg.grund
 
     def test_ohne_laufzeitinfo_altes_verhalten(self):
-        """Ohne `lauf_seit_min` (Altaufrufe/Tests): sofortiger Cutoff wie bisher."""
+        """Ohne Laufzeitinfo und ohne Untertemperatur: Cutoff wie bisher."""
         erg = pc.evaluate_notfallschutz(
             self._cfg(nacht_mindestdauer_min=30.0),
-            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            {"oben": 37.0, "mittig": 37.0, "unten": 37.0},
             kompressor_ein=True, notfall_aktiv=True, now_hour=23,
         )
         assert erg.einschalten is False
         assert "Cutoff" in erg.grund
 
+    def test_untertemperatur_verhindert_cutoff_aus(self):
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=30.0),
+            {"oben": 35.6, "mittig": 18.0, "unten": 17.0},
+            kompressor_ein=True, notfall_aktiv=True, now_hour=7,
+            lauf_seit_min=35.0,
+        )
+        assert erg.einschalten is True, erg.grund
+        assert "Cutoff pausiert" in erg.grund
+        assert "Untertemperatur hat Vorrang" in erg.grund
+
+    def test_untertemperatur_ohne_laufzeitinfo_verhindert_cutoff_aus(self):
+        erg = pc.evaluate_notfallschutz(
+            self._cfg(nacht_mindestdauer_min=30.0),
+            {"oben": 35.6, "mittig": 18.0, "unten": 17.0},
+            kompressor_ein=True, notfall_aktiv=True, now_hour=7,
+        )
+        assert erg.einschalten is True, erg.grund
+        assert "Cutoff pausiert" in erg.grund
+
     def test_null_deaktiviert_die_guard(self):
-        """nacht_mindestdauer_min=0 -> sofortiger Cutoff (altes Verhalten)."""
+        """nacht_mindestdauer_min=0 und keine Untertemperatur -> Cutoff."""
         erg = pc.evaluate_notfallschutz(
             self._cfg(nacht_mindestdauer_min=0.0),
-            {"oben": 36.0, "mittig": 24.0, "unten": 21.0},
+            {"oben": 37.0, "mittig": 37.0, "unten": 37.0},
             kompressor_ein=True, notfall_aktiv=True, now_hour=23,
             lauf_seit_min=5.0,
         )

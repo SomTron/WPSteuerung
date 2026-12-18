@@ -77,7 +77,8 @@ def evaluate_notfallschutz(
 
     # Tages-Cutoff (Nutzerwunsch 28.09.2026: der Notfall laeuft spaetestens
     # bis 22:00). Zwei Faelle, bewusst getrennt:
-    #   * EIGENER Notfall-Lauf -> beenden (hartes Ausschalten).
+    #   * EIGENER Notfall-Lauf -> bei fehlender Untertemperatur beenden;
+    #     bei bestehender Untertemperatur laeuft er bis zur Hysterese weiter.
     #   * fremder Lauf          -> still bleiben. Sonst wuerde der
     #     Notfallschutz (Prio 110) mit seinem AUS auch PV-/Boiler-Laeufe
     #     abwuergen, die gar nicht von ihm stammen.
@@ -101,17 +102,13 @@ def evaluate_notfallschutz(
             _gesperrt = _nacht_ende <= int(now_hour) < _cut
         if _gesperrt and not legionellen_aktiv:
             if notfall_aktiv and kompressor_ein:
-                # Fix A (B9, Nacht 01./02.12.2026): Der Cutoff beendet einen
-                # EIGENEN Notfall-Lauf erst, wenn er die konfigurierte
-                # Nacht-Mindestdauer im Fenster gelaufen ist.
-                # Vorher (sofortiges AUS nach der 10-min-eigenen Mindestzeit)
-                # taktet die Anlage bei leerem Speicher die ganze Nacht:
-                # 10 min an -> Cutoff AUS -> Pause -> Untertemperatur-EIN ...
-                # (19x 10,2 min). Laeuft der Lauf noch keine
-                # `nacht_mindestdauer_min`, bleibt er an (unten) - die
-                # 38-C-Hysterese und alle Schutzabschaltungen bleiben
-                # unveraendert scharf. Ohne Laufzeit-Info (Altaufrufe/Tests
-                # ohne `lauf_seit_min`) gilt das alte harte Verhalten.
+                # Fix A/B (B9): Die Nacht-Mindestdauer verzögert den Cutoff.
+                # Besteht danach weiterhin Untertemperatur, wird der eigene
+                # Lauf NICHT mehr durch den Cutoff beendet. Er endet erst an
+                # der 38-C-Hysterese oder an einer anderen Sicherheitsabschaltung.
+                # So entsteht kein Wechsel zwischen Cutoff-AUS und sofortigem
+                # Untertemperatur-EIN. Ohne Laufzeit-Info gilt dieselbe
+                # Untertemperatur-Regel.
                 _nacht_min_soll = float(
                     getattr(nf_cfg, "nacht_mindestdauer_min", 30.0) or 0.0)
                 _lauf_min: Optional[float] = None
@@ -131,6 +128,14 @@ def evaluate_notfallschutz(
                         f"{_lauf_min:.0f}/{_nacht_min_soll:.0f} min, "
                         f"Cutoff {int(cutoff):02d}:00 noch nicht scharf; "
                         f"{sensor} {temp:.1f}C)"
+                    )
+                    return result
+                if temp <= nf_cfg.einschalten_bei_c:
+                    result.einschalten = True
+                    result.grund = (
+                        f"Notfallschutz: {sensor} {temp:.1f}C <= "
+                        f"{nf_cfg.einschalten_bei_c:.1f}C -> Cutoff pausiert, "
+                        "Untertemperatur hat Vorrang"
                     )
                     return result
                 result.einschalten = False
@@ -154,8 +159,9 @@ def evaluate_notfallschutz(
             # stand.
             #
             # Untertemperatur ist ein Sicherheitsfall, kein Komfortwunsch:
-            # deshalb startet der Notfallschutz auch nach dem Cutoff. Der
-            # laufende Notfall endet weiterhin puenktlich am Cutoff.
+            # deshalb startet der Notfallschutz auch nach dem Cutoff. Ein
+            # laufender Notfall wird bei bestehender Untertemperatur ebenso
+            # wenig durch den Cutoff beendet; er endet an der Hysterese.
             if temp <= nf_cfg.einschalten_bei_c:
                 result.einschalten = True
                 result.grund = (
