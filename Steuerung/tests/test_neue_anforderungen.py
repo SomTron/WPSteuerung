@@ -258,6 +258,7 @@ class TestPvMindestlaufzeitEntkoppelt:
     def test_json_mindestlaufzeit_gewinnt_gegen_altes_ini(self):
         """Ein 15-min-INI darf den JSON-Fachwert 60 min nicht verkuerzen."""
         state = self._state(lauf_start_regel="Abweichung")
+        state.priority_config.zyklus.mindestlaufzeit_minuten = 60
         effektiv = pcl._effektive_mindestlaufzeit(
             state, timedelta(minutes=15), "Abweichung"
         )

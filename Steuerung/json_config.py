@@ -29,7 +29,7 @@ class WPConfig(BaseModel):
 class ZyklusConfig(BaseModel):
     """Zeitliche Zyklen."""
     interval_minuten: int = Field(default=15, description="Hauptloop-Intervall in Minuten")
-    mindestlaufzeit_minuten: int = Field(default=60, description="Minimale Kompressor-Laufzeit in Minuten")
+    mindestlaufzeit_minuten: int = Field(default=30, description="Minimale Kompressor-Laufzeit in Minuten")
     mindestpausenzeit_minuten: int = Field(default=15, description="Minimale Pause zwischen Einschaltungen in Minuten")
     pv_min_laufzeit_minuten: int = Field(
         default=10,
